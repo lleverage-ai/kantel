@@ -805,14 +805,15 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 				ref: `host_1/${id}`,
 				...fields,
 			});
-		await putSnap("snap_due_1", { expiresAt: 500 });
 		await putSnap("snap_due_2", { expiresAt: 1_000 });
+		await putSnap("snap_due_1", { expiresAt: 500 });
+		await putSnap("snap_due_2b", { expiresAt: 1_000 });
 		await putSnap("snap_future", { expiresAt: 1_001 });
 		await putSnap("snap_no_expiry", { expiresAt: undefined });
 		await putSnap("snap_saved", { kind: "saved", expiresAt: 100 });
 		await putSnap("snap_deleting", { state: "deleting", expiresAt: 100 });
 		const duePage = await store.listExpiredAutomaticSnapshots(1_000);
-		expect(ids(duePage.items)).toEqual(["snap_due_1", "snap_due_2"]);
+		expect(ids(duePage.items)).toEqual(["snap_due_1", "snap_due_2", "snap_due_2b"]);
 		expect(duePage.next).toBeUndefined();
 		const page1 = await store.listExpiredAutomaticSnapshots(1_000, { limit: 1 });
 		expect(ids(page1.items)).toEqual(["snap_due_1"]);
@@ -820,8 +821,10 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		const page2 = await store.listExpiredAutomaticSnapshots(1_000, { limit: 1, after: page1.next });
 		expect(ids(page2.items)).toEqual(["snap_due_2"]);
 		const page3 = await store.listExpiredAutomaticSnapshots(1_000, { limit: 1, after: page2.next });
-		expect(page3.items).toEqual([]);
-		expect(page3.next).toBeUndefined();
+		expect(ids(page3.items)).toEqual(["snap_due_2b"]);
+		const page4 = await store.listExpiredAutomaticSnapshots(1_000, { limit: 1, after: page3.next });
+		expect(page4.items).toEqual([]);
+		expect(page4.next).toBeUndefined();
 		expect(ids((await store.listExpiredAutomaticSnapshots(499)).items)).toEqual([]);
 
 		// Ref counts: single, shared across automatic and saved, missing, and empty.

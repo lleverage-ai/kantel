@@ -36,7 +36,7 @@
  * A settling record is for its bytes alone: to every caller, and for its name and its place, the snapshot has gone.
  */
 import { type BackendHost, SNAPSHOT_KEEP_FEATURE } from "../backend.ts";
-import type { StoredSnapshot } from "../store.ts";
+import type { NewestCursor, StoredSnapshot } from "../store.ts";
 import { takePass } from "../take-pass.ts";
 import { inTurns, randomId } from "../util.ts";
 import type { SnapshotBytes, SnapshotBytesOptions } from "./snapshot-bytes.ts";
@@ -204,8 +204,8 @@ export function createSnapshotExpiry(
 	/** Marks what may go of the page after `after` of what is past its `expiresAt` at `at`, and answers it and `next`, the page after. */
 	async function markExpired(
 		at: number,
-		after: number,
-	): Promise<{ readonly marked: readonly StoredSnapshot[]; readonly next: number | undefined }> {
+		after: NewestCursor | undefined,
+	): Promise<{ readonly marked: readonly StoredSnapshot[]; readonly next: NewestCursor | undefined }> {
 		const page = await store.listExpiredAutomaticSnapshots(at, { limit: EXPIRED_SNAPSHOTS_PAGE, after });
 		const next = page.next;
 		if (page.items.length === 0) return { marked: [], next };
@@ -272,11 +272,12 @@ export function createSnapshotExpiry(
 					if (!closed.aborted) await releaseSettling(snapshot).catch(() => undefined);
 				});
 				if (!expiring) return;
-				for (let after: number | undefined = 0; after !== undefined && !closed.aborted; ) {
+				let after: NewestCursor | undefined;
+				do {
 					const { marked, next } = await markExpired(at, after);
 					await settleMarked(marked);
 					after = next;
-				}
+				} while (after !== undefined && !closed.aborted);
 			})(),
 			"snapshot-expiry",
 		);

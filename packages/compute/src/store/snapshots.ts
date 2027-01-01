@@ -147,14 +147,15 @@ export interface SnapshotsStore {
 	/** The same of all an account's saved snapshots with a `ref`, but those being deleted. */
 	countedSnapshotsOf(accountId: string): Promise<readonly CountedSnapshot[]>;
 	/**
-	 * Up to `limit` ready automatic snapshots whose `expiresAt` is at or before `at`, oldest first (`seq > after`),
-	 * with `next` set to the last returned `seq` when the page is full so the caller can move past snapshots that
-	 * cannot be expired yet. Filtered in SQL so an expiry pass with nothing due reads no rows out of the store.
+	 * Up to `limit` ready automatic snapshots whose `expiresAt` is at or before `at`, earliest expiry first
+	 * (`(expiresAt, seq)` after `after`), with `next` set to the last returned `(expiresAt, seq)` when the page is full
+	 * so the caller can move past snapshots that cannot be expired yet. Filtered and sought in SQL so an expiry pass
+	 * touches only rows whose `expiresAt` is already due.
 	 */
 	listExpiredAutomaticSnapshots(
 		at: number,
-		page?: { readonly limit: number; readonly after?: number },
-	): Promise<{ readonly items: StoredSnapshot[]; readonly next?: number }>;
+		page?: { readonly limit: number; readonly after?: NewestCursor },
+	): Promise<{ readonly items: StoredSnapshot[]; readonly next?: NewestCursor }>;
 	/** An account's ready saved snapshots, as a save under `name` needs them. SQL stores read none of another name out. */
 	savedForName(accountId: string, name: string): Promise<SavedForName>;
 	/**
@@ -323,25 +324,26 @@ export function memorySnapshots(
 			counted((record) => record.accountId === accountId && record.state !== "deleting").map(({ record }) => record),
 		async listExpiredAutomaticSnapshots(at, page) {
 			const limit = Math.max(1, page?.limit ?? 200);
-			const after = page?.after ?? 0;
-			const matched: { readonly seq: number; readonly record: StoredSnapshot }[] = [];
-			for (const entry of snapshots.entries()) {
-				const { seq, record } = entry;
+			const after = page?.after;
+			const due: { readonly seq: number; readonly expiresAt: number; readonly record: StoredSnapshot }[] = [];
+			for (const { seq, record } of snapshots.entries()) {
+				const expiresAt = record.expiresAt;
 				if (
-					seq > after &&
 					record.kind === "automatic" &&
 					record.state === "ready" &&
-					record.expiresAt !== undefined &&
-					record.expiresAt <= at
+					expiresAt !== undefined &&
+					expiresAt <= at &&
+					(after === undefined || expiresAt > after.at || (expiresAt === after.at && seq > after.seq))
 				) {
-					matched.push(entry);
-					if (matched.length === limit) break;
+					due.push({ seq, expiresAt, record });
 				}
 			}
+			due.sort((a, b) => a.expiresAt - b.expiresAt || a.seq - b.seq);
+			const matched = due.slice(0, limit);
 			const last = matched.at(-1);
 			return {
 				items: matched.map(({ record }) => structuredClone(record)),
-				...(matched.length === limit && last !== undefined ? { next: last.seq } : {}),
+				...(matched.length === limit && last !== undefined ? { next: { at: last.expiresAt, seq: last.seq } } : {}),
 			};
 		},
 		savedForName: async (accountId, name) => savedForName(accountId, name),

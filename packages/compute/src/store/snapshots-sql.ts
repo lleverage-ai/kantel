@@ -101,14 +101,19 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			AND COUNT(*) FILTER (WHERE (id || ':' || version) IN (${postgres ? "SELECT jsonb_array_elements_text(CAST(? AS jsonb))" : "SELECT value FROM json_each(?)"})) = ?
 		FROM compute_api_records WHERE ${savedOfAccount})`;
 	const undeletedStateList = UNDELETED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
-	const expiredAutomaticSql = `SELECT seq, data FROM compute_api_records
+	const expiredAutomaticBase = `FROM compute_api_records
 		WHERE kind = 'snapshots'
 			AND ${textField(postgres, "kind")} = 'automatic'
 			AND ${textField(postgres, "state")} = 'ready'
 			AND ${snapshotExpires} IS NOT NULL
-			AND ${snapshotExpires} <= ?
-			AND seq > ?
-		ORDER BY seq
+			AND ${snapshotExpires} <= ?`;
+	const expiredAutomaticFirstSql = `SELECT seq, ${snapshotExpires} AS expires_at, data ${expiredAutomaticBase}
+		ORDER BY ${snapshotExpires} ASC, seq ASC
+		LIMIT ?`;
+	const expiredAutomaticAfterSql = `SELECT seq, ${snapshotExpires} AS expires_at, data ${expiredAutomaticBase}
+		AND ${snapshotExpires} >= ?
+		AND (${snapshotExpires} > ? OR seq > ?)
+		ORDER BY ${snapshotExpires} ASC, seq ASC
 		LIMIT ?`;
 	// Those of the accounts asked for that name one of the snapshots asked for: whether each depends on it is `sandboxSnapshotDependencies`'s to say.
 	const undeleted = `kind = 'sandboxes' AND ${textField(postgres, "accountId")} ${inJson(postgres)} AND ${textField(postgres, "state")} IN (${undeletedStateList})`;
@@ -373,12 +378,17 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 			(await counted(`${accountIs} AND ${snapshotNotDeleting}`, [accountId])).map(({ record }) => record),
 		async listExpiredAutomaticSnapshots(at, page) {
 			const limit = Math.max(1, page?.limit ?? 200);
-			const after = page?.after ?? 0;
-			const rows = await driver.query(expiredAutomaticSql, [at, after, limit]);
+			const after = page?.after;
+			const rows =
+				after === undefined
+					? await driver.query(expiredAutomaticFirstSql, [at, limit])
+					: await driver.query(expiredAutomaticAfterSql, [at, after.at, after.at, after.seq, limit]);
 			const last = rows.at(-1);
 			return {
 				items: rows.map((row) => parse<StoredSnapshot>(row)),
-				...(rows.length === limit && last !== undefined ? { next: sqlNumber(last.seq) } : {}),
+				...(rows.length === limit && last !== undefined
+					? { next: { at: sqlNumber(last.expires_at), seq: sqlNumber(last.seq) } satisfies NewestCursor }
+					: {}),
 			};
 		},
 		savedForName: async (accountId, name) => (await readSaved(accountId, name, "")).saved,
