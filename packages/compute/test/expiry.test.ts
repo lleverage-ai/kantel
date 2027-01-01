@@ -1,6 +1,6 @@
 /** What a store removes once nothing can read it (`ExpiryWrites`), and that it needs no scan and no index of its own. */
 import type { SqlDriver, SqlValue } from "@kantel/sql";
-import { nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
+import { d1Database, nodeSqliteDatabase, pgliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createComputeApi } from "../src/http.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
@@ -283,6 +283,7 @@ describe("what a store removes past its time", () => {
 	it.each([
 		["SQLite", nodeSqliteDatabase],
 		["Postgres", pgliteDatabase],
+		["D1", d1Database],
 	] as const)("leaves the commands of one that is no longer deleted as they go (%s)", async (_name, kind) => {
 		let meanwhile: (() => Promise<void>) | undefined;
 		const { expiry, put, ids } = await open(kind, async (sql) => {

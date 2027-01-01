@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
  */
 const OBJECT = `
 	import { DurableObject } from "cloudflare:workers";
-	import { migrateComputeStore } from "@kantel/compute/sql";
+	import { createSqlComputeStore, migrateComputeStore } from "@kantel/compute/sql";
 	import { objectSqlDriver } from "./src/audit-outbox.ts";
 
 	export class Store extends DurableObject {
@@ -38,6 +38,21 @@ const OBJECT = `
 				},
 			};
 			if (pathname === "/migrate") await migrateComputeStore(driver);
+			if (pathname === "/prune") {
+				const store = createSqlComputeStore(own);
+				for (let at = 0; at < 60; at++) {
+					const sandbox = { id: "sbx_" + at, state: at < 55 ? "deleted" : "running", createdAt: 1, runs: [] };
+					await store.sandboxes.put(sandbox);
+					await store.commands.put({ id: "cmd_" + at, sandboxId: sandbox.id, startedAt: 1 });
+				}
+				let removed = 0;
+				for (let after = ""; after !== undefined; ) {
+					const done = await store.expiry.pruneCommandsOfDeleted(after, 100);
+					removed += done.removed;
+					after = done.next;
+				}
+				return Response.json({ removed, left: (await store.commands.list()).length });
+			}
 			const [{ indexes }] = await own.query(
 				"SELECT count(*) AS indexes FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL",
 			);
@@ -92,5 +107,12 @@ describe("the compute store's migration in a Durable Object", { timeout: 60_000 
 
 		// A start with nothing to build waits for nothing.
 		expect(await ask("/migrate")).toEqual({ indexes: finished.indexes, flushes: 0 });
+	});
+
+	// Its look goes through many sandboxes in one recursive statement, which an object's SQLite has to take.
+	it("removes the commands of deleted sandboxes there", async () => {
+		await ask("/migrate");
+		const pruned = await miniflare.dispatchFetch("http://store.test/prune");
+		expect(await pruned.json()).toEqual({ removed: 55, left: 5 });
 	});
 });
