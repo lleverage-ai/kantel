@@ -1,7 +1,7 @@
 /**
- * Closed 5-minute means, written into sandboxes' records: queued in memory, then kept a few at a time, each in its
- * sandbox's samples with the summary and peak on the sandbox itself. It needs the store, and keeps the means not
- * written yet.
+ * Closed 5-minute means, written into sandboxes' records: queued in memory, then kept a few sandboxes at a time, all a
+ * sandbox has waiting in one write of its samples, with the summary and peak on the sandbox itself. It needs the store,
+ * and keeps the means not written yet.
  */
 import type { SandboxRecords } from "./sandbox-records.ts";
 import { applyRollupToSamples, mergeSampleLists } from "./sandbox-samples.ts";
@@ -12,7 +12,7 @@ import { inTurns } from "./util.ts";
 
 /** The most closed 5-minute means waiting in memory to be written: over half an hour of 1,000 sandboxes'. */
 export const ROLLUPS_WAITING_MAX = 10_000;
-/** How many of them are taken to be written at a time, and how many written at once (`writeRollups`). */
+/** How many sandboxes' are taken to be written at a time, and how many sandboxes' written at once (`writeRollups`). */
 const ROLLUP_BATCH = 64;
 const ROLLUP_CONCURRENCY = 8;
 
@@ -52,16 +52,17 @@ export function createUsageRollups(options: UsageRollupsOptions): UsageRollups {
 	 */
 	const waitingRollups: ClosedRollup[] = [];
 	/** Those being written now, by sandbox. */
-	const writingRollups = new Map<string, ClosedRollup>();
+	const writingRollups = new Map<string, ClosedRollup[]>();
 
 	/**
-	 * Keeps a sandbox's closed 5-minute mean in its record, oldest first, a day of them and hourly means before it
-	 * (`keptSamples`). Only a replica that took
-	 * some of its readings itself keeps one: one that was only passed them on may have joined part way through. Of two
-	 * for the same 5 minutes (the host moved replica within them, and each kept what it had), the one of more readings.
+	 * Keeps a sandbox's closed 5-minute means in its record, oldest first, a day of them and hourly means before it
+	 * (`keptSamples`). Only a replica that took some of one's readings itself keeps it: one that was only passed them on may
+	 * have joined part way through. Of two for the same 5 minutes (the host moved replica within them, and each kept what it
+	 * had), the one of more readings.
 	 */
-	async function keepRollup(sandboxId: string, rollup: Rollup): Promise<void> {
-		if (!rollup.local) return;
+	async function keepRollups(sandboxId: string, closed: readonly ClosedRollup[]): Promise<void> {
+		const rollups = closed.flatMap(({ rollup }) => (rollup.local ? [rollup] : []));
+		if (rollups.length === 0) return;
 		const [sandbox, firstSamples] = await Promise.all([
 			store.sandboxes.get(sandboxId),
 			store.sandboxSamples.get(sandboxId),
@@ -70,12 +71,11 @@ export function createUsageRollups(options: UsageRollupsOptions): UsageRollups {
 		let written: StoredSandboxSamples | undefined;
 		if (sandbox.state !== "deleted") {
 			// Full sample history lives in `sandboxSamples` so sandbox metadata stays ~1 KiB. Any legacy inline samples
-			// (from before upgrade or written by an older gateway during a rolling upgrade) merge in before applying `rollup`.
+			// (from before upgrade or written by an older gateway during a rolling upgrade) merge in before applying `rollups`.
 			const applyTo = (existing: readonly StoredSample[]) => {
-				const combined = mergeSampleLists(existing, sandbox.samples);
-				const applied = applyRollupToSamples(combined, rollup, keptSamples);
-				if (!applied.changed && combined === existing) return undefined;
-				return applied.samples;
+				let samples = mergeSampleLists(existing, sandbox.samples);
+				for (const rollup of rollups) samples = applyRollupToSamples(samples, rollup, keptSamples).samples;
+				return samples === existing ? undefined : samples;
 			};
 			for (let attempt = 0; attempt < 2; attempt += 1) {
 				const existing = attempt === 0 ? firstSamples : await store.sandboxSamples.get(sandboxId);
@@ -111,7 +111,7 @@ export function createUsageRollups(options: UsageRollupsOptions): UsageRollups {
 		await patchSandbox(
 			sandboxId,
 			(latest) => {
-				const peak = peakWith(latest.peak, rollup);
+				const peak = rollups.reduce(peakWith, latest.peak);
 				const peakChanged = peak !== latest.peak;
 				// A deleted sandbox keeps no more means, but its last 5 minutes (closed once it stopped reporting) may hold its peak.
 				if (latest.state === "deleted") return peakChanged ? { ...latest, peak } : undefined;
@@ -149,28 +149,31 @@ export function createUsageRollups(options: UsageRollupsOptions): UsageRollups {
 	}
 
 	/**
-	 * Tries the first `left` means waiting, a few at a time, never two of one sandbox's at once. One that fails waits
-	 * again behind the rest, for the next pass, so one that can't be written holds up no other. Where a whole batch fails
-	 * the store is most likely away, and the rest are left for that pass too.
+	 * Tries the first `left` means waiting, a few sandboxes at a time, all each has among them together. A sandbox's that
+	 * fail wait again behind the rest, for the next pass, so one that can't be written holds up no other. Where a whole
+	 * batch fails the store is most likely away, and the rest are left for that pass too.
 	 */
 	async function writeRollups(left: number): Promise<void> {
 		while (left > 0 && waitingRollups.length > 0) {
-			for (const each of waitingRollups) {
-				if (writingRollups.size === Math.min(ROLLUP_BATCH, left) || writingRollups.has(each.key)) break;
-				writingRollups.set(each.key, each);
+			const others: ClosedRollup[] = [];
+			for (const each of waitingRollups.splice(0, left)) {
+				const own = writingRollups.get(each.key);
+				if (own !== undefined) own.push(each);
+				else if (writingRollups.size < ROLLUP_BATCH) writingRollups.set(each.key, [each]);
+				else others.push(each);
 			}
-			const batch = [...writingRollups.values()];
-			waitingRollups.splice(0, batch.length);
-			left -= batch.length;
+			waitingRollups.unshift(...others);
+			left = others.length;
+			const batch = [...writingRollups];
 			let failed = 0;
-			await inTurns(batch, ROLLUP_CONCURRENCY, async (each) => {
+			await inTurns(batch, ROLLUP_CONCURRENCY, async ([sandboxId, closed]) => {
 				try {
-					await keepRollup(each.key, each.rollup);
+					await keepRollups(sandboxId, closed);
 				} catch {
 					failed += 1;
-					waitingRollups.push(each);
+					waitingRollups.push(...closed);
 				} finally {
-					writingRollups.delete(each.key);
+					writingRollups.delete(sandboxId);
 				}
 			});
 			if (failed === batch.length) return;
@@ -184,7 +187,7 @@ export function createUsageRollups(options: UsageRollupsOptions): UsageRollups {
 				? rollupQueue
 				: Promise.resolve(),
 		waitingSummaries() {
-			const waiting = [...writingRollups.values(), ...waitingRollups];
+			const waiting = [...[...writingRollups.values()].flat(), ...waitingRollups];
 			if (waiting.length === 0) return { count: 0 };
 			const oldestAt = waiting.reduce((at, { rollup }) => Math.min(at, rollup.at), Number.POSITIVE_INFINITY);
 			return { count: waiting.length, oldestAt };
