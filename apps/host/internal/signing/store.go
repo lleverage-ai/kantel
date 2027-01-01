@@ -15,6 +15,9 @@ var (
 	ErrUnavailable = errors.New("signing: the sandbox's signing key is unavailable")
 	// ErrStale is a fetch that answered a key older than the version Kantel has advertised.
 	ErrStale = errors.New("signing: the fetched signing key is older than the advertised version")
+	// ErrUnreached is a fetch that Kantel didn't answer, or only that it can't now: it says nothing of the key, so one that is
+	// held may still be used (Store.Recheck).
+	ErrUnreached = errors.New("this host can't reach Kantel for it, and has none it may still use")
 )
 
 // fetchTimeout bounds a fetch that callers share: it runs on after the caller that started it gives up, so the others
@@ -22,8 +25,8 @@ var (
 const fetchTimeout = 15 * time.Second
 
 // Store is the host's per-sandbox cache of signing keys, in memory only: a sandbox's is fetched on first use, and again
-// after Invalidate or when Require advertises a newer version. A key is parsed and unlocked once, as it is fetched;
-// what was fetched is dropped then, and the parsed key with Invalidate, Forget or the next fetch.
+// after Invalidate or Recheck, or when Require advertises a newer version. A key is parsed and unlocked once, as it is
+// fetched; what was fetched is dropped then, and the parsed key with Invalidate, DropAll, Forget or the next fetch.
 type Store struct {
 	fetch func(ctx context.Context, sandboxID string) (proto.SigningKey, error)
 	now   func() time.Time
@@ -41,6 +44,9 @@ type cachedKey struct {
 	enabled bool
 	// key is nil when not enabled.
 	key *Key
+	// until, when set, has the state fetched again before it is next used, and is how long it may be used where that fetch
+	// says nothing (Recheck). Store.mu guards it.
+	until time.Time
 }
 
 // fetchCall is one fetch that every concurrent caller for a sandbox waits on.
@@ -90,10 +96,23 @@ func (s *Store) Invalidate(sandboxID string) {
 	delete(s.inflight, sandboxID)
 }
 
-// InvalidateAll drops every cached key and marks every in-flight fetch uncacheable while preserving each sandbox's
-// monotonic version floor. Called when the host reconnects to Kantel so a policy change missed while disconnected
-// can't linger in memory.
-func (s *Store) InvalidateAll() {
+// Recheck has every sandbox's key fetched again before it is next used: the host is connected to Kantel again, and may
+// have missed a change of it. Where such a fetch says nothing of it (ErrUnreached), the one held is used until then.
+func (s *Store) Recheck(until time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.entries {
+		// From the first change that may have been missed.
+		if e.until.IsZero() {
+			e.until = until
+		}
+	}
+	// A fetch under way may have been answered over the connection before.
+	clear(s.inflight)
+}
+
+// DropAll drops every cached key and marks every in-flight fetch uncacheable, keeping each sandbox's version floor.
+func (s *Store) DropAll() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	clear(s.entries)
@@ -112,7 +131,7 @@ func (s *Store) Forget(sandboxID string) {
 // Get answers a sandbox's signing state, fetching it if it isn't cached; concurrent callers share one fetch.
 func (s *Store) Get(ctx context.Context, sandboxID string) (*cachedKey, error) {
 	s.mu.Lock()
-	if e, ok := s.entries[sandboxID]; ok {
+	if e, ok := s.entries[sandboxID]; ok && e.until.IsZero() {
 		s.mu.Unlock()
 		return e, nil
 	}
@@ -148,7 +167,9 @@ func (s *Store) run(ctx context.Context, sandboxID string, c *fetchCall) {
 	if err == nil && entry.version < s.minVersion[sandboxID] {
 		err = ErrStale
 	}
-	if err != nil {
+	if held := s.entries[sandboxID]; held != nil && errors.Is(err, ErrUnreached) && s.now().Before(held.until) {
+		c.result = held
+	} else if err != nil {
 		// Never cached: the next caller tries again.
 		c.err = fmt.Errorf("%w: %w", ErrUnavailable, err)
 	} else {
@@ -158,6 +179,9 @@ func (s *Store) run(ctx context.Context, sandboxID string, c *fetchCall) {
 		delete(s.inflight, sandboxID)
 		if err == nil {
 			s.entries[sandboxID] = entry
+		} else if c.err != nil {
+			// Kantel gave none, or can't be asked in time, so what was held until now goes too.
+			delete(s.entries, sandboxID)
 		}
 	}
 	s.mu.Unlock()

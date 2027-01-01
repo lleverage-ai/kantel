@@ -10,7 +10,13 @@
  */
 import { HostCallError } from "./host-call-error.ts";
 import type { PortSink } from "./hub-streams.ts";
-import { HOST_CLOSE_REPLACED, HOST_CLOSE_SILENT, type HostEvent, type HostWelcome } from "./protocol.ts";
+import {
+	HOST_CLOSE_REPLACED,
+	HOST_CLOSE_SILENT,
+	type HostEvent,
+	type HostSigningRecord,
+	type HostWelcome,
+} from "./protocol.ts";
 import { closeReason } from "./socket-close.ts";
 import type { LinkWindow } from "./stream-window.ts";
 
@@ -77,6 +83,14 @@ export interface Connection {
 	 * `welcomeNow`, `true` (read again once welcomed); without, the newest welcome handed over, sent after.
 	 */
 	later?: HostWelcome | true;
+	/**
+	 * Batches of its Git signing decisions that came before it was welcomed here, kept from while it was away
+	 * (`signingBatcher`, apps/host/internal/agent/signing.go): it sends them as its welcome arrives, which a lost host's
+	 * fence may still hold up.
+	 */
+	readonly earlySigning: (readonly HostSigningRecord[])[];
+	/** How long those were as they came, which is bounded. */
+	earlyLength: number;
 	/** The rewelcomes read and sent in turn. */
 	rewelcoming?: Promise<void>;
 	readonly pending: Map<string, Pending>;

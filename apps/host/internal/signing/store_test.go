@@ -173,3 +173,56 @@ func TestStoreCallerGivingUp(t *testing.T) {
 		t.Fatalf("%d fetches", kantel.fetches.Load())
 	}
 }
+
+// Once the host is connected again a key is fetched again. The one held is used only where the connection has gone once
+// more, and not once it is dropped.
+func TestStoreRechecksAKeyOnceConnectedAgain(t *testing.T) {
+	kantel := &fakeKantel{}
+	kantel.set(enabledKey(t, 1), nil)
+	s := NewStore(kantel.fetch)
+	version := func() (int64, error) {
+		e, err := s.Get(context.Background(), "sbx_1")
+		if err != nil {
+			return 0, err
+		}
+		return e.version, nil
+	}
+	if v, err := version(); err != nil || v != 1 {
+		t.Fatal(v, err)
+	}
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	s.Recheck(now.Add(time.Minute))
+	// A later one leaves it no longer.
+	s.Recheck(now.Add(time.Hour))
+	kantel.set(proto.SigningKey{}, ErrUnreached)
+	if v, err := version(); err != nil || v != 1 {
+		t.Fatalf("the connection gone again: version %d, %v", v, err)
+	}
+	now = now.Add(time.Minute)
+	if v, err := version(); !errors.Is(err, ErrUnreached) {
+		t.Fatalf("past the end of its lease: version %d, %v", v, err)
+	}
+	kantel.set(enabledKey(t, 1), nil)
+	if v, err := version(); err != nil || v != 1 {
+		t.Fatal(v, err)
+	}
+	s.Recheck(now.Add(time.Minute))
+	kantel.set(proto.SigningKey{}, errors.New("no such sandbox"))
+	if v, err := version(); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("refused by Kantel: version %d, %v", v, err)
+	}
+	kantel.set(proto.SigningKey{}, ErrUnreached)
+	if v, err := version(); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("no connection, but refused before it went: version %d, %v", v, err)
+	}
+	kantel.set(proto.SigningKey{Version: 2}, nil)
+	if v, err := version(); err != nil || v != 2 {
+		t.Fatalf("connected: version %d, %v", v, err)
+	}
+	kantel.set(proto.SigningKey{}, ErrUnreached)
+	s.DropAll()
+	if v, err := version(); !errors.Is(err, ErrUnavailable) || !errors.Is(err, ErrUnreached) {
+		t.Fatalf("once dropped: version %d, %v", v, err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
+	"github.com/lleverage-ai/kantel/apps/host/internal/signing"
 )
 
 // --- Git signing ----------------------------------------------------------------------------------------------------
@@ -53,6 +54,9 @@ func (h *Host) fetchSigning(ctx context.Context, sandboxID string) (proto.Signin
 		call = h.callKantel
 	}
 	raw, err := call(ctx, proto.MethodSigningFetch, proto.SandboxRef{SandboxID: sandboxID})
+	if unsaid(err) {
+		return proto.SigningKey{}, signing.ErrUnreached
+	}
 	if err != nil {
 		return proto.SigningKey{}, err
 	}
@@ -134,12 +138,14 @@ const (
 	signingBatch = 100
 	// signingInterval is the longest a record waits to be sent.
 	signingInterval = 2 * time.Second
-	// signingBuffer bounds what waits: past it records are dropped, never waited for.
+	// signingBuffer bounds what waits, for the next batch or for the host to be connected again: past it records are
+	// dropped, never waited for.
 	signingBuffer = 1000
 )
 
-// signingBatcher sends the host's signing decisions to Kantel in batches, as egressBatcher does the proxy's. add never
-// blocks a signature: records made while disconnected, or past the buffer, are dropped and counted.
+// signingBatcher sends the host's signing decisions to Kantel in batches, as egressBatcher does the proxy's, but keeps
+// those made while disconnected to send after: what was signed then is what its owner can't have seen. add never blocks a
+// signature: records past the buffer are dropped and counted.
 type signingBatcher struct {
 	send     func([]proto.SigningRecord) error
 	live     func() bool
@@ -159,19 +165,30 @@ func newSigningBatcher(send func([]proto.SigningRecord) error, live func() bool)
 }
 
 func (b *signingBatcher) add(r proto.SigningRecord) {
-	live := b.live == nil || b.live()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !live || len(b.buf) >= signingBuffer {
-		b.dropped++
-		return
-	}
 	b.buf = append(b.buf, r)
+	b.trim()
 	if len(b.buf) >= signingBatch {
 		select {
 		case b.kick <- struct{}{}:
 		default:
 		}
+	}
+}
+
+// trim drops the newest past the buffer, refusals first: a sandbox refused over and over doesn't push out what was signed.
+func (b *signingBatcher) trim() {
+	for len(b.buf) > signingBuffer {
+		at := len(b.buf) - 1
+		for i := at; i >= 0; i-- {
+			if !b.buf[i].Allowed {
+				at = i
+				break
+			}
+		}
+		b.buf = slices.Delete(b.buf, at, at+1)
+		b.dropped++
 	}
 }
 
@@ -189,9 +206,9 @@ func (b *signingBatcher) run() {
 	}
 }
 
-// flush sends what waits, a batch at a time; a batch that can't be sent is dropped with the rest.
+// flush sends what waits, a batch at a time, once connected; a batch that can't be sent waits again, with the rest.
 func (b *signingBatcher) flush() {
-	for {
+	for b.live == nil || b.live() {
 		b.mu.Lock()
 		n := min(len(b.buf), signingBatch)
 		if n == 0 {
@@ -203,8 +220,8 @@ func (b *signingBatcher) flush() {
 		b.mu.Unlock()
 		if err := b.send(batch); err != nil {
 			b.mu.Lock()
-			b.dropped += int64(n + len(b.buf))
-			b.buf = b.buf[:0]
+			b.buf = append(batch, b.buf...)
+			b.trim()
 			b.mu.Unlock()
 			return
 		}

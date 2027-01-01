@@ -143,6 +143,39 @@ describe("the hub's signing.fetch and signing events", () => {
 		expect(onSigning).toHaveBeenCalledWith("host_a", records);
 		expect(onEvent).not.toHaveBeenCalled();
 	});
+
+	it("keeps what a host sends as its welcome arrives until the host is welcomed, in order and once", async () => {
+		const onSigning = vi.fn();
+		let fenced: () => void = () => undefined;
+		const onFence = () => new Promise<void>((resolve) => (fenced = resolve));
+		const host = connect(hubWith({ onSigning, onFence }), "host_a");
+		await host.welcomed();
+		const decided = (at: number) => [{ at, sandboxId: "sbx_mine", allowed: true }];
+		const say = (at: number) => host.send({ type: "event", event: { kind: "signing", at, signing: decided(at) } });
+		say(1);
+		say(2);
+		expect(onSigning).not.toHaveBeenCalled();
+		fenced();
+		await vi.waitFor(() => expect(onSigning).toHaveBeenCalledTimes(2));
+		say(3);
+		expect(onSigning.mock.calls).toEqual([1, 2, 3].map((at) => ["host_a", decided(at)]));
+
+		// The 1,000 a host keeps are all let in; what is past any host's isn't, whether many or long.
+		onSigning.mockClear();
+		const more = connect(hubWith({ onSigning, onFence }), "host_b");
+		await more.welcomed();
+		const batch = (length: number) => Array.from({ length }, () => ({ ...decided(4)[0], object: "a".repeat(200) }));
+		const sendBatch = (length: number) =>
+			more.send({ type: "event", event: { kind: "signing", at: 4, signing: batch(length) } });
+		for (let sent = 0; sent < 10; sent++) sendBatch(100);
+		for (let sent = 0; sent < 20; sent++) sendBatch(5_000);
+		for (let sent = 0; sent < 100; sent++) sendBatch(100);
+		fenced();
+		await vi.waitFor(() => expect(onSigning).toHaveBeenCalled());
+		const kept = onSigning.mock.calls.map(([, records]) => records);
+		expect(kept.slice(0, 10).map((records) => records.length)).toEqual(Array.from({ length: 10 }, () => 100));
+		expect(JSON.stringify(kept).length).toBeLessThan(1024 * 1024);
+	});
 });
 
 describe("gitSigning placement and live updates", () => {

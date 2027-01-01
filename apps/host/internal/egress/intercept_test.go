@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -431,6 +432,27 @@ func TestInterceptRefusesAnUnboundPlaceholder(t *testing.T) {
 	}
 	if got, _ := env.lastSeen(); got.auth != "Bearer "+npmValue {
 		t.Fatalf("the destination got %+v", got)
+	}
+}
+
+// A sandbox whose values its host may no longer use, and can't ask Kantel for, is told that is why. Any other reason is
+// Kantel's own.
+func TestInterceptSaysWhyValuesAreUnavailable(t *testing.T) {
+	env := newProtectedEnv(t)
+	for _, c := range []struct {
+		err  error
+		says bool
+	}{{protect.ErrUnreached, true}, {errors.New("the vault is sealed"), false}} {
+		env.proxy.Secrets = protect.NewStore(func(context.Context, string) (protect.Table, error) { return protect.Table{}, c.err })
+		req := newRequest(t, http.MethodGet, "https://api.example.com/user", "")
+		req.Header.Set("Authorization", "Bearer "+ghPlaceholder)
+		res, body := env.do(req)
+		if res.StatusCode != http.StatusServiceUnavailable || res.Header.Get(ErrorHeader) != protect.CodeUnavailable || strings.Contains(body, c.err.Error()) != c.says {
+			t.Fatalf("%v: %d %s", c.err, res.StatusCode, body)
+		}
+	}
+	if _, n := env.lastSeen(); n != 0 {
+		t.Fatal("a request reached the destination")
 	}
 }
 

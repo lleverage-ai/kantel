@@ -342,6 +342,7 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 		return false, errors.New("the control plane didn't welcome the host")
 	}
 	welcomed = true
+	leaseEnds := h.heard()
 	h.log.Info("connected to the control plane", "url", h.cfg.ControlPlane, "host", welcome.Welcome.HostID)
 	h.applyWelcome(ctx, welcome.Welcome, update)
 	h.mu.Lock()
@@ -355,6 +356,7 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 	h.usageAcks = welcome.Welcome.UsageAcks
 	holdingsDelta.enabled = welcome.Welcome.HoldingsDelta
 	h.mu.Unlock()
+	h.recheckSecrets(leaseEnds)
 	if welcome.Welcome.UpstreamFetch {
 		go h.dropCredentials()
 	}
@@ -401,6 +403,10 @@ func (h *Host) connectOnce(parent context.Context, update Updater, dialBy time.T
 
 // text handles a text message from Kantel.
 func (s *session) text(ctx context.Context, m proto.Message, update Updater) {
+	var leaseEnds time.Time
+	if fromKantel(m) {
+		leaseEnds = s.host.heard()
+	}
 	switch m.Type {
 	case "call":
 		if operable(m) {
@@ -414,6 +420,7 @@ func (s *session) text(ctx context.Context, m proto.Message, update Updater) {
 	case "welcome":
 		if m.Welcome != nil {
 			s.host.applyWelcome(ctx, m.Welcome, update)
+			s.host.recheckSecrets(leaseEnds)
 		}
 	case "mesh.peers":
 		// The pool's hosts now: the mesh's peers made to match.
@@ -436,9 +443,6 @@ func (s *session) text(ctx context.Context, m proto.Message, update Updater) {
 // applyWelcome takes what a welcome says, on the link's reader: all of it is in place before the next message, but for
 // what takes a while, the network's changes (meshChanges) and updates, which go on behind it.
 func (h *Host) applyWelcome(ctx context.Context, w *proto.Welcome, update Updater) {
-	if h.signing != nil {
-		h.signing.Store().InvalidateAll()
-	}
 	h.followImages(ctx, w.Images)
 	h.keepIdentity(w)
 	if h.mesh != nil {

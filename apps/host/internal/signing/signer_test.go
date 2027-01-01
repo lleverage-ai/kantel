@@ -420,7 +420,7 @@ func TestSSHRefusesUnusableKeys(t *testing.T) {
 	}
 }
 
-func TestInvalidateAllReconcilesRevocationsAndKeepsFloor(t *testing.T) {
+func TestRecheckReconcilesRevocationsAndKeepsFloor(t *testing.T) {
 	k1 := newSSHKey(t, "ed25519", "")
 	k2 := newSSHKey(t, "ed25519", "")
 	var mu sync.Mutex
@@ -477,14 +477,14 @@ func TestInvalidateAllReconcilesRevocationsAndKeepsFloor(t *testing.T) {
 	}
 	checkSSHSIG(t, pub1, commit, sig1)
 
-	// Upstream removes testEmail at v11 (delivery lost while disconnected); reconnect triggers InvalidateAll.
+	// Upstream removes testEmail at v11 (delivery lost while disconnected); reconnecting triggers Recheck.
 	mu.Lock()
 	current.Version = 11
 	current.AllowedEmails = []string{"extra@lleverage.ai"}
 	mu.Unlock()
-	store.InvalidateAll()
+	store.Recheck(time.Now().Add(time.Hour))
 	if _, err := sign(commit); err == nil {
-		t.Fatal("removed email still signed after reconnect invalidation")
+		t.Fatal("removed email still signed after reconnecting")
 	}
 
 	// Upstream rotates to k2 with testEmail allowed at v12.
@@ -495,20 +495,20 @@ func TestInvalidateAllReconcilesRevocationsAndKeepsFloor(t *testing.T) {
 	current.AllowedEmails = []string{testEmail}
 	current.PrivateKey = k2.private
 	mu.Unlock()
-	store.InvalidateAll()
+	store.Recheck(time.Now().Add(time.Hour))
 	sig2, err := sign(commit)
 	if err != nil {
 		t.Fatalf("rotated sign failed: %v", err)
 	}
 	checkSSHSIG(t, pub2, commit, sig2)
 
-	// Upstream deletes the key at v13; after reconnect invalidation signing must be refused.
+	// Upstream deletes the key at v13; after reconnecting signing must be refused.
 	mu.Lock()
 	current = proto.SigningKey{Version: 13, Enabled: false}
 	mu.Unlock()
-	store.InvalidateAll()
+	store.Recheck(time.Now().Add(time.Hour))
 	if _, err := sign(commit); err == nil {
-		t.Fatal("deleted key still signed after reconnect invalidation")
+		t.Fatal("deleted key still signed after reconnecting")
 	}
 
 	// Floor was preserved at v13: a stale fetch returning v12 must be rejected.
@@ -524,9 +524,9 @@ func TestInvalidateAllReconcilesRevocationsAndKeepsFloor(t *testing.T) {
 		PrivateKey:    k2.private,
 	}
 	mu.Unlock()
-	store.InvalidateAll()
+	store.Recheck(time.Now().Add(time.Hour))
 	if _, err := sign(commit); err == nil {
-		t.Fatal("stale version below floor was accepted after InvalidateAll")
+		t.Fatal("stale version below floor was accepted after Recheck")
 	}
 }
 

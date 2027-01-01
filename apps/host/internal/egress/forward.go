@@ -58,7 +58,7 @@ func (p *Proxy) proxyForm(conn net.Conn, req *http.Request, rules Rules, attribu
 	if rules.Protected {
 		provider, snap, err := p.snapshot(ctx, rules)
 		if err != nil {
-			p.refuseRecord(conn, rec, unavailableRefusal())
+			p.refuseRecord(conn, rec, unavailableRefusal(err))
 			return
 		}
 		values = snap

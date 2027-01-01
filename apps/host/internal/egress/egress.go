@@ -383,8 +383,18 @@ func rewriteRefusal(err error) refusal {
 	return refusal{status: http.StatusBadGateway, code: CodeUpstream, message: "the request couldn't be read"}
 }
 
-func unavailableRefusal() refusal {
-	return refusal{status: http.StatusServiceUnavailable, code: protect.CodeUnavailable, message: "protected environment variables can't be fetched right now, so what comes back can't be checked for them"}
+func unavailableRefusal(err error) refusal {
+	return refusal{status: http.StatusServiceUnavailable, code: protect.CodeUnavailable, message: unfetched(err) + ", so what comes back can't be checked for them"}
+}
+
+// unfetched says that the sandbox's protected values couldn't be fetched, and why where that is the host's connection: any
+// other cause is Kantel's own, and may say more than the sandbox should hear.
+func unfetched(err error) string {
+	const message = "protected environment variables can't be fetched right now"
+	if errors.Is(err, protect.ErrUnreached) {
+		return message + " (" + protect.ErrUnreached.Error() + ")"
+	}
+	return message
 }
 
 // safeError says what went wrong with a request sent on, in words of the proxy's own, never the error's text: a
