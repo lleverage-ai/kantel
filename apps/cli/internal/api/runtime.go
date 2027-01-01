@@ -29,13 +29,28 @@ type Client struct {
 	Token string
 	// UserAgent is sent on every call.
 	UserAgent string
-	// HTTP sends the calls; default http.DefaultClient.
+	// HTTP sends the calls; default DefaultHTTP.
 	HTTP *http.Client
 	// Sleep waits between retries; default a timer that stops when the call's context does. Returning an error ends
 	// the retries with the last error.
 	Sleep func(ctx context.Context, d time.Duration) error
 	// RetryDelays are the waits before each retry of a call that is safe to send again; nil is RetryDelays.
 	RetryDelays []time.Duration
+}
+
+// DefaultHTTP is the client calls use when Client.HTTP is nil and what DefaultIO gives commands: a cloned default
+// transport that keeps enough idle connections per host for concurrent calls without redialing on HTTP/1.1.
+var DefaultHTTP = newDefaultHTTP()
+
+func newDefaultHTTP() *http.Client {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return http.DefaultClient
+	}
+	t := base.Clone()
+	t.MaxIdleConnsPerHost = 16
+	t.MaxIdleConns = max(t.MaxIdleConns, 32)
+	return &http.Client{Transport: t}
 }
 
 // RetryDelays are the waits before each retry: a backoff that doubles, five tries over 7.5 s in all, enough for a
@@ -396,7 +411,7 @@ func (c *Client) send(ctx context.Context, call Call, body []byte, key string, o
 	}
 	base := c.HTTP
 	if base == nil {
-		base = http.DefaultClient
+		base = DefaultHTTP
 	}
 	// The bearer goes only to the origin it was given for: a redirect to another scheme, host or port is refused,
 	// not followed with the credential (or without it, to an answer that isn't Kantel's).
