@@ -136,6 +136,7 @@ function setup(
 		readonly now?: () => number;
 		readonly hostFeatures?: readonly string[];
 		readonly onCreate?: (sandboxId: string) => Promise<void> | void;
+		readonly onUpgrade?: (sandboxId: string) => Promise<void> | void;
 		readonly onStop?: (sandboxId: string, keepMemory: boolean) => Promise<void> | void;
 		readonly onUpdateSigning?: (
 			sandboxId: string,
@@ -162,6 +163,14 @@ function setup(
 			await options.onCreate?.(spec.sandboxId);
 			return stub.create(spec);
 		},
+		...(stub.upgrade === undefined
+			? {}
+			: {
+					upgrade: async (...asked: Parameters<NonNullable<typeof stub.upgrade>>) => {
+						await options.onUpgrade?.(asked[0]);
+						return stub.upgrade?.(...asked) ?? Promise.reject(new Error("the stub upgrades none"));
+					},
+				}),
 		start: async (sandboxId, bootOptions) => {
 			recorded.starts.push({ sandboxId, options: bootOptions });
 			return stub.start(sandboxId, bootOptions);
@@ -1045,6 +1054,61 @@ describe("environment host-side Git signing", () => {
 		letGo();
 		await api.service.idle();
 		expect(await tom.listSandboxEnvironments(vm.id)).not.toHaveProperty("rulesPending");
+	});
+
+	it("changes a key with its sandboxes' rules in force throughout, and no isolate's record written", async () => {
+		const store = createMemoryStore();
+		let host: () => Promise<void> = async () => undefined;
+		const { api, tom, recorded } = setup({ store, onUpdateSigning: () => host() });
+		const env = await tom.createEnvironment({ name: "signing" });
+		const vm = await tom.createSandbox({ type: "microvm", environments: [env.id], wait: true });
+		const isolate = await tom.createSandbox({ type: "isolate", environments: [env.id], wait: true });
+		const before = await store.sandboxes.get(vm.id);
+		const isolateBefore = await store.sandboxes.get(isolate.id);
+		let letGo = () => {};
+		host = () =>
+			new Promise((resolve) => {
+				letGo = resolve;
+			});
+		const key = { privateKey: buildPgpEd25519Key({ uid: "jeff@lleverage.ai", seedByte: 0x74 }) };
+		for (const change of [
+			() => tom.setEnvironmentGitSigning(env.id, key),
+			() => tom.deleteEnvironmentGitSigning(env.id),
+		]) {
+			await change();
+			// What is on its way is its key alone, and nothing is once the host has that, with no sweep.
+			expect(await tom.getSandboxEgress(vm.id)).not.toHaveProperty("pending");
+			expect(await tom.listSandboxEnvironments(vm.id)).toMatchObject({ rulesPending: true });
+			letGo();
+			await api.service.idle();
+			expect(await tom.listSandboxEnvironments(vm.id)).not.toHaveProperty("rulesPending");
+		}
+		expect(recorded.signing.map(({ sandboxId, signing }) => [sandboxId, signing !== null])).toEqual([
+			[vm.id, true],
+			[vm.id, false],
+		]);
+		const after = await store.sandboxes.get(vm.id);
+		expect(after?.egressRevision).toBe(before?.egressRevision);
+		expect(after?.signingFloor).toBeGreaterThan(before?.signingFloor ?? 0);
+		expect(await store.sandboxes.get(isolate.id)).toEqual(isolateBefore);
+	});
+
+	it("gives a microVM an isolate is being made its key as set meanwhile, before it runs", async () => {
+		const store = createMemoryStore();
+		let meanwhile: () => Promise<unknown> = async () => undefined;
+		const states: (string | undefined)[] = [];
+		const { tom, recorded } = setup({
+			store,
+			onUpgrade: async () => void (await meanwhile()),
+			onUpdateSigning: async (sandboxId) => void states.push((await store.sandboxes.get(sandboxId))?.state),
+		});
+		const env = await tom.createEnvironment({ name: "signing" });
+		const { id } = await tom.createSandbox({ type: "isolate", environments: [env.id], wait: true });
+		const privateKey = buildPgpEd25519Key({ uid: "jeff@lleverage.ai", seedByte: 0x75 });
+		meanwhile = () => tom.setEnvironmentGitSigning(env.id, { privateKey });
+		expect(await tom.upgradeSandbox(id, {})).toMatchObject({ type: "microvm", state: "running" });
+		expect(recorded.signing).toMatchObject([{ sandboxId: id, signing: { format: "gpg" } }]);
+		expect(states).toEqual(["starting"]);
 	});
 
 	it("sends a revocation committed as a microVM boots, before its floor is written, once it runs", async () => {
