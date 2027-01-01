@@ -91,15 +91,14 @@ func sandboxIDs(c *cli.Context, refs []string) ([]string, error) {
 	return ids, nil
 }
 
-// sandboxNamed is the ID of the one sandbox called name in the account, stopped ones too. Several are listed, for the
-// caller to choose from.
-func sandboxNamed(ctx context.Context, client *api.Client, account *string, name string, at time.Time) (string, error) {
+// sandboxesNamed is every sandbox called name in the account, stopped ones too.
+func sandboxesNamed(ctx context.Context, client *api.Client, account *string, name string, opts ...api.CallOption) ([]api.Sandbox, error) {
 	var found []api.Sandbox
 	query := &api.ListSandboxesQuery{Account: account, All: api.Ptr(true), Name: &name, Limit: api.Ptr(int64(100))}
 	for {
-		page, err := client.ListSandboxes(ctx, query)
+		page, err := client.ListSandboxes(ctx, query, opts...)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		for _, s := range page.Items {
 			// An older gateway answers every sandbox, whatever name is asked for.
@@ -108,9 +107,45 @@ func sandboxNamed(ctx context.Context, client *api.Client, account *string, name
 			}
 		}
 		if page.NextCursor == nil {
-			break
+			return found, nil
 		}
 		query.Cursor = page.NextCursor
+	}
+}
+
+// hintsName is what to call a sandbox being made in the commands offered after it: the name it was given, quoted for a
+// shell, where that will name it alone, which is asked beside the create; else its ID. --account's sandboxes go by ID, as
+// a command without it looks a name up in another account.
+func hintsName(c *cli.Context, beside *extras, client *api.Client, account, name *string) func(api.Sandbox) string {
+	_, elsewhere := c.Str("account")
+	if name == nil || *name == "" || strings.HasPrefix(*name, "-") || isSandboxID(*name) || elsewhere {
+		return func(s api.Sandbox) string { return s.ID }
+	}
+	type answer struct {
+		known bool
+		named []api.Sandbox
+	}
+	asked := extra(beside, func(ctx context.Context) (answer, error) {
+		named, err := sandboxesNamed(ctx, client, account, *name, api.NoRetry())
+		return answer{true, named}, err
+	})
+	return func(s api.Sandbox) string {
+		// It may be among them itself, as it is made meanwhile.
+		got := asked()
+		another := slices.ContainsFunc(got.named, func(o api.Sandbox) bool { return o.ID != s.ID })
+		if !got.known || another || s.Name != *name {
+			return s.ID
+		}
+		return ShellQuote(s.Name)
+	}
+}
+
+// sandboxNamed is the ID of the one sandbox called name in the account, stopped ones too. Several are listed, for the
+// caller to choose from.
+func sandboxNamed(ctx context.Context, client *api.Client, account *string, name string, at time.Time) (string, error) {
+	found, err := sandboxesNamed(ctx, client, account, name)
+	if err != nil {
+		return "", err
 	}
 	switch len(found) {
 	case 0:

@@ -279,6 +279,61 @@ func TestLooksSeveralNamesUpSideBySide(t *testing.T) {
 	eq(t, "one call", len(r.Calls), 1)
 }
 
+// The commands offered after kantel new call the sandbox by the name it was given, where that names it alone.
+func TestNewOffersCommandsByName(t *testing.T) {
+	const byID = "sbx_test1"
+	for what, c := range map[string]struct {
+		args   []string
+		name   string
+		others []any
+		list   func(call) any
+		want   string
+		asked  int
+	}{
+		"a name":                  {args: []string{"--name", "first"}, name: "first", want: "first", asked: 1},
+		"one to quote":            {args: []string{"--name", "my box"}, name: "my box", want: "'my box'", asked: 1},
+		"listed itself already":   {args: []string{"--name", "first"}, name: "first", others: []any{sandbox(map[string]any{"name": "first"})}, want: "first", asked: 1},
+		"one another has":         {args: []string{"--name", "first"}, name: "first", others: []any{sandbox(map[string]any{"id": "sbx_2", "name": "first"})}, want: byID, asked: 1},
+		"others an old list adds": {args: []string{"--name", "first"}, name: "first", others: []any{sandbox(map[string]any{"id": "sbx_2"})}, want: "first", asked: 1},
+		"a key that can't list":   {args: []string{"--name", "first"}, name: "first", list: func(call) any { return kantelError(403, "forbidden", "No") }, want: byID, asked: 1},
+		"none given":              {name: "brisk-otter", want: byID},
+		"one like a flag":         {args: []string{"--name=-first"}, name: "-first", want: byID},
+		"one like an ID":          {args: []string{"--name", "sbx_first"}, name: "sbx_first", want: byID},
+		"another account's":       {args: []string{"--name", "first", "--account", "acc_2"}, name: "first", want: byID},
+	} {
+		t.Run(what, func(t *testing.T) {
+			list := c.list
+			if list == nil {
+				list = func(call) any { return map[string]any{"items": append([]any{}, c.others...)} }
+			}
+			rs := routes{
+				"GET /v1/sandboxes":                  list,
+				"POST /v1/sandboxes":                 func(call) any { return sandbox(map[string]any{"name": c.name}) },
+				"POST /v1/sandboxes/sbx_test1/ports": func(call) any { return kantelError(503, "unavailable", "No tunnel") },
+			}
+			argv := append([]string{"new", "--port", "3000"}, c.args...)
+			r := run(t, argv, opts{routes: rs})
+			contains(t, "made", r.Stdout, "Created sbx_test1 ("+c.name+")")
+			for _, command := range []string{"kantel exec " + c.want + " -- echo hello\n", "kantel ssh " + c.want + "\n",
+				"kantel upgrade " + c.want + " makes it", "kantel stop " + c.want + "\n"} {
+				contains(t, "offers", r.Stdout, command)
+			}
+			contains(t, "again", r.Stderr, "kantel port expose "+c.want+" 3000\n")
+			asked := 0
+			for _, line := range r.Calls {
+				if line.Method == "GET" {
+					asked++
+				}
+			}
+			eq(t, "lookups", asked, c.asked)
+			// JSON has no commands to offer, so nothing is looked up.
+			for _, line := range run(t, append(argv, "--json"), opts{routes: rs}).Calls {
+				eq(t, "json call", line.Method, "POST")
+			}
+		})
+	}
+}
+
 func TestCompletesTheNamesThatNameOneSandbox(t *testing.T) {
 	var all []any
 	for i, name := range []string{"api", "web", "web", "web api", "$(id)", "-web", "sbx_web"} {

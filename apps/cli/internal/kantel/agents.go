@@ -183,7 +183,7 @@ const cheatSheet = "- Create one: `id=$(kantel new --type microvm --json | jq -r
 	"  makes it one with the same ID and files (in /home/user/workspace, /workspace linked) and you run it again; `kantel\n" +
 	"  new --auto-upgrade` does that by itself. If unsure, use a microVM.\n" +
 	"- Run a command: `kantel exec \"$id\" -- npm test`. Its output and exit code are the command's. It has no\n" +
-	"  time limit unless `--timeout <seconds>` gives one (an isolate: 30 s, or up to 600 with `--timeout`).\n" +
+	"  time limit unless `--timeout 5m` gives one (an isolate: 30 s, or up to 10m with `--timeout`).\n" +
 	"- A job you don't wait for: `kantel exec \"$id\" --detach -- npm run build` prints the command's ID; then\n" +
 	"  `kantel attach \"$id\" <command>` follows its output to its end, and with `--tail 50 --no-follow` prints its\n" +
 	"  last lines and stops. `kantel kill \"$id\" <command>` ends it and what it started. It has no time limit; a host\n" +

@@ -16,6 +16,7 @@ Every command of `kantel` as `kantel help <command>` shows it. [Command line](/t
 - **Commands and files:** [`exec`](#kantel-exec), [`attach`](#kantel-attach), [`logs`](#kantel-logs), [`ps`](#kantel-ps), [`kill`](#kantel-kill), [`files ls`](#kantel-files-ls), [`files cat`](#kantel-files-cat), [`files put`](#kantel-files-put), [`files get`](#kantel-files-get), [`files rm`](#kantel-files-rm), [`scp`](#kantel-scp), [`push`](#kantel-push), [`sync`](#kantel-sync)
 - **Ports, SSH, desktop and browser:** [`port expose`](#kantel-port-expose), [`port list`](#kantel-port-list), [`port hide`](#kantel-port-hide), [`ssh`](#kantel-ssh), [`desktop`](#kantel-desktop), [`browser`](#kantel-browser)
 - **Snapshots:** [`snapshot list`](#kantel-snapshot-list), [`snapshot info`](#kantel-snapshot-info), [`snapshot take`](#kantel-snapshot-take), [`snapshot save`](#kantel-snapshot-save), [`snapshot files`](#kantel-snapshot-files), [`snapshot rm`](#kantel-snapshot-rm)
+- **Templates (experimental):** [`template list`](#kantel-template-list)
 - **Environments and egress:** [`env list`](#kantel-env-list), [`env create`](#kantel-env-create), [`env show`](#kantel-env-show), [`env delete`](#kantel-env-delete), [`env attach`](#kantel-env-attach), [`env detach`](#kantel-env-detach), [`env set`](#kantel-env-set), [`env unset`](#kantel-env-unset), [`env file`](#kantel-env-file), [`env file rm`](#kantel-env-file-rm), [`env signing`](#kantel-env-signing), [`env signing rm`](#kantel-env-signing-rm), [`env repo add`](#kantel-env-repo-add), [`env repo rm`](#kantel-env-repo-rm), [`env grant`](#kantel-env-grant), [`env grant rm`](#kantel-env-grant-rm), [`egress`](#kantel-egress), [`grant`](#kantel-grant), [`grant rm`](#kantel-grant-rm)
 - **API keys and personal tokens:** [`key list`](#kantel-key-list), [`key create`](#kantel-key-create), [`key rotate`](#kantel-key-rotate), [`key revoke`](#kantel-key-revoke), [`token list`](#kantel-token-list), [`token create`](#kantel-token-create), [`token revoke`](#kantel-token-revoke)
 - **Accounts and organisations:** [`org list`](#kantel-org-list), [`org use`](#kantel-org-use), [`org show`](#kantel-org-show), [`org create`](#kantel-org-create), [`org join`](#kantel-org-join), [`org set`](#kantel-org-set), [`org usage`](#kantel-org-usage), [`org leave`](#kantel-org-leave), [`org delete`](#kantel-org-delete), [`member list`](#kantel-member-list), [`member role`](#kantel-member-role), [`member rm`](#kantel-member-rm), [`invite list`](#kantel-invite-list), [`invite create`](#kantel-invite-create), [`invite revoke`](#kantel-invite-revoke)
@@ -129,6 +130,8 @@ Give --env &lt;env&gt; more than once for several environments, in order (up to 
 
 --from with --size, or --vcpus and --memory, starts a snapshot of the disk alone (the default for kantel snapshot save) on that machine: kantel new --from monorepo-ci --vcpus 8 --memory 16. A snapshot that holds its sandbox's memory (saved with --memory) has that sandbox's machine, and Kantel refuses another. Without them, a sandbox from a snapshot is the machine the snapshot was taken of.
 
+--template makes a microVM from one of the account's templates: its image, vCPUs and memory, variables, setup and egress grants. --size, or --vcpus and --memory, gives it another machine; its --env variables and environments win over the template's variables. It can't go with --from, as a sandbox is made from a snapshot or a template, nor with what is an isolate's: --type isolate, --auto-upgrade, --auto-upgrade-from.
+
 --idle-stop stops it once nobody has used it for that long, beside --auto-stop's lifetime: with --auto-stop never --idle-stop 30m it runs while people use it, and stops 30 minutes after they stop. Its disk is kept; kantel resume starts it again. A request to a hosted port of a stopped sandbox gets a page saying it is stopped and why: it doesn't wake it.
 
 --on puts it on one host: one of the account's own hosts, or for a super-admin any host. It stays there, as every sandbox stays on the host it was placed on. Without it, Kantel picks the host.
@@ -142,6 +145,7 @@ Give --env &lt;env&gt; more than once for several environments, in order (up to 
 | `--memory <GB>` | A microVM's memory in GB, in place of --size; with --vcpus |
 | `--name <name>` | Default: a generated name |
 | `--from <snapshot>` | Start from a snapshot's ID or a saved one's name |
+| `--template <template>` | Make a microVM from a template, its name or ID (experimental; kantel template list shows them). Not with --from, --type isolate, --auto-upgrade or --auto-upgrade-from |
 | `--auto-stop <time\|never>` | Stop by itself this long after it starts, in minutes, or as 30m, 2h or 1d (default 60) |
 | `--idle-stop <time\|never>` | Also stop once it goes this long unused, in minutes, or as 30m, 2h or 1d: no command, SSH, desktop, browser or port traffic (default never) |
 | `--label <k=v>` | A label; repeat for more |
@@ -167,6 +171,9 @@ kantel new --type isolate
 
 # One from a saved snapshot, keeping only its ID for a script
 id=$(kantel new --from monorepo-ci --json | jq -r .id)
+
+# One from a template, where the deployment has them on
+kantel new --template web-dev
 
 # One with two environments, where npm wins over backend
 kantel new --env backend --env npm
@@ -507,7 +514,7 @@ One word is a shell command line: kantel exec &lt;sandbox&gt; 'make &amp;&amp; m
 | --- | --- |
 | `--cwd <dir>` | Run it here (default the sandbox user's home) |
 | `--env <K=V>` | An environment variable; repeat it |
-| `--timeout <seconds>` | Kill it after this long, at most 600; default no limit (an isolate stops one after 30 s unless this says longer) |
+| `--timeout <time>` | Kill it after this long, in seconds, or as 90s or 5m, at most 10m; default no limit (an isolate stops one after 30 s unless this says longer) |
 | `-d, --detach` | Start it and print its ID at once, with no time limit unless --timeout gives one |
 | `--attach <command>` | Follow a detached command's output to its end |
 | `--status <command>` | Show a command: its state and output so far |
@@ -525,7 +532,7 @@ kantel exec sbx_4kq9x2mt --cwd my-app -- npm run lint -- --fix
 kantel exec sbx_4kq9x2mt -d -- npm run dev
 
 # Tests that may hang, killed after five minutes
-kantel exec sbx_4kq9x2mt --timeout 300 -- npm test
+kantel exec sbx_4kq9x2mt --timeout 5m -- npm test
 ```
 
 ### kantel attach
@@ -925,6 +932,18 @@ Give a snapshot's ID, or a saved snapshot's name.
 | --- | --- |
 | `-y, --yes` | Yes, delete it: this can't be undone |
 
+## Templates (experimental)
+
+### kantel template list
+
+The account's templates, which new microVMs can be made from.
+
+```sh
+kantel template list [flags]
+```
+
+A template is a microVM's image, vCPUs and memory, variables, setup script and egress grants, which Kantel builds once so that sandboxes made from it start quickly: kantel new --template &lt;name&gt; makes one. BUILD is how its build stands. Templates are made and changed in the console, under Templates; a deployment may have them off.
+
 ## Environments and egress
 
 ### kantel env list
@@ -1246,7 +1265,7 @@ Scopes: sandboxes:read, sandboxes:write, sandboxes:delete, exec, files, access, 
 | --- | --- |
 | `--preset <agent\|ci\|read-only\|admin>` | A named set of scopes |
 | `--scope <scope>` | A scope; repeat for more |
-| `--expires-days <n>` | It stops working after this many days |
+| `--expires-days <time>` | It stops working after this long, in whole days, or as 48h or 30d (default never) |
 | `--sandbox <sandbox>` | Limit it to this sandbox (repeatable) |
 
 ```sh
@@ -1296,7 +1315,7 @@ A personal token acts as you, in every account you belong to (or the --only ones
 | `--preset <agent\|ci\|read-only\|admin>` | Cap it at a set of scopes |
 | `--scope <scope>` | Cap it at a scope; repeat for more |
 | `--only <account>` | Only this account, by ID or name; repeat for more (default all yours) |
-| `--expires-days <n>` | It stops working after this many days (90) |
+| `--expires-days <time>` | It stops working after this long, in whole days, or as 48h or 30d (default 90) |
 
 ### kantel token revoke
 
@@ -1390,7 +1409,7 @@ kantel org usage [flags]
 
 | Flag | What it does |
 | --- | --- |
-| `--days <n>` | Over this many days (default 1) |
+| `--days <time>` | Over this long, in whole days, or as 48h or 30d (default 1) |
 
 ### kantel org leave
 
@@ -1468,7 +1487,7 @@ kantel invite create [flags]
 | --- | --- |
 | `--email <email>` | Only this person may use it, and Kantel emails it |
 | `--role <member\|admin\|owner>` | Their role (member) |
-| `--expires-hours <n>` | It lasts this many hours (168, a week) |
+| `--expires-hours <time>` | How long it lasts, in whole hours, or as 12h or 7d (default 168, a week) |
 
 ### kantel invite revoke
 

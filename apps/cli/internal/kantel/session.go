@@ -211,17 +211,23 @@ func Pairs(values []string, what string) (map[string]string, error) {
 	return record, nil
 }
 
-// Minutes is a flag's time in minutes, of at least min, nil when it wasn't given.
-func Minutes(c *cli.Context, flag string, min int64) (*int64, error) {
+// Time is a flag's time, of at least min, nil when it wasn't given: in the unit read answers, one of cli.Seconds,
+// cli.Minutes, cli.Hours and cli.Days, which is a bare number's too.
+func Time(c *cli.Context, flag string, min int64, read func(value, what string, min int64) (int64, error)) (*int64, error) {
 	value, ok := c.Str(flag)
 	if !ok {
 		return nil, nil
 	}
-	n, err := cli.Minutes(value, "--"+flag, min)
+	n, err := read(value, "--"+flag, min)
 	if err != nil {
 		return nil, err
 	}
 	return &n, nil
+}
+
+// Minutes is a flag's time in minutes, of at least min, nil when it wasn't given.
+func Minutes(c *cli.Context, flag string, min int64) (*int64, error) {
+	return Time(c, flag, min, cli.Minutes)
 }
 
 // MinutesOrNever is a flag of a time in minutes, or never (null); absent when it wasn't given.

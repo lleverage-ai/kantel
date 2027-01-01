@@ -471,13 +471,13 @@ func orgSetCommand() *cli.Command {
 func orgUsageCommand() *cli.Command {
 	return &cli.Command{
 		Name: "org usage", Summary: "The account's running time and limits, and its cost where the deployment has set prices",
-		Flags: []cli.Flag{{Name: "days", Type: cli.String, Value: "<n>", Description: "Over this many days (default 1)"}},
+		Flags: []cli.Flag{{Name: "days", Type: cli.String, Value: "<time>", Description: "Over this long, " + cli.DayUnits + " (default 1)"}},
 		Run: func(c *cli.Context) error {
 			client, err := Client(c)
 			if err != nil {
 				return err
 			}
-			days, err := Whole(c, "days", 1)
+			days, err := Time(c, "days", 1, cli.Days)
 			if err != nil {
 				return err
 			}
@@ -716,7 +716,7 @@ func inviteCreateCommand() *cli.Command {
 		Flags: []cli.Flag{
 			{Name: "email", Type: cli.String, Value: "<email>", Description: "Only this person may use it, and Kantel emails it"},
 			{Name: "role", Type: cli.String, Value: "<member|admin|owner>", Description: "Their role (member)"},
-			{Name: "expires-hours", Type: cli.String, Value: "<n>", Description: "It lasts this many hours (168, a week)"},
+			{Name: "expires-hours", Type: cli.String, Value: "<time>", Description: "How long it lasts, " + cli.HourUnits + " (default 168, a week)"},
 		},
 		Run: func(c *cli.Context) error {
 			client, err := Client(c)
@@ -731,7 +731,7 @@ func inviteCreateCommand() *cli.Command {
 			if err != nil {
 				return err
 			}
-			hours, err := Whole(c, "expires-hours", 1)
+			hours, err := Time(c, "expires-hours", 1, cli.Hours)
 			if err != nil {
 				return err
 			}

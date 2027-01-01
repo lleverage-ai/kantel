@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -180,7 +181,7 @@ func TestOrganisationSettingsMembersAndInvites(t *testing.T) {
 
 	shown := run(t, []string{"org", "show"}, opts{env: env(), routes: r})
 	matches(t, "show", shown.Stdout, `new sandboxes\s+shared with the organisation`)
-	usage := run(t, []string{"org", "usage", "--days", "7"}, opts{env: env(), routes: r})
+	usage := run(t, []string{"org", "usage", "--days", "7d"}, opts{env: env(), routes: r})
 	eq(t, "usage exit", usage.Code, 0)
 	matches(t, "usage", usage.Stdout, `running time\s+1h 1m`)
 	matches(t, "limit", usage.Stdout, `limit concurrentSandboxes\s+10`)
@@ -188,8 +189,12 @@ func TestOrganisationSettingsMembersAndInvites(t *testing.T) {
 	for _, c := range usage.Calls {
 		since = append(since, c.Query["since"]...)
 	}
-	if len(since) != 1 || since[0] == "" {
-		t.Errorf("usage since: %v", since)
+	if len(since) != 1 {
+		t.Fatalf("usage since: %v", since)
+	}
+	ms, err := strconv.ParseInt(since[0], 10, 64)
+	if ago := time.Since(time.UnixMilli(ms)); err != nil || ago < 7*24*time.Hour || ago > 7*24*time.Hour+time.Minute {
+		t.Errorf("usage since %s: %v ago, %v", since[0], ago, err)
 	}
 
 	members := run(t, []string{"member", "list"}, opts{env: env(), routes: r})
@@ -204,6 +209,8 @@ func TestOrganisationSettingsMembersAndInvites(t *testing.T) {
 	eq(t, "rm", last(removed).Method, "DELETE")
 	eq(t, "rm out", removed.Stdout, "Removed usr_2 from Acme.\n")
 
+	brief := run(t, []string{"invite", "create", "--expires-hours", "2d"}, opts{env: env(), routes: r})
+	eq(t, "invited for two days", last(brief).Body["expiresInHours"], any(48.0))
 	invited := run(t, []string{"invite", "create", "--email", "bob@example.com"}, opts{env: env(), routes: r})
 	jsonEq(t, "invite body", last(invited).Body, `{"email":"bob@example.com"}`)
 	contains(t, "invite", invited.Stdout, "kantel org join kji_code")
@@ -312,11 +319,15 @@ func TestPersonalTokensAndKeys(t *testing.T) {
 	key := run(t, []string{"key", "create", "agent", "--preset", "agent", "--expires-days", "30", "--sandbox", "sbx_1"}, opts{routes: r})
 	eq(t, "key exit", key.Code, 0)
 	jsonEq(t, "key body", last(key).Body, `{"name":"agent","preset":"agent","expiresInDays":30,"sandboxIds":["sbx_1"]}`)
+	for _, argv := range [][]string{{"key", "create", "x", "--expires-days", "2d"}, {"token", "create", "x", "--expires-days", "48h"}} {
+		eq(t, strings.Join(argv, " "), last(run(t, argv, opts{routes: r})).Body["expiresInDays"], any(2.0))
+	}
 	eq(t, "key out", key.Stdout, "key_2 (agent): sandboxes:read\n\n  ksk_secret\n\nStore it now: it isn't shown again.\n")
 	for _, argv := range [][]string{
 		{"key", "create", "x", "--preset", "everything"},
 		{"key", "create", "x", "--scope", "root"},
 		{"key", "create", "x", "--expires-days", "0"},
+		{"key", "create", "x", "--expires-days", "36h"},
 	} {
 		bad := run(t, argv, opts{routes: r})
 		eq(t, strings.Join(argv, " "), bad.Code, 2)

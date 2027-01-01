@@ -172,19 +172,58 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 	return p, nil
 }
 
-// TimeUnits says in help how a time is given to a flag or argument that Minutes reads.
-const TimeUnits = "in minutes, or as 30m, 2h or 1d"
+// How a time is given, for help, by the unit a bare number is in: TimeUnits to a flag or argument that Minutes reads,
+// SecondUnits to one Seconds does, and so on.
+const (
+	SecondUnits = "in seconds, or as 90s or 5m"
+	TimeUnits   = "in minutes, or as 30m, 2h or 1d"
+	HourUnits   = "in whole hours, or as 12h or 7d"
+	DayUnits    = "in whole days, or as 48h or 30d"
+)
 
-var timeGiven = regexp.MustCompile(`^(\d+)([mhd]?)$`)
+var timeGiven = regexp.MustCompile(`^(\d+)([smhd]?)$`)
 
-// Minutes is a time a person gives, in whole minutes, of at least min: a bare number is minutes, and m, h and d are
-// minutes, hours and days. what is the flag or argument, for the refusal.
-func Minutes(value, what string, min int64) (int64, error) {
-	if given := timeGiven.FindStringSubmatch(value); given != nil {
-		each := map[string]int64{"": 1, "m": 1, "h": 60, "d": 24 * 60}[given[2]]
-		if n, err := strconv.ParseInt(given[1], 10, 64); err == nil && n <= math.MaxInt64/each && n*each >= min {
-			return n * each, nil
+// timeUnit is a unit a time is read in: what a bare number is in, and what it must come to a whole number of.
+type timeUnit struct {
+	suffix  string
+	seconds int64
+	// short is the unit after a number, and units how a time is given in it, for the refusal.
+	short, units string
+}
+
+// read is a time a person gives, in whole units, of at least min: a bare number, or one with s, m, h or d after it, for
+// seconds, minutes, hours and days. Seconds are only for what is read in them. what is the flag or argument.
+func (u timeUnit) read(value, what string, min int64) (int64, error) {
+	if given := timeGiven.FindStringSubmatch(value); given != nil && (given[2] != "s" || u.suffix == "s") {
+		each := map[string]int64{"": u.seconds, "s": 1, "m": 60, "h": 3600, "d": 24 * 3600}[given[2]]
+		n, err := strconv.ParseInt(given[1], 10, 64)
+		if err == nil && n <= math.MaxInt64/each && n*each%u.seconds == 0 && n*each/u.seconds >= min {
+			return n * each / u.seconds, nil
 		}
 	}
-	return 0, Usage(fmt.Sprintf(`%s must be a time of at least %d min, %s, not "%s"`, what, min, TimeUnits, value))
+	atLeast := ""
+	if min > 0 {
+		atLeast = fmt.Sprintf(" of at least %d %s", min, u.short)
+	}
+	return 0, Usage(fmt.Sprintf(`%s must be a time%s, %s, not "%s"`, what, atLeast, u.units, value))
+}
+
+// Seconds is a time a person gives, in whole seconds, of at least min: a bare number is seconds.
+func Seconds(value, what string, min int64) (int64, error) {
+	return timeUnit{"s", 1, "s", SecondUnits}.read(value, what, min)
+}
+
+// Minutes is a time a person gives, in whole minutes, of at least min: a bare number is minutes.
+func Minutes(value, what string, min int64) (int64, error) {
+	return timeUnit{"m", 60, "min", TimeUnits}.read(value, what, min)
+}
+
+// Hours is a time a person gives, in whole hours, of at least min: a bare number is hours.
+func Hours(value, what string, min int64) (int64, error) {
+	return timeUnit{"h", 3600, "h", HourUnits}.read(value, what, min)
+}
+
+// Days is a time a person gives, in whole days, of at least min: a bare number is days.
+func Days(value, what string, min int64) (int64, error) {
+	return timeUnit{"d", 24 * 3600, "d", DayUnits}.read(value, what, min)
 }

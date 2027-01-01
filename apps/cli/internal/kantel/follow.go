@@ -421,8 +421,8 @@ func (f *follower) printEnd(command *api.Command) {
 		}
 		note := "kantel: the command timed out" + after + " and was killed"
 		if f.o.noLimit {
-			note += ": an isolate, or a host with an old kantel-host, has a limit of its own. kantel exec --timeout <seconds> " +
-				"allows it longer, up to 600"
+			note += ": an isolate, or a host with an old kantel-host, has a limit of its own. kantel exec --timeout <time> " +
+				"allows it longer, up to 10m"
 		}
 		c.Note(note)
 	}

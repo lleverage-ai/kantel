@@ -148,7 +148,7 @@ func keys() cli.Section {
 			Flags: []cli.Flag{
 				keyPreset,
 				keyScope,
-				{Name: "expires-days", Type: cli.String, Value: "<n>", Description: "It stops working after this many days"},
+				{Name: "expires-days", Type: cli.String, Value: "<time>", Description: "It stops working after this long, " + cli.DayUnits + " (default never)"},
 				{Name: "sandbox", Type: cli.String, Multiple: true, Value: "<sandbox>", Description: "Limit it to this sandbox"},
 			},
 			Details: "Scopes: " + strings.Join(Scopes, ", ") + ".\nA coding agent's key: kantel key create agent --preset agent",
@@ -165,7 +165,7 @@ func keys() cli.Section {
 				if err != nil {
 					return err
 				}
-				days, err := Whole(c, "expires-days", 1)
+				days, err := Time(c, "expires-days", 1, cli.Days)
 				if err != nil {
 					return err
 				}
@@ -272,7 +272,7 @@ func keys() cli.Section {
 				tokenPreset,
 				tokenScope,
 				{Name: "only", Type: cli.String, Multiple: true, Value: "<account>", Description: "Only this account, by ID or name; repeat for more (default all yours)"},
-				{Name: "expires-days", Type: cli.String, Value: "<n>", Description: "It stops working after this many days (90)"},
+				{Name: "expires-days", Type: cli.String, Value: "<time>", Description: "It stops working after this long, " + cli.DayUnits + " (default 90)"},
 			},
 			Details: "A personal token acts as you, in every account you belong to (or the --only ones), with your role there.\n" +
 				"--preset and --scope cap what it may do beyond that. It lasts 90 days unless --expires-days says, at most\n" +
@@ -287,7 +287,7 @@ func keys() cli.Section {
 				if err != nil {
 					return err
 				}
-				days, err := Whole(c, "expires-days", 1)
+				days, err := Time(c, "expires-days", 1, cli.Days)
 				if err != nil {
 					return err
 				}

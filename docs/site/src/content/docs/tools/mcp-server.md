@@ -80,7 +80,7 @@ pi doesn't take MCP servers. It uses the `kantel` command through its shell inst
 
 | Tool | What it does |
 | --- | --- |
-| `sandbox_create` | Make a sandbox and wait until it runs. The agent chooses `type`, `isolate` or `microvm`, and the tool's description says when each fits. A microVM's machine is a `size`, or `vcpus` and `memoryGb`, with `diskGb` for its disk; `from` starts it from a snapshot, whose type it takes, and `environments` with some of the account's environments |
+| `sandbox_create` | Make a sandbox and wait until it runs. The agent chooses `type`, `isolate` or `microvm`, and the tool's description says when each fits. A microVM's machine is a `size`, or `vcpus` and `memoryGb`, with `diskGb` for its disk; `from` starts it from a snapshot, whose type it takes, `template` makes a microVM from one of the account's [templates](/concepts/#templates), where the deployment has them on, and `environments` with some of the account's environments |
 | `sandbox_list`, `sandbox_get` | The account's sandboxes, a page at a time with `cursor` and only those with given `labels` if asked, or one with its state, capabilities and stop time |
 | `sandbox_stop`, `sandbox_resume` | Stop one, keeping its disk (`pause` keeps a microVM's memory too), and bring it back. It brings back one in error too; with `recover` it restarts the machine of one that is stuck, or that a resume couldn't start, and with `latestBase` it restarts one on the latest base image, which loses its memory |
 | `sandbox_extend` | Have a running sandbox stop so many minutes from now, instead of when it was going to |
