@@ -59,6 +59,13 @@ func (m *Manager) saveSnapshot(s *sandbox, snap *proto.SnapshotInfo) error {
 	if !validID(snap.ID) {
 		return &proto.Error{Code: proto.ErrInvalid, Message: "bad snapshot ID"}
 	}
+	// A save that waited for its sandbox's delete: what its manifest in memory names may have been collected.
+	if now, err := m.get(s.meta.ID); err != nil {
+		return err
+	} else if now != s {
+		return &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("the sandbox %s was deleted", s.meta.ID)}
+	}
+	defer m.uses.begin()()
 	dir := m.snapshotDir(snap.ID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -67,6 +74,7 @@ func (m *Manager) saveSnapshot(s *sandbox, snap *proto.SnapshotInfo) error {
 	if err != nil {
 		return err
 	}
+	m.uses.copied(man)
 	for _, e := range man {
 		snap.SizeBytes += e.Size
 	}
@@ -130,6 +138,7 @@ func (m *Manager) KeepSnapshot(_ context.Context, p proto.SnapshotParams) (proto
 	if !validID(p.SnapshotID) {
 		return proto.SnapshotInfo{}, &proto.Error{Code: proto.ErrInvalid, Message: "bad snapshot ID"}
 	}
+	defer m.uses.begin()()
 	m.autoMu.Lock()
 	defer m.autoMu.Unlock()
 	src, err := m.readSnapshot(p.From)
@@ -140,6 +149,7 @@ func (m *Manager) KeepSnapshot(_ context.Context, p proto.SnapshotParams) (proto
 	if err != nil {
 		return proto.SnapshotInfo{}, err
 	}
+	m.uses.copied(man)
 	dir := m.snapshotDir(p.SnapshotID)
 	if _, err := os.Lstat(dir); err == nil {
 		return proto.SnapshotInfo{}, &proto.Error{Code: proto.ErrConflict, Message: fmt.Sprintf("snapshot %s already exists on this host", p.SnapshotID)}
@@ -173,16 +183,23 @@ func (m *Manager) snapshotManifest(id, owner string) (Manifest, error) {
 	if snap.Owner != owner {
 		return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no snapshot %s for this account", id)}
 	}
-	return m.snapshotFiles(id)
+	man, err := m.snapshotFiles(id)
+	m.uses.copied(man)
+	return man, err
 }
 
 func (m *Manager) DeleteSnapshot(id string) error {
-	if _, err := m.readSnapshot(id); err != nil {
+	snap, err := m.readSnapshot(id)
+	if err != nil {
 		return err
 	}
 	m.autoMu.Lock()
 	defer m.autoMu.Unlock()
-	return os.RemoveAll(m.snapshotDir(id))
+	if err := os.RemoveAll(m.snapshotDir(id)); err != nil {
+		return err
+	}
+	m.deleted(snap.SizeBytes)
+	return nil
 }
 
 // HasSnapshot says whether a snapshot is this tier's. An error says neither: its record is there and can't be read.

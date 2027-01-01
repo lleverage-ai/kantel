@@ -1,6 +1,7 @@
 package isolate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -92,3 +93,38 @@ func BenchmarkReadFile(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkExecWritesFiles is a command that writes n files of 2 KB, none written before.
+func BenchmarkExecWritesFiles(b *testing.B) {
+	for _, n := range []int{1, 1000} {
+		b.Run(fmt.Sprintf("%d_files", n), func(b *testing.B) {
+			m := benchManager(b, 50)
+			command := 0
+			m.runtimes["acct"].client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				command++
+				man := Manifest{}
+				for i := range n {
+					body := bytes.Repeat(fmt.Appendf(nil, "%08d %08d\n", command, i), 2048/18)
+					sha, err := m.putBlob("acct", body)
+					if err != nil {
+						return nil, err
+					}
+					man[fmt.Sprintf("f%d", i)] = Entry{Kind: "file", SHA: sha, Size: int64(len(body))}
+				}
+				raw, err := json.Marshal(map[string]any{"manifest": man})
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(raw))}, err
+			})
+			b.ResetTimer()
+			for b.Loop() {
+				if _, err := m.Exec(b.Context(), proto.ExecParams{SandboxID: "iso_1", Command: "write"}, nil); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
