@@ -14,7 +14,7 @@ import {
 	HOSTS_RELEASE_CHECK_PATH,
 } from "@kantel/hosts/http";
 import type { AcceptedHost, HostSocket } from "@kantel/hosts/hub";
-import { createPortRouter, type PortPassage, type PortRouter } from "@kantel/hosts/ports";
+import { createPortRouter, type PortPassage, type PortRouter, type PortRouterOptions } from "@kantel/hosts/ports";
 import { createRelayAccess } from "@kantel/hosts/relay-access";
 import { createMemoryRelayStore, createSqlRelayStore, migrateRelay } from "@kantel/hosts/relay-store";
 import { createHostReleases, createSqlHostReleasesStore } from "@kantel/hosts/releases";
@@ -100,6 +100,7 @@ export async function accountHostsSide(
 	servePort: (request: Request) => Promise<Response>;
 	bind(
 		stillAllowed: (grantee: string | undefined, sandboxId: string) => Promise<boolean>,
+		listed: NonNullable<PortRouterOptions["listed"]>,
 		notRunning?: (sandboxId: string) => Promise<string | undefined>,
 	): void;
 	/** The sandboxes placed on a host of the registry as microVMs, now. */
@@ -146,6 +147,7 @@ export async function accountHostsSide(
 	const relay = sql === undefined ? createMemoryRelayStore() : createSqlRelayStore(sql);
 	const tickets = sweptAsUsed(createTunnelTickets(relay, now), now);
 	let check: ((grantee: string | undefined, sandboxId: string) => Promise<boolean>) | undefined;
+	let listing: PortRouterOptions["listed"];
 	let stopped: ((sandboxId: string) => Promise<string | undefined>) | undefined;
 	const stillAllowed = (grantee: string | undefined, sandboxId: string) =>
 		check?.(grantee, sandboxId) ?? Promise.resolve(false);
@@ -164,6 +166,7 @@ export async function accountHostsSide(
 		store: relay,
 		// Whoever exposed a port must still be able to open its sandbox, asked as a tunnel's holder is.
 		stillAllowed: (grantee, sandboxId) => access.allowed(grantee, sandboxId),
+		listed: async (...asked) => (await listing?.(...asked)) ?? false,
 		// A stopped sandbox's port says so, and how it is resumed.
 		notRunning,
 		now,
@@ -211,8 +214,9 @@ export async function accountHostsSide(
 		access,
 		servePort: (request) => pages(request, undefined),
 		publicUrl: config.publicUrl,
-		bind(allowed, why) {
+		bind(allowed, listed, why) {
 			check = allowed;
+			listing = listed;
 			stopped = why;
 		},
 		async microvms() {

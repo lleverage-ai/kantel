@@ -97,9 +97,12 @@ export async function startReplica(
 			fetch: async () => new Response(null, { status: 204 }),
 		});
 		api = created;
-		relay.bind(options.stillAllowed ?? ((grantee, sandboxId) => created.service.stillAllowed(grantee, sandboxId)));
+		relay.bind(
+			options.stillAllowed ?? ((grantee, sandboxId) => created.service.stillAllowed(grantee, sandboxId)),
+			async () => true,
+		);
 	} else {
-		relay.bind(options.stillAllowed ?? (async () => true));
+		relay.bind(options.stillAllowed ?? (async () => true), async () => true);
 	}
 	relay.access.start();
 	await cluster.cluster.start();

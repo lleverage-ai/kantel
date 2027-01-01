@@ -88,7 +88,10 @@ async function gateway() {
 	};
 	const service = { authenticate: async () => undefined, sandboxes: { openPort } } as unknown as HostsService;
 	const hosts = gatewayRelay({ publicUrl: "http://gateway.test" }, service, relay);
-	hosts.bind(async () => true);
+	hosts.bind(
+		async () => true,
+		async () => true,
+	);
 	const upgrades = withHostUpgrades(hosts, undefined);
 	const server = createServer((_, response) => response.writeHead(404).end());
 	server.on("upgrade", (incoming, socket, head) => upgrades?.(incoming, socket, head));

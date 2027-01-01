@@ -239,7 +239,10 @@ describe.skipIf(databaseUrl === "")("the gateway on Postgres", () => {
 			async (components) => {
 				if (components.computeHosts === undefined || components.relayStore === undefined) throw new Error("no hosts");
 				const relay = gatewayRelay(computeHosts, components.computeHosts, components.relayStore);
-				relay.bind(async () => true);
+				relay.bind(
+					async () => true,
+					async () => true,
+				);
 				expect((await relay.tickets.verify(issued.ticket, Date.now()))?.sandboxId).toBe("sbx_1");
 				expect((await relay.ports?.fetch(new Request(issued.url)))?.status).toBe(303);
 				const bare = new URL(issued.url);

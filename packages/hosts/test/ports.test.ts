@@ -47,6 +47,7 @@ describe("an exposed port's name", () => {
 			store?: RelayStore;
 			stillAllowed?: (grantee: string | undefined) => Promise<boolean>;
 			notRunning?: (sandboxId: string) => Promise<string | undefined>;
+			listed?: () => Promise<boolean>;
 			openPort?: (sandboxId: string, port: number, sink: PortSink) => Promise<PortStream>;
 		} = {},
 	) => {
@@ -58,6 +59,7 @@ describe("an exposed port's name", () => {
 			store,
 			...(options.stillAllowed === undefined ? {} : { stillAllowed: options.stillAllowed }),
 			...(options.notRunning === undefined ? {} : { notRunning: options.notRunning }),
+			...(options.listed === undefined ? {} : { listed: options.listed }),
 		});
 		return { router, store, ...port };
 	};
@@ -145,6 +147,18 @@ describe("an exposed port's name", () => {
 		const before = asked.length;
 		expect((await router.fetch(new Request(new URL("/", gated.url))))?.status).toBe(401);
 		expect(asked).toHaveLength(before);
+	});
+
+	it("still says what became of a sandbox whose ports ended with its machine, to who has the port's token", async () => {
+		const page = "This port's sandbox, web (sbx_1), is in error (it crashed).";
+		const { router, opened } = setup(undefined, { notRunning: async () => page, listed: async () => false });
+		const { url } = await router.expose("sbx_1", 3000, { public: false, subdomain: "brave-otter-ab12cd" });
+		const answer = await router.fetch(new Request(url));
+		expect([answer?.status, await answer?.text()]).toEqual([503, `${page}\n`]);
+		const { host, pathname, search } = new URL(url);
+		expect(await router.upgrade(host, pathname + search, undefined, {})).toMatchObject({ status: 503, reason: page });
+		expect((await router.fetch(new Request(new URL("/", url))))?.status).toBe(401);
+		expect(opened).toEqual([]);
 	});
 
 	it("cuts a stopped port's WebSocket refusal to fit a close frame, whatever its sandbox's name", async () => {
