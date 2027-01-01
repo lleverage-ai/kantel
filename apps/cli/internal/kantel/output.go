@@ -58,6 +58,11 @@ type outputTail struct {
 	away *bool
 }
 
+// unread is whether none of the stream has been read: neither by range nor by a held look.
+func (t *outputTail) unread() bool {
+	return !t.ranged && t.read == 0
+}
+
 // fromRecord writes what the command's own record of the stream has past what is shown, up to end, where the stream
 // is shown from its record.
 func (t *outputTail) fromRecord(w io.Writer, record string, end int) {
@@ -277,6 +282,9 @@ func cutNote(command *api.Command, tails ...*outputTail) string {
 				return fmt.Sprintf("kantel: the %s was cut at %s", t.stream, mebibytes(t.limit))
 			}
 			// Short of its limit: it ended with its machine, or its sandbox kept no more output in all.
+			if command.State == api.CommandStateRunning {
+				return fmt.Sprintf("kantel: the end of its %s may be missing: its sandbox kept no more", t.stream)
+			}
 			return fmt.Sprintf("kantel: the end of its %s may be missing: it ended with its machine, or its sandbox kept no more", t.stream)
 		}
 	}

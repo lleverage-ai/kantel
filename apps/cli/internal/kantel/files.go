@@ -376,8 +376,7 @@ func (f *follower) hold() (*api.Command, error) {
 		}
 		if answer.Command.State == api.CommandStateRunning {
 			if f.o.once && caughtUp(answer.Stdout, out) && caughtUp(answer.Stderr, errs) {
-				f.showText(string(out.text), string(errs.text))
-				return commandOf(answer.Command, "", ""), nil
+				return f.now(answer)
 			}
 			// Answered early with nothing new (a gateway closing): not asked again at once.
 			if !more && time.Since(from) < followPoll {
@@ -399,6 +398,30 @@ func (f *follower) hold() (*api.Command, error) {
 			return f.look()
 		}
 	}
+}
+
+// now shows what hold kept of a running command's output as text, and answers the command. A stream its look left out, none
+// of which was read, has nothing yet or its host couldn't be read: what its record has of it is shown then.
+func (f *follower) now(answer *api.CommandFollow) (*api.Command, error) {
+	out, errs := f.out, f.errs
+	command, stdout, stderr := commandOf(answer.Command, "", ""), string(out.text), string(errs.text)
+	noOut, noErrs := answer.Stdout == nil && out.unread(), answer.Stderr == nil && errs.unread()
+	if noOut || noErrs {
+		record, err := f.look()
+		// One that has ended since is read as any that has (poll).
+		if err != nil || record.State != api.CommandStateRunning {
+			return record, err
+		}
+		command = record
+		if noOut {
+			out.record, stdout = true, record.Stdout
+		}
+		if noErrs {
+			errs.record, stderr = true, record.Stderr
+		}
+	}
+	f.showText(stdout, stderr)
+	return command, nil
 }
 
 // caughtUp is whether a look's part of a stream, or none as it had nothing new, is all there was of it.
@@ -454,12 +477,12 @@ func (f *follower) printEnd(command *api.Command) {
 		c.Out(cli.IndentJSON(f.raw, command))
 		return
 	}
+	if note := cutNote(command, f.out, f.errs); note != "" {
+		c.Note(note)
+	}
 	if command.State == api.CommandStateRunning {
 		c.Note("kantel: " + command.ID + " is still running: " + attachTo(f.sandboxID, f.commandID) + " follows it")
 		return
-	}
-	if note := cutNote(command, f.out, f.errs); note != "" {
-		c.Note(note)
 	}
 	if command.State == api.CommandStateTimedOut {
 		after := ""

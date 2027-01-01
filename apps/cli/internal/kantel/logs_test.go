@@ -67,7 +67,10 @@ func TestLogsNoFollowStops(t *testing.T) {
 	// More than one answer holds is all read.
 	asked = nil
 	large := strings.Repeat("a", 1<<20) + "end\n"
-	r = run(t, []string{"attach", "sbx_test1", "cmd_1", "--no-follow"}, opts{routes: routes{commandFollow: followed(&asked, step{stdout: large})}})
+	r = run(t, []string{"attach", "sbx_test1", "cmd_1", "--no-follow"}, opts{routes: routes{
+		commandFollow: followed(&asked, step{stdout: large}),
+		commandOne:    func(call) any { return running(map[string]any{"stdout": large[:1<<20]}) },
+	}})
 	eq(t, "large", len(r.Stdout), len(large))
 	eq(t, "looks", len(asked), 2)
 
@@ -95,6 +98,57 @@ func TestLogsNoFollowStops(t *testing.T) {
 	eq(t, "killed exit", r.Code, 137)
 	eq(t, "killed stdout", r.Stdout, "first\n")
 	eq(t, "killed waits", len(r.Slept), 0)
+}
+
+// A look leaves out a stream with nothing new and one whose host it couldn't read alike: what the record has is shown.
+func TestLogsNoFollowShowsWhatIsRecorded(t *testing.T) {
+	logs := func(record map[string]any, now step, output func(call) any, flags ...string) result {
+		var asked []string
+		answers := routes{commandOne: func(call) any { return record }, commandFollow: followed(&asked, now)}
+		if output != nil {
+			answers[commandOutput] = output
+		}
+		r := run(t, append([]string{"logs", "sbx_test1", "cmd_1", "--no-follow"}, flags...), opts{routes: answers})
+		eq(t, "looks", len(asked), 1)
+		eq(t, "waits", len(r.Slept), 0)
+		return r
+	}
+	kept := running(map[string]any{"stdout": "a\nb\nc\n", "stderr": "warn\n"})
+	runsOn := "kantel: cmd_1 is still running: kantel attach sbx_test1 cmd_1 follows it\n"
+
+	r := logs(kept, step{}, nil)
+	eq(t, "exit", r.Code, 0)
+	eq(t, "stdout", r.Stdout, "a\nb\nc\n")
+	eq(t, "stderr", r.Stderr, "warn\n"+runsOn)
+
+	// A stream the look had is shown from there, once.
+	r = logs(kept, step{stdout: "a\nb\nc\nd\n"}, nil)
+	eq(t, "stdout read", r.Stdout, "a\nb\nc\nd\n")
+	eq(t, "stderr recorded", r.Stderr, "warn\n"+runsOn)
+
+	// Its last lines, where they couldn't be read by range.
+	away := func(call) any { return kantelError(409, "conflict", "The sandbox is stopped; resume it first") }
+	r = logs(kept, step{}, away, "--tail", "1")
+	eq(t, "last line", r.Stdout, "c\n")
+	contains(t, "its stderr", r.Stderr, "warn\n")
+	eq(t, "none", logs(kept, step{}, away, "--tail", "0").Stdout, "")
+
+	// Read by range, they aren't shown again from the record.
+	sent := 0
+	r = logs(kept, step{}, rangedOutput("a\nb\nc\n", "", false, true, &sent), "--tail", "1")
+	eq(t, "last line by range", r.Stdout, "c\n")
+	eq(t, "nothing recorded since", r.Stderr, runsOn)
+
+	// What is cut is said of one still running too.
+	r = logs(running(map[string]any{"stdout": "a\n", "truncated": true}), step{}, nil)
+	eq(t, "cut record", r.Stderr, "kantel: the output was cut at 1 MiB\n"+runsOn)
+	short := func(c call) any {
+		answer := keptOutput("a\n", "", false)(c).(map[string]any)
+		answer["truncated"] = true
+		return answer
+	}
+	r = logs(kept, step{}, short, "--tail", "1")
+	eq(t, "cut by range", r.Stderr, "kantel: the end of its stdout may be missing: its sandbox kept no more\n"+runsOn)
 }
 
 // The last lines of a long output are read from its end, and followed from there.
