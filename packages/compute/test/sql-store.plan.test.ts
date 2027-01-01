@@ -38,6 +38,8 @@ interface Row {
 	readonly memory?: boolean;
 	readonly enabled?: boolean;
 	readonly sandboxId?: string;
+	readonly templateId?: string;
+	readonly diskId?: string;
 	readonly integrationId?: string;
 	readonly userCode?: string;
 	readonly personalUserCode?: string;
@@ -153,6 +155,31 @@ function seed(count = 2_000): Record<string, Row[]> {
 			id: `pool_${index}`,
 			owner: index % 20 === 0 ? "operator" : `acc_${index % 20}`,
 			name: `pool-${index}`,
+		})),
+		templateSnapshots: Array.from({ length: 120 }, (_, index) => ({
+			id: `tsnap_${index}`,
+			accountId: `acc_${index % 20}`,
+			templateId: `tpl_${index % 20}`,
+			state: index % 20 === 0 ? "deleting" : "ready",
+		})),
+		templateVersions: Array.from({ length: 120 }, (_, index) => ({
+			id: `tver_${index}`,
+			accountId: `acc_${index % 20}`,
+			templateId: `tpl_${index % 20}`,
+		})),
+		stickyDisks: Array.from({ length: 120 }, (_, index) => ({
+			id: `sdk_${index}`,
+			accountId: `acc_${index % 20}`,
+			name: `disk-${index}`,
+		})),
+		stickyDiskVersions: Array.from({ length: 120 }, (_, index) => ({
+			id: `sdv_${index}`,
+			accountId: `acc_${index % 20}`,
+			diskId: `sdk_${index % 20}`,
+		})),
+		bundles: Array.from({ length: 120 }, (_, index) => ({
+			id: `bnd_${index}`,
+			accountId: `acc_${index % 20}`,
 		})),
 	};
 }
@@ -492,6 +519,70 @@ const READS: readonly Read[] = [
 		postgresIndex: "compute_api_records_pools_by_owner_name",
 		sqliteHasKind: false,
 		fields: 2,
+	},
+	{
+		name: "a template's snapshots (template starts, reconcile, GET /v1/templates/{id})",
+		kind: "templateSnapshots",
+		where: { templateId: "tpl_3" },
+		index: "compute_api_records_template_snapshots_by_template",
+		postgresIndex: "compute_api_records_template_snapshots_by_template",
+		fields: 1,
+	},
+	{
+		name: "an account's template snapshots (GET /v1/templates, teardown)",
+		kind: "templateSnapshots",
+		where: { accountId: "acc_3" },
+		index: "compute_api_records_template_snapshots_by_account",
+		postgresIndex: "compute_api_records_template_snapshots_by_account",
+		fields: 1,
+	},
+	{
+		name: "deleting template snapshots (template cleanup sweep)",
+		kind: "templateSnapshots",
+		where: { state: "deleting" },
+		index: "compute_api_records_template_snapshots_by_state",
+		postgresIndex: "compute_api_records_template_snapshots_by_state",
+		fields: 1,
+	},
+	{
+		name: "a template's versions (GET /v1/templates/{id}/versions, retire)",
+		kind: "templateVersions",
+		where: { templateId: "tpl_3" },
+		index: "compute_api_records_template_versions_by_template",
+		postgresIndex: "compute_api_records_template_versions_by_template",
+		fields: 1,
+	},
+	{
+		name: "an account's sticky disks (GET /v1/sticky-disks, teardown)",
+		kind: "stickyDisks",
+		where: { accountId: "acc_3" },
+		index: "compute_api_records_sticky_disks_by_account",
+		postgresIndex: "compute_api_records_sticky_disks_by_account",
+		fields: 1,
+	},
+	{
+		name: "a sticky disk's versions (GET /v1/sticky-disks/{id}, forgetStickyDisk)",
+		kind: "stickyDiskVersions",
+		where: { diskId: "sdk_3" },
+		index: "compute_api_records_sticky_disk_versions_by_disk",
+		postgresIndex: "compute_api_records_sticky_disk_versions_by_disk",
+		fields: 1,
+	},
+	{
+		name: "an account's sticky disk versions (GET /v1/sticky-disks)",
+		kind: "stickyDiskVersions",
+		where: { accountId: "acc_3" },
+		index: "compute_api_records_sticky_disk_versions_by_account",
+		postgresIndex: "compute_api_records_sticky_disk_versions_by_account",
+		fields: 1,
+	},
+	{
+		name: "an account's bundles (GET /v1/bundles, teardown)",
+		kind: "bundles",
+		where: { accountId: "acc_3" },
+		index: "compute_api_records_bundles_by_account",
+		postgresIndex: "compute_api_records_bundles_by_account",
+		fields: 1,
 	},
 ];
 
@@ -1692,6 +1783,7 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				memory: false,
 				sizeBytes: 100,
 				createdAt: 2000 + i,
+				...(i % 3 !== 0 ? { expiresAt: 500 + i * 10 } : {}),
 				takenAt: 2000 + i,
 				createdBy: { kind: "user", id: "usr_1", name: "Tom" },
 			});
@@ -2067,8 +2159,21 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		await expectIndexed("savedRefs of some", captured[0]!, "compute_api_records_snapshots_by_ref");
 
 		captured.splice(0);
-		await tracedStore.listExpiredAutomaticSnapshots(500);
-		await expectIndexed("listExpiredAutomaticSnapshots", captured[0]!, "compute_api_records_snapshots_by_kind_state");
+		const expiredP1 = await tracedStore.listExpiredAutomaticSnapshots(800, { limit: 2 });
+		await expectIndexed(
+			"listExpiredAutomaticSnapshots",
+			captured[0]!,
+			"compute_api_records_snapshots_automatic_ready_expires",
+		);
+		if (expiredP1.next !== undefined) {
+			captured.splice(0);
+			await tracedStore.listExpiredAutomaticSnapshots(800, { limit: 2, after: expiredP1.next });
+			await expectIndexed(
+				"listExpiredAutomaticSnapshots cursor",
+				captured[0]!,
+				"compute_api_records_snapshots_automatic_ready_expires",
+			);
+		}
 
 		captured.splice(0);
 		await tracedStore.snapshotDependents([
@@ -2197,8 +2302,14 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				captured.splice(0);
 				await tracedStore.listExpiredAutomaticSnapshots(500);
 				const expiredPlan = await explain(captured[0]!);
-				expect(expiredPlan).toContain("USING INDEX compute_api_records_snapshots_by_kind_state");
+				expect(expiredPlan).toContain("USING INDEX compute_api_records_snapshots_automatic_ready_expires");
 				expect(expiredPlan).not.toContain("TEMP B-TREE");
+
+				captured.splice(0);
+				await tracedStore.listExpiredAutomaticSnapshots(500, { limit: 10, after: { at: 200, seq: 1 } });
+				const expiredCursorPlan = await explain(captured[0]!);
+				expect(expiredCursorPlan).toContain("USING INDEX compute_api_records_snapshots_automatic_ready_expires");
+				expect(expiredCursorPlan).not.toContain("TEMP B-TREE");
 
 				captured.splice(0);
 				await tracedStore.snapshotDependents([{ id: "snap_1", accountId: "acc_1" }]);

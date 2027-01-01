@@ -144,6 +144,8 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		// Snapshots: by ref, kind/state expiry & copy sweeps, newest-first paging (account, account+kind, sandbox), sandbox state.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_ref ON compute_api_records (${k(`${str("ref")}, seq`)}) WHERE kind = 'snapshots'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_kind_state ON compute_api_records (${k(`${str("kind")}, ${str("state")}, seq`)}) WHERE kind = 'snapshots'`,
+		// Ready automatic snapshots with an `expiresAt`, ordered by when they expire so expiry sweeps touch none not yet due.
+		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_automatic_ready_expires ON compute_api_records (${k(`${num("expiresAt")}, seq`)}) WHERE kind = 'snapshots' AND ${str("kind")} = 'automatic' AND ${str("state")} = 'ready' AND ${num("expiresAt")} IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_state ON compute_api_records (${k(`${str("state")}, seq`)}) WHERE kind = 'snapshots'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_sandbox_created ON compute_api_records (${k(`${str("sandboxId")}, ${num("createdAt")} DESC, seq DESC`)}) WHERE kind = 'snapshots'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_snapshots_by_account_kind_created ON compute_api_records (${k(`${str("accountId")}, ${str("kind")}, ${num("createdAt")} DESC, seq DESC`)}) WHERE kind = 'snapshots'`,
@@ -177,6 +179,15 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_queued ON compute_api_records (${k(`${str("integrationId")}, ${num("queuedAt")} DESC, ${num("jobId")} DESC`)}) WHERE kind = 'githubRunnerJobs'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_ended_updated_at ON compute_api_records (${k(`${str("integrationId")}, ${str("state")}, ${num("updatedAt")}`)}) WHERE kind = 'githubRunnerJobs' AND ${str("state")} IN ('completed', 'ignored')`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_machines_by_integration ON compute_api_records (${k(`${str("integrationId")}, seq`)}) WHERE kind = 'githubRunnerMachines'`,
+		// Templates' snapshots and versions, sticky disks and their versions, and bundles.
+		`CREATE INDEX IF NOT EXISTS compute_api_records_template_snapshots_by_template ON compute_api_records (${k(`${str("templateId")}, seq`)}) WHERE kind = 'templateSnapshots'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_template_snapshots_by_account ON compute_api_records (${k(`${str("accountId")}, seq`)}) WHERE kind = 'templateSnapshots'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_template_snapshots_by_state ON compute_api_records (${k(`${str("state")}, seq`)}) WHERE kind = 'templateSnapshots'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_template_versions_by_template ON compute_api_records (${k(`${str("templateId")}, seq`)}) WHERE kind = 'templateVersions'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_sticky_disks_by_account ON compute_api_records (${k(`${str("accountId")}, seq`)}) WHERE kind = 'stickyDisks'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_sticky_disk_versions_by_disk ON compute_api_records (${k(`${str("diskId")}, seq`)}) WHERE kind = 'stickyDiskVersions'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_sticky_disk_versions_by_account ON compute_api_records (${k(`${str("accountId")}, seq`)}) WHERE kind = 'stickyDiskVersions'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_bundles_by_account ON compute_api_records (${k(`${str("accountId")}, seq`)}) WHERE kind = 'bundles'`,
 		// File URLs & device logins.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_file_urls_expires_at ON compute_api_records (${k(num("expiresAt"))}) WHERE kind = 'fileUrls'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_device_logins_expires_at ON compute_api_records (${k(num("expiresAt"))}) WHERE kind = 'deviceLogins'`,
