@@ -401,8 +401,8 @@ func (f *follower) hold() (*api.Command, error) {
 }
 
 // now shows what hold kept of a running command's output as text, and answers the command. A stream its look left out, none
-// of which was read, has nothing yet or its host couldn't be read: it is read by range, which says why it can't be, and then
-// what its record has of it is shown.
+// of which was read, couldn't be read from its host, or has nothing yet, which a gateway from before it said so leaves out
+// too: it is read by range, which says why it can't be, and then what its record has of it is shown.
 func (f *follower) now(answer *api.CommandFollow) (*api.Command, error) {
 	out, errs := f.out, f.errs
 	noOut, noErrs := answer.Stdout == nil && out.unread(), answer.Stderr == nil && errs.unread()
@@ -891,11 +891,11 @@ func commandsAndFiles() cli.Section {
 				if err != nil {
 					return err
 				}
-				missing := false
 				if !c.Bool("recursive") {
 					// As the files API has it, app/.. is where it starts from, and .. what holds that.
 					named := path.Clean(p)
 					isDir := named == "." || path.Base(named) == ".."
+					missing := false
 					if !isDir {
 						entry, err := remoteEntry(c.Ctx, client, c.Arg(0), named)
 						if err != nil {
@@ -906,16 +906,15 @@ func commandsAndFiles() cli.Section {
 					if isDir {
 						return cli.Usage(p + " is a directory: add -r to delete it and everything in it")
 					}
+					if missing {
+						c.Emit(nil, map[string]any{"deleted": nil}, func() string { return "There was nothing at " + p + "." })
+						return nil
+					}
 				}
 				if err := client.DeleteFile(c.Ctx, c.Arg(0), &api.DeleteFileQuery{Path: &p}); err != nil {
 					return err
 				}
-				c.Emit(nil, map[string]string{"deleted": p}, func() string {
-					if missing {
-						return "There was nothing at " + p + "."
-					}
-					return "Deleted " + p + "."
-				})
+				c.Emit(nil, map[string]string{"deleted": p}, func() string { return "Deleted " + p + "." })
 				return nil
 			},
 		},

@@ -452,6 +452,26 @@ describe("following a command", () => {
 		expect(ms).toBeGreaterThan(12_000);
 	});
 
+	it.each([{ ranges: false }, { ranges: true }])(
+		"tells one that waits for nothing of a stream with nothing new from one that couldn't be read, by range: $ranges",
+		async ({ ranges }) => {
+			const host = machine({ ranges });
+			const { id, follow } = await running(host);
+			const written = ranges ? "x".repeat(100_000) : "a\n";
+			host.write(id, written);
+			await vi.advanceTimersByTimeAsync(1_000);
+			const all = { stdoutOffset: 0, stderrOffset: 0, waitMs: 0 };
+			const first = (await follow(all)).followed;
+			expect(text(first.stdout)).toBe(written);
+			expect(first.stderr).toMatchObject({ content: "", offset: 0, size: 0 });
+			const none = (await follow({ ...all, stdoutOffset: written.length })).followed;
+			expect(none.stdout).toMatchObject({ content: "", offset: written.length, size: written.length });
+			host.away.now = true;
+			const unread = (await follow(all)).followed;
+			expect([unread.stdout, unread.stderr]).toEqual([undefined, undefined]);
+		},
+	);
+
 	it("ends when its sandbox is stopped", async () => {
 		const host = machine();
 		const { sandbox, follow, client } = await running(host);

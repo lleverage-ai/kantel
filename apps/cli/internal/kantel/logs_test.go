@@ -151,6 +151,20 @@ func TestLogsNoFollowShowsWhatIsRecorded(t *testing.T) {
 	r = logs(kept, step{}, keptOutput("", "", false))
 	eq(t, "none written", r.Stdout+r.Stderr, runsOn)
 
+	// Nor is it asked again by a gateway that says a stream is empty.
+	empty := func(stream string) any {
+		return keptOutput("", "", false)(call{Query: url.Values{"stream": {stream}}})
+	}
+	asked := 0
+	r = run(t, []string{"logs", "sbx_test1", "cmd_1", "--no-follow"}, opts{routes: routes{
+		commandFollow: func(call) any {
+			asked++
+			return map[string]any{"command": running(nil), "stdout": empty("stdout"), "stderr": empty("stderr")}
+		},
+	}})
+	eq(t, "said empty", r.Stdout+r.Stderr, runsOn)
+	eq(t, "calls", len(r.Calls), asked)
+
 	// What is cut is said of one still running too.
 	r = logs(running(map[string]any{"stdout": "a\n", "truncated": true}), step{}, nil)
 	eq(t, "cut record", r.Stderr, "kantel: the output was cut at 1 MiB\n"+runsOn)
