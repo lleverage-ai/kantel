@@ -126,7 +126,7 @@ export function otlpLogs(accountId: string, entries: readonly TelemetryLogEntry[
 					{
 						scope: SCOPE,
 						logRecords: entries.map(({ event, sandboxType }) => ({
-							timeUnixNano: nanos(event.createdAt),
+							timeUnixNano: nanos(event.data.occurredAt ?? event.createdAt),
 							observedTimeUnixNano: nanos(event.createdAt),
 							...severityOf(event.type),
 							body: { stringValue: event.type },

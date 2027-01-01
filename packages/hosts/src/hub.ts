@@ -152,7 +152,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 	const { callOn } = createHubCalls(options);
 	const { drop, endStream, openPort, openFile } = createHubStreams(connections);
 	const { answer } = createHubAnswers(options);
-	const { egress, signing, mounts, takeUsage } = createHubReports(options);
+	const { egress, signing, signingDropped, mounts, takeUsage } = createHubReports(options);
 	const { refresh, rewelcome, remesh } = createHubWelcomes(options, connections);
 
 	const hello = async (connection: Connection, message: HostHello | undefined) => {
@@ -194,7 +194,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 			}
 			connection.welcomed = true;
 			options.onWelcomed?.(connection.hostId);
-			for (const records of connection.earlySigning.splice(0)) signing(connection.hostId, records);
+			for (const said of connection.earlySigning.splice(0)) signing(connection, said);
 			const later = connection.later;
 			connection.later = undefined;
 			if (later === true) refresh(connection);
@@ -213,6 +213,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				welcomed: false,
 				earlySigning: [],
 				earlyLength: 0,
+				signingDropped: 0,
 				closed: false,
 				pending: new Map(),
 				streams: new Map(),
@@ -302,11 +303,14 @@ export function createHostHub(options: HostHubOptions): HostHub {
 							return;
 						}
 						if (message.event.kind === "signing") {
-							if (!Array.isArray(message.event.signing)) return;
-							if (connection.welcomed) signing(hostId, message.event.signing);
+							const { signing: records, signingBatch: batch, signingDropped: dropped } = message.event;
+							if (!Array.isArray(records)) return;
+							signingDropped(connection, dropped);
+							const said = { records, ...(Number.isSafeInteger(batch) ? { batch } : {}) };
+							if (connection.welcomed) signing(connection, said);
 							else if (connection.earlyLength + frame.length <= EARLY_SIGNING_LENGTH) {
 								connection.earlyLength += frame.length;
-								connection.earlySigning.push(message.event.signing);
+								connection.earlySigning.push(said);
 							}
 							return;
 						}

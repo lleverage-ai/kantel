@@ -3,11 +3,13 @@
  * usage, each checked as far as its shape, and none a reason to drop the host when it can't be kept.
  */
 import { parseMountStatuses, parseMountsAt } from "./facts.ts";
-import { type Connection, send } from "./hub-connections.ts";
+import { type Connection, type SigningBatch, send } from "./hub-connections.ts";
 import { isObject } from "./is-object.ts";
 import type { HostEgressRecord, HostEvent, HostMountStatus, HostSigningRecord } from "./protocol.ts";
 
 export interface HubReportsOptions {
+	/** Where how many signing decisions a host dropped is said. Default `console.log`. */
+	readonly log?: (message: string) => void;
 	/**
 	 * A welcomed host's usage tick (a `usage` message), as it came: the service checks it. A promise answered is the tick
 	 * being taken: once it resolves, on a connection whose welcome had `usageAcks`, the hub acknowledges the tick's `seq`
@@ -18,7 +20,11 @@ export interface HubReportsOptions {
 	onUsage?(hostId: string, usage: unknown): Promise<unknown> | undefined;
 	/** A batch of what a host's egress proxy handled (an `egress` event). */
 	onEgress?(hostId: string, records: readonly HostEgressRecord[]): void | Promise<void>;
-	/** A batch of host-side Git signing decisions (a `signing` event). */
+	/**
+	 * A batch of host-side Git signing decisions (a `signing` event). A promise answered is the batch being stored: once it
+	 * resolves, the hub acknowledges the batch (`signing.ack`) where the host asked. Nothing answered, or a promise that
+	 * rejects, acknowledges nothing, and the host sends it again: each decision's `id` is the same then.
+	 */
 	onSigning?(hostId: string, records: readonly HostSigningRecord[]): void | Promise<void>;
 	/**
 	 * A sandbox's mounts changed status (a `sandbox.mounts` event), checked and clipped, with when the host set them
@@ -34,12 +40,14 @@ export interface HubReportsOptions {
 
 export interface HubReports {
 	egress(hostId: string, records: readonly HostEgressRecord[]): void;
-	signing(hostId: string, records: readonly HostSigningRecord[]): void;
+	signing(connection: Connection, said: SigningBatch): void;
+	signingDropped(connection: Connection, dropped: unknown): void;
 	mounts(hostId: string, event: HostEvent): void;
 	takeUsage(connection: Connection, report: object): void;
 }
 
 export function createHubReports(options: HubReportsOptions): HubReports {
+	const log = options.log ?? ((message: string) => console.log(message));
 	const egress = (hostId: string, records: readonly HostEgressRecord[]) => {
 		try {
 			const kept = options.onEgress?.(hostId, records);
@@ -49,13 +57,30 @@ export function createHubReports(options: HubReportsOptions): HubReports {
 		}
 	};
 
-	const signing = (hostId: string, records: readonly HostSigningRecord[]) => {
+	const signing = (connection: Connection, { records, batch }: SigningBatch) => {
 		try {
-			const kept = options.onSigning?.(hostId, records);
-			if (kept instanceof Promise) kept.catch(() => undefined);
+			const kept = options.onSigning?.(connection.hostId, records);
+			if (!(kept instanceof Promise)) return;
+			kept
+				.then(() => {
+					if (batch !== undefined) send(connection, { type: "signing.ack", acked: batch });
+				})
+				// Not stored, or the socket gone meanwhile: a host that asked for the ack sends the batch again.
+				.catch(() => undefined);
 		} catch {
 			// An audit report that fails to keep is no reason to drop the host.
 		}
+	};
+
+	/** Said as the host's count on this connection doubles, so a host can't fill the log with it. */
+	const signingDropped = (connection: Connection, dropped: unknown) => {
+		if (typeof dropped !== "number" || !Number.isSafeInteger(dropped) || dropped < 1) return;
+		const before = connection.signingDropped;
+		connection.signingDropped += dropped;
+		if (before > 0 && Math.floor(Math.log2(before)) === Math.floor(Math.log2(connection.signingDropped))) return;
+		log(
+			`[hosts] host ${connection.hostId} dropped Git signing decisions before they were stored: ${connection.signingDropped} on this connection`,
+		);
 	};
 
 	/**
@@ -109,5 +134,5 @@ export function createHubReports(options: HubReportsOptions): HubReports {
 		);
 	};
 
-	return { egress, signing, mounts, takeUsage };
+	return { egress, signing, signingDropped, mounts, takeUsage };
 }

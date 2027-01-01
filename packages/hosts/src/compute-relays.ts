@@ -55,7 +55,9 @@ export function createComputeRelays({
 			if (compute.link !== undefined) report(compute.link.recordEgress(hostId, records));
 		},
 		onSigning(hostId, records) {
-			if (compute.link?.recordSigning !== undefined) report(compute.link.recordSigning(hostId, records));
+			const stored = compute.link?.recordSigning?.(hostId, records);
+			if (stored !== undefined) report(stored);
+			return stored;
 		},
 		async bucketSource(hostId, sandboxId, bucketSourceId) {
 			if (compute.link?.bucketSource === undefined) throw new Error("The compute plane keeps no bucket sources here");

@@ -180,7 +180,7 @@ func (h *Host) heard() (ends time.Time) {
 // fromKantel is whether a message is Kantel's own word. Its calls and errors may be from what holds the host's link for it
 // (packages/hosts/src/link-holder.ts), which goes on while Kantel is away.
 func fromKantel(m proto.Message) bool {
-	return m.Type == "welcome" || m.Type == "usage.ack" || (m.Type == "result" && m.Error == nil)
+	return m.Type == "welcome" || m.Type == "usage.ack" || m.Type == "signing.ack" || (m.Type == "result" && m.Error == nil)
 }
 
 // recheckSecrets has the protected values and signing keys the host holds fetched again as they are next used, as a welcome

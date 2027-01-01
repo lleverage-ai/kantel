@@ -175,6 +175,7 @@ func TestOnlyKantelsWordRenewsTheLease(t *testing.T) {
 	}{
 		{proto.Message{Type: "welcome"}, true},
 		{proto.Message{Type: "usage.ack", Acked: 1}, true},
+		{proto.Message{Type: "signing.ack", Acked: 1}, true},
 		{proto.Message{Type: "result", ID: "h1", Result: json.RawMessage(`{}`)}, true},
 		{proto.Message{Type: "result", ID: "h1", Error: &proto.Error{Code: proto.ErrUnavailable}}, false},
 		{proto.Message{Type: "call", ID: "1", Method: proto.MethodList}, false},

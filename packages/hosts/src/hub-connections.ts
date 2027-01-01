@@ -71,6 +71,12 @@ interface StreamSender {
 	end(): void;
 }
 
+/** A batch of a host's Git signing decisions, as its `signing` event has it: `batch` where it asks for its ack. */
+export interface SigningBatch {
+	readonly records: readonly HostSigningRecord[];
+	readonly batch?: number;
+}
+
 export interface Connection {
 	readonly hostId: string;
 	readonly socket: HostSocket;
@@ -88,9 +94,11 @@ export interface Connection {
 	 * (`signingBatcher`, apps/host/internal/agent/signing.go): it sends them as its welcome arrives, which a lost host's
 	 * fence may still hold up.
 	 */
-	readonly earlySigning: (readonly HostSigningRecord[])[];
+	readonly earlySigning: SigningBatch[];
 	/** How long those were as they came, which is bounded. */
 	earlyLength: number;
+	/** How many signing decisions the host has said it dropped on it. */
+	signingDropped: number;
 	/** The rewelcomes read and sent in turn. */
 	rewelcoming?: Promise<void>;
 	readonly pending: Map<string, Pending>;
