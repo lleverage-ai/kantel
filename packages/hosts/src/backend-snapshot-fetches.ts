@@ -3,7 +3,7 @@
  * for, and what it fails with when none got it.
  */
 import type { SnapshotCopies, SnapshotCopyClaim } from "@kantel/compute";
-import { isKantelError, KantelError, placementError } from "@kantel/contracts";
+import { isKantelError, KantelError, placementReasonOf } from "@kantel/contracts";
 import { failureReference } from "@kantel/contracts/failure-log";
 import { pause } from "./backend-calls.ts";
 import { kantelErrorFromHost, unanswered } from "./host-errors.ts";
@@ -89,7 +89,7 @@ interface Fetching {
 interface Refusal {
 	readonly why: string;
 	readonly told: string;
-	/** What it was refused with for want of room, in words of Kantel's own. */
+	/** What it was refused with by its room or its state, in words of Kantel's own: the code and the reason are as they were. */
 	readonly error?: KantelError;
 }
 
@@ -211,9 +211,14 @@ export function createSnapshotFetches(options: SnapshotFetchesOptions): Snapshot
 					return await create.make(hostId);
 				} catch (error) {
 					if (!isKantelError(error, "exhausted")) throw error;
-					const told = "the one that fetched it has no room for the sandbox now";
-					const full = placementError("exhausted", "insufficient_capacity", `The snapshot was fetched, and ${told}`);
-					passOver(hostId, { why: quoted(error.message), told, error: full });
+					const told = "the one that fetched it can't take the sandbox now";
+					const reason = placementReasonOf(error);
+					const inOurWords = `The snapshot was fetched, and ${told}`;
+					passOver(hostId, {
+						why: quoted(error.message),
+						told,
+						error: new KantelError(error.code, inOurWords, reason === undefined ? undefined : { reason }),
+					});
 				}
 			}
 			// By what they have just said: one that got further keeps its turn.

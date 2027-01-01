@@ -610,6 +610,30 @@ describe("a create from a saved snapshot", () => {
 			expect(creates(b)).toEqual([]);
 		});
 
+		it("keeps why the one that fetched it can't take it now, in words that name no host", async () => {
+			const fetchedBy = async (drains: boolean) => {
+				const { store, backend, b } = await fetchers();
+				if (!drains) b.refuse = (method) => (method === "sandbox.create" ? full : undefined);
+				fetchesThen(b, (host) => {
+					if (!drains) return reportsHolding(host);
+					store
+						.updateHost("host_b", (record) => ({ ...record, draining: true }))
+						.then(
+							() => reportsHolding(host),
+							() => undefined,
+						);
+				});
+				const failed = await backend.create(fetchedByAny(["host_b"])).catch((error: unknown) => error);
+				expect(isKantelError(failed) && failed.message).toBe(
+					"The snapshot was fetched, and the one that fetched it can't take the sandbox now",
+				);
+				return placementReasonOf(failed);
+			};
+			const full = { code: "capacity", message: "host_b has 3 MiB left in /srv/b" };
+			expect(await fetchedBy(false)).toBe("insufficient_capacity");
+			expect(await fetchedBy(true)).toBe("host_unavailable");
+		});
+
 		it("asks another when one doesn't answer whether it will", async () => {
 			const { backend, b, c } = await fetchers({ snapshotFetchStallMs: 300 });
 			b.loses = (method) => method === "disk.fetch";
