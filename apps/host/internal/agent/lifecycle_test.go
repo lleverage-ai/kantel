@@ -550,8 +550,8 @@ func TestHeldEgressRequiresItsTableVersion(t *testing.T) {
 }
 
 // A start or resume of a sandbox that runs already takes the egress it carries as a sandbox.egress does: the rules hold
-// from then on, and a CA they need is installed in the running guest. One that is stale, or that states no egress, leaves
-// the egress and the CA as they are.
+// from then on, and a CA they need is installed in the running guest. One that is stale, which is refused, or that states
+// no egress, leaves the egress and the CA as they are.
 func TestAStartOfARunningSandboxTakesItsEgress(t *testing.T) {
 	tier := newLifecycleTier()
 	h := newLifecycleHost(t, tier)
@@ -565,7 +565,7 @@ func TestAStartOfARunningSandboxTakesItsEgress(t *testing.T) {
 	stale.Revision = 5
 	for _, method := range []string{proto.MethodStart, proto.MethodResume} {
 		for _, e := range []*proto.Egress{stale, first, nil} {
-			if err := call(t, h, method, proto.ResumeParams{SandboxID: "sbx_1", Egress: e}); err != nil {
+			if err := call(t, h, method, proto.ResumeParams{SandboxID: "sbx_1", Egress: e}); (e == stale) != refusedAs(err, proto.ErrConflict) || e != stale && err != nil {
 				t.Fatalf("%s: %v", method, err)
 			}
 			if now, err := h.cas.Get("sbx_1"); err != nil || now.CertPEM() != ca.CertPEM() {
@@ -618,8 +618,8 @@ func TestAStartOfARunningSandboxTakesItsEgress(t *testing.T) {
 }
 
 // A start or resume of a running sandbox whose guest doesn't answer boots it again, once, with the egress it carries: its
-// machine never runs with the one before. One that is stale, or states none, boots it with the egress it has; one whose
-// egress can't be taken fails, and boots nothing.
+// machine never runs with the one before. One that states none boots it with the egress it has; one that is stale, or
+// whose egress can't be taken, fails, and boots nothing.
 func TestARunningSandboxBootedAgainHasItsNewEgressFirst(t *testing.T) {
 	at := func(rev int64) *proto.Egress {
 		e := protectedEgress(1, "api.github.com")
@@ -635,7 +635,7 @@ func TestARunningSandboxBootedAgainHasItsNewEgressFirst(t *testing.T) {
 		}{
 			{"newer", proto.ResumeParams{Egress: at(20)}, false, 20},
 			{"cleared", proto.ResumeParams{Revision: 20}, false, 0},
-			{"stale", proto.ResumeParams{Egress: at(5)}, false, 10},
+			{"stale", proto.ResumeParams{Egress: at(5)}, true, 10},
 			{"none stated", proto.ResumeParams{}, false, 10},
 			{"not taken", proto.ResumeParams{Revision: 20}, true, 10},
 		} {
@@ -646,7 +646,7 @@ func TestARunningSandboxBootedAgainHasItsNewEgressFirst(t *testing.T) {
 					t.Fatal(err)
 				}
 				tier.silent = true
-				if c.failed {
+				if c.name == "not taken" {
 					tier.failSetEgress = 1
 				}
 				c.p.SandboxID = "sbx_1"
@@ -669,7 +669,7 @@ func TestARunningSandboxBootedAgainHasItsNewEgressFirst(t *testing.T) {
 }
 
 // Every replacement of a sandbox's egress is ordered by the latest revision the host has taken: a boot read before a
-// sandbox.egress the host took while the sandbox was stopped boots with that one, and a clear holds its revision
+// sandbox.egress the host took while the sandbox was stopped is refused, and a clear holds its revision
 // across a host restart, though it leaves no egress in meta.json to order by.
 func TestEgressOrderingHoldsAcrossBootsAndRestarts(t *testing.T) {
 	tier := newLifecycleTier()
@@ -688,8 +688,8 @@ func TestEgressOrderingHoldsAcrossBootsAndRestarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A boot read at revision 10, arriving after.
-	if err := call(t, h, proto.MethodStart, proto.ResumeParams{SandboxID: "sbx_1", Egress: deny(10, "old.example"), Revision: 10}); err != nil {
-		t.Fatal(err)
+	if err := call(t, h, proto.MethodStart, proto.ResumeParams{SandboxID: "sbx_1", Egress: deny(10, "old.example"), Revision: 10}); !refusedAs(err, proto.ErrConflict) {
+		t.Fatalf("a stale boot: %v", err)
 	}
 	if e := held(); e == nil || e.Revision != 20 || e.Grants[0].Host != "new.example" {
 		t.Fatalf("a stale boot replaced a newer egress: %+v", e)
@@ -715,8 +715,8 @@ func TestEgressOrderingHoldsAcrossBootsAndRestarts(t *testing.T) {
 	if err := call(t, restarted, proto.MethodStop, proto.StopParams{SandboxID: "sbx_1"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := call(t, restarted, proto.MethodResume, proto.ResumeParams{SandboxID: "sbx_1", Egress: deny(25, "old.example"), Revision: 25}); err != nil {
-		t.Fatal(err)
+	if err := call(t, restarted, proto.MethodResume, proto.ResumeParams{SandboxID: "sbx_1", Egress: deny(25, "old.example"), Revision: 25}); !refusedAs(err, proto.ErrConflict) {
+		t.Fatalf("after a restart, a stale boot: %v", err)
 	}
 	if e := held(); e != nil {
 		t.Fatalf("after a restart, a stale boot replaced a newer clear: %+v", e)
@@ -924,6 +924,118 @@ func TestAStopOfAnEarlierRunIsRefused(t *testing.T) {
 		if err := stop(h, 0); err != nil || running() {
 			t.Fatalf("a stop from an older control plane: %v, running %v", err, running())
 		}
+	}
+}
+
+// A boot that reaches the host after its gateway gave up on it, and the sandbox has moved on, changes nothing: not the
+// machine a later boot made, nor what a later stop left, nor one its gateway has published since and sent its rules,
+// at that boot's own revision. One that waited behind another call is looked at once it has its turn.
+func TestALateBootChangesNothing(t *testing.T) {
+	boot := func(revision int64, reset bool) proto.ResumeParams {
+		return proto.ResumeParams{SandboxID: "sbx_1", Egress: denying(revision, "rules.example"), Revision: revision, Reset: reset}
+	}
+	since := map[string]struct {
+		calls func(t *testing.T, h *Host)
+		// own is that only a recovery is late, as the host has taken its revision but no later one.
+		own bool
+	}{
+		"started again": {calls: func(t *testing.T, h *Host) {
+			mustCall(t, h, proto.MethodStart, boot(30, false))
+		}},
+		"recovered again": {calls: func(t *testing.T, h *Host) {
+			mustCall(t, h, proto.MethodStart, boot(30, true))
+		}},
+		"stopped and resumed": {calls: func(t *testing.T, h *Host) {
+			mustCall(t, h, proto.MethodStop, proto.StopParams{SandboxID: "sbx_1", Revision: 10})
+			mustCall(t, h, proto.MethodResume, boot(30, false))
+		}},
+		"started again and stopped": {calls: func(t *testing.T, h *Host) {
+			mustCall(t, h, proto.MethodStart, boot(30, false))
+			mustCall(t, h, proto.MethodStop, proto.StopParams{SandboxID: "sbx_1", Revision: 30})
+		}},
+		"published as it ran": {own: true, calls: func(t *testing.T, h *Host) {
+			mustCall(t, h, proto.MethodEgress, boot(20, false))
+		}},
+		"published as it ran, and stopped": {own: true, calls: func(t *testing.T, h *Host) {
+			mustCall(t, h, proto.MethodEgress, boot(20, false))
+			mustCall(t, h, proto.MethodStop, proto.StopParams{SandboxID: "sbx_1", Revision: 20})
+		}},
+	}
+	late := map[string]struct {
+		method string
+		params proto.ResumeParams
+	}{
+		"recovery": {proto.MethodStart, boot(20, true)},
+		"start":    {proto.MethodStart, boot(20, false)},
+		"resume":   {proto.MethodResume, boot(20, false)},
+	}
+	for after, c := range since {
+		for what, l := range late {
+			if c.own && !l.params.Reset {
+				continue
+			}
+			for _, silent := range []bool{false, true} {
+				t.Run(fmt.Sprintf("a %s, %s, silent %v", what, after, silent), func(t *testing.T) {
+					tier := newLifecycleTier()
+					h := newLifecycleHost(t, tier)
+					mustCall(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_1", Egress: denying(10, "rules.example"), Revision: 10})
+					// It waits for its turn, behind all that came of the sandbox meanwhile: only then is it late.
+					c.calls(t, h)
+					tier.mu.Lock()
+					tier.silent = silent
+					booted := len(tier.booted)
+					tier.mu.Unlock()
+					was, _ := tier.Get("sbx_1")
+					rules, _ := tier.EgressOf("sbx_1")
+					restarted := newLifecycleHost(t, tier)
+					restarted.cfg = h.cfg
+					for _, host := range []*Host{h, restarted} {
+						if err := call(t, host, l.method, l.params); !refusedAs(err, proto.ErrConflict) {
+							t.Errorf("it was answered %v", err)
+						}
+					}
+					if is, _ := tier.Get("sbx_1"); is.State != was.State || len(tier.booted) != booted {
+						t.Errorf("it was %s and is %s, booted %d times since", was.State, is.State, len(tier.booted)-booted)
+					}
+					if now, _ := tier.EgressOf("sbx_1"); now.Revision != rules.Revision {
+						t.Errorf("its rules went from revision %d to %d", rules.Revision, now.Revision)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A recovery that waits for its turn is late by what had it first. In time, or from a control plane that numbers
+// nothing, it is carried out.
+func TestARecoveryWaitingBehindABootIsLate(t *testing.T) {
+	tier := newLifecycleTier()
+	h := newLifecycleHost(t, tier)
+	mustCall(t, h, proto.MethodCreate, proto.CreateParams{SandboxID: "sbx_1", Revision: 10})
+	release := h.lifecycle.lock("sbx_1")
+	ended := make(chan error, 1)
+	go func() {
+		ended <- call(t, h, proto.MethodStart, proto.ResumeParams{SandboxID: "sbx_1", Revision: 20, Reset: true})
+	}()
+	// A later boot's revision, taken by the call that has its turn.
+	if err := h.raiseFloor("sbx_1", 30); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err := <-ended; !refusedAs(err, proto.ErrConflict) || len(tier.booted) != 0 {
+		t.Fatalf("the late one: %v, booted %d times", err, len(tier.booted))
+	}
+	mustCall(t, h, proto.MethodStart, proto.ResumeParams{SandboxID: "sbx_1", Revision: 40, Reset: true})
+	mustCall(t, h, proto.MethodStart, proto.ResumeParams{SandboxID: "sbx_1", Reset: true})
+	if len(tier.booted) != 2 {
+		t.Fatalf("booted %d times", len(tier.booted))
+	}
+}
+
+func mustCall(t *testing.T, h *Host, method string, params any) {
+	t.Helper()
+	if err := call(t, h, method, params); err != nil {
+		t.Fatalf("%s: %v", method, err)
 	}
 }
 
