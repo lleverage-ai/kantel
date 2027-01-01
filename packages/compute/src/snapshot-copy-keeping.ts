@@ -16,12 +16,18 @@ import {
 } from "./snapshot-copies.ts";
 import { recordedHost, refHost, refId } from "./snapshot-refs.ts";
 import { fullSize } from "./snapshot-sizes.ts";
+import { STICKY_REPORT_GRACE_MS } from "./sticky-disks.ts";
 import type { StoredAccount, StoredDiskHolder, StoredHost, StoredSnapshot } from "./store.ts";
 
 /** How many saved snapshots a pass reads at a time. */
 const SNAPSHOTS_PAGE = 500;
 /** How many copies are claimed before they are counted again and asked for: a gateway that goes leaves no more unasked. */
 const COPIES_AT_ONCE = 50;
+/**
+ * How long after a claim its host may still be asked for the copy: well within the grace a host's reports give a fetch
+ * it wasn't told of yet (`reportGraceMs`), after which it is let go, and its room may be another copy's.
+ */
+const CLAIM_MS = STICKY_REPORT_GRACE_MS / 2;
 
 type SavedSnapshot = StoredSnapshot & { readonly ref: string };
 
@@ -243,6 +249,17 @@ export function createSnapshotCopyKeeping(
 		return { snapshot, hostId, at, fetch };
 	}
 
+	/** Takes back a claim whose host was never asked: it isn't counted there, nor is the host passed over. */
+	async function withdraw({ snapshot, hostId, at, fetch }: CopyClaim, pass: CopyPass): Promise<void> {
+		pass.usage.get(snapshot.accountId)?.get(hostId)?.delete(snapshot.ref);
+		if (fetch.holderId !== undefined) await store.diskHolders.delete(fetch.holderId);
+		await store.snapshots.update(snapshot.id, (latest) =>
+			latest.copying?.at === at && latest.copying.hostId === hostId
+				? { ...latest, copying: snapshot.copying }
+				: undefined,
+		);
+	}
+
 	/**
 	 * Those of `claims` within their accounts' allowances, the rest withdrawn. Another gateway may have claimed on the same
 	 * host meanwhile, so each account is counted again, once for all of its claims, and only now that they are recorded: of
@@ -253,21 +270,14 @@ export function createSnapshotCopyKeeping(
 		const within: CopyClaim[] = [];
 		const counted = new Map<string, Usage>();
 		for (const claim of claims) {
-			const { snapshot, hostId, at, fetch } = claim;
+			const { snapshot, hostId } = claim;
 			const { accountId, ref } = snapshot;
 			const limit = pass.hosts.get(hostId)?.savedSnapshotBytesLimit;
 			if (limit !== undefined) {
 				const usage = counted.get(accountId) ?? (await readUsage(accountId, pass));
 				counted.set(accountId, usage);
 				if (total(usage, hostId, ref) + fullSize(snapshot) > limit) {
-					usage.get(hostId)?.delete(ref);
-					if (fetch.holderId !== undefined) await store.diskHolders.delete(fetch.holderId);
-					// As it was before: the host was never asked, so it isn't passed over.
-					await store.snapshots.update(snapshot.id, (latest) =>
-						latest.copying?.at === at && latest.copying.hostId === hostId
-							? { ...latest, copying: snapshot.copying }
-							: undefined,
-					);
+					await withdraw(claim, pass);
 					continue;
 				}
 			}
@@ -302,8 +312,16 @@ export function createSnapshotCopyKeeping(
 				const claim = await claimCopy(snapshot, its, pass).catch(() => undefined);
 				if (claim !== undefined) claims.push(claim);
 			}
-			// One that fails is asked of another host on a later pass: this one is passed over meanwhile.
-			for (const { fetch } of await withinAllowances(claims, pass)) await fetch.send().catch(() => undefined);
+			// All at once, so none waits on another's host while its own may let it go; one that has waited too long as they
+			// were counted is withdrawn. One that fails is asked of another host on a later pass: this one is passed over
+			// meanwhile.
+			const within = await withinAllowances(claims, pass);
+			const asked = now();
+			await Promise.all(
+				within.map((claim) =>
+					(asked - claim.at < CLAIM_MS ? claim.fetch.send() : withdraw(claim, pass)).catch(() => undefined),
+				),
+			);
 		}
 	}
 

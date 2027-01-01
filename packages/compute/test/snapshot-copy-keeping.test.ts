@@ -3,10 +3,13 @@ import type { SqlDriver, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase, pgliteDatabase, type TestDatabaseKind, testDatabaseKinds } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import type { BackendDiskSync } from "../src/backend.ts";
+import { createDiskFetches } from "../src/disk-fetches.ts";
 import { createDiskHolderRecords } from "../src/disk-holder-records.ts";
 import type { DiskHolders } from "../src/disk-holders.ts";
+import type { DiskKind } from "../src/grants.ts";
 import { createSnapshotCopyKeeping } from "../src/snapshot-copy-keeping.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
+import { STICKY_REPORT_GRACE_MS } from "../src/sticky-disks.ts";
 import {
 	type ComputeStore,
 	createMemoryStore,
@@ -43,8 +46,17 @@ const hostRecord = (id: string, savedSnapshotBytesLimit?: number) =>
 		...(savedSnapshotBytesLimit === undefined ? {} : { savedSnapshotBytesLimit }),
 	}) as StoredHost;
 
-/** A gateway over `store`, whose clock is `clock`, recording the copies it asks hosts for in `fetches`. */
-function gateway(store: ComputeStore, hosts: readonly StoredHost[], clock: { at: number }, fetches: string[] = []) {
+/**
+ * A gateway over `store`, whose clock is `clock`, recording the copies it asks hosts for in `fetches`, each of which
+ * answers once `answered` has.
+ */
+function gateway(
+	store: ComputeStore,
+	hosts: readonly StoredHost[],
+	clock: { at: number },
+	fetches: string[] = [],
+	answered: () => Promise<void> = async () => {},
+) {
 	const stub = createStubBackend();
 	return createSnapshotCopyKeeping({
 		store,
@@ -60,6 +72,7 @@ function gateway(store: ComputeStore, hosts: readonly StoredHost[], clock: { at:
 			diskSync: whole<BackendDiskSync>({
 				fetch: async (hostId, { objectId }) => {
 					fetches.push(`${hostId} ${objectId}`);
+					await answered();
 				},
 			}),
 		},
@@ -181,6 +194,56 @@ describe.each(STORES)("copies claimed by two gateways at once, stored $name", { 
 		await gateway(store, hosts, clock, fetches).keepEverySnapshotsCopies();
 		expect(fetches).toHaveLength(1);
 		expect(await recorded()).toEqual(fetches);
+	});
+
+	it("are asked for together, none waiting for another's host to answer", async () => {
+		const store = await make();
+		await putAccount(store);
+		const hosts = [hostRecord("host_a"), hostRecord("host_b")];
+		const refs = [await save(store, 1), await save(store, 2), await save(store, 3)];
+		const fetches: string[] = [];
+		// Each answers only once all three have been asked.
+		await gateway(store, hosts, { at: Date.UTC(2027, 0, 1) }, fetches, meeting(3)).keepCopiesOf(refs);
+		expect(fetches.sort()).toEqual(refs.map((ref) => `host_b ${ref}`));
+	});
+
+	it("aren't asked for once the host's reports have let them go, and another has the room", async () => {
+		const store = await make();
+		await putAccount(store);
+		const clock = { at: Date.UTC(2027, 0, 1) };
+		const hosts = [hostRecord("host_a"), hostRecord("host_b", 5 * GB)];
+		const [slow, other] = [await save(store, 1), await save(store, 2)];
+		const fetches: string[] = [];
+		const reports = createDiskFetches({
+			store,
+			reportGraceMs: STICKY_REPORT_GRACE_MS,
+			synced: (kind): kind is DiskKind => kind === "snapshot",
+			savedSnapshot: async () => undefined,
+		});
+		let counts = 0;
+		const slowly: ComputeStore = {
+			...store,
+			async countedSnapshotsOf(accountId) {
+				const counted = await store.countedSnapshotsOf(accountId);
+				// Counted again after the claim, it is held up until host_b has reported, without the fetch it isn't told of.
+				if (++counts === 2) {
+					clock.at += STICKY_REPORT_GRACE_MS + 1;
+					const current = await store.diskHolders.list({ hostId: "host_b" });
+					const changes = { hold: [], release: [] as StoredDiskHolder[] };
+					await reports.fetching("host_b", clock.at, [], current, changes, async () => hosts[1]);
+					expect(changes.release.map(({ objectId }) => objectId)).toEqual([slow]);
+					for (const { id } of changes.release) await store.diskHolders.delete(id);
+					await gateway(store, hosts, clock, fetches).keepCopiesOf([other]);
+				}
+				return counted;
+			},
+		};
+		await gateway(slowly, hosts, clock, fetches).keepCopiesOf([slow]);
+		expect(counts).toBe(2);
+		expect(fetches).toEqual([`host_b ${other}`]);
+		const recorded = await store.diskHolders.list({ hostId: "host_b" });
+		expect(recorded.map(({ objectId }) => objectId)).toEqual([other]);
+		expect((await store.snapshots.get("snap_1"))?.copying).toBeUndefined();
 	});
 
 	it("are looked for by one gateway each time a pass is due, and by any at once when asked to", async () => {
