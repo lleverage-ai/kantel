@@ -311,8 +311,8 @@ func TestTiersNeverGetValuesOrTheCAKey(t *testing.T) {
 	l := newFakeLink(secretsAnswer)
 	h.link = l.c
 	// The host has the values in memory, as it would once the sandbox's first request needed them.
-	if entries, err := h.secrets.Values(context.Background(), "sbx_1"); err != nil || entries[0].Value != testValue {
-		t.Fatalf("Values: %v %v", entries, err)
+	if values, err := h.secrets.Snapshot(context.Background(), "sbx_1"); err != nil || values.Entries()[0].Value != testValue {
+		t.Fatalf("Snapshot: %v", err)
 	}
 
 	upstreamCA := "-----BEGIN CERTIFICATE-----\nupstream\n-----END CERTIFICATE-----\n"

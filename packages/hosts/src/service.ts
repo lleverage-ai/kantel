@@ -10,7 +10,7 @@ import { fitted } from "./call-needs.ts";
 import { createCheckedCalls } from "./checked-calls.ts";
 import type { HostCluster } from "./cluster.ts";
 import type { HostBundle, HostComputeLink } from "./compute-link.ts";
-import { createComputeRelays } from "./compute-relays.ts";
+import { createComputeRelays, unlessRevoked } from "./compute-relays.ts";
 import { parseHostCapacity, parseHostFacts } from "./facts.ts";
 import { createHeartbeats } from "./heartbeats.ts";
 import { createHoldings, type Holdings } from "./holdings.ts";
@@ -331,12 +331,17 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			reports.onEvent(hostId, event);
 		},
 		async diskLocate(hostId, params) {
-			// A move's export: where it is the registry knows, not the catalogue.
-			if (params.kind === "sandbox" || params.kind === SANDBOX_MEMORY_KIND) return moves.locateMove(hostId, params);
-			if (compute.link?.locateDisk === undefined) {
-				throw new KantelError("not_supported", "The compute plane keeps no disk catalogue here");
-			}
-			return compute.link.locateDisk(hostId, params);
+			const locate = () => {
+				// A move's export: where it is the registry knows, not the catalogue.
+				if (params.kind === "sandbox" || params.kind === SANDBOX_MEMORY_KIND) return moves.locateMove(hostId, params);
+				if (compute.link?.locateDisk === undefined) {
+					throw new KantelError("not_supported", "The compute plane keeps no disk catalogue here");
+				}
+				return compute.link.locateDisk(hostId, params);
+			};
+			const located = await unlessRevoked(store, hostId, locate());
+			if (located === undefined) throw new KantelError("not_found", "This host is revoked");
+			return located.answer;
 		},
 		onUsage: usageTicks.onUsage,
 		onDisconnected(hostId) {

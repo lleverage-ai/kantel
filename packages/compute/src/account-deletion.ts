@@ -14,6 +14,7 @@ import type { HostRegistry } from "./host-registry.ts";
 import type { Mounts } from "./mounts-service.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { SnapshotBytes } from "./snapshot-bytes.ts";
+import { recordedHost } from "./snapshot-refs.ts";
 import type { StickyDisks } from "./sticky-disks.ts";
 import type { Stops } from "./stops.ts";
 import {
@@ -39,7 +40,7 @@ import type { GatewayWork } from "./work.ts";
  */
 const DELETION_LAST_PASS_MS = 10 * 60_000;
 /**
- * How long a deletion waits for its account's hosts to finish removing its template caches before revoking them all
+ * How long a deletion waits for its account's hosts to finish removing its data before revoking them all
  * the same: long enough for a host that is away for a while to come back, not so long a host gone for good holds the
  * deletion up for ever.
  */
@@ -342,20 +343,23 @@ export function createAccountDeletion(options: AccountDeletionOptions): AccountD
 			if (mounts === undefined) throw new KantelError("unavailable", "Bundles can't be deleted while mounts are off");
 			await mounts.forgetBundle(bundle);
 		}
-		// Its templates and sticky disks before its hosts: their bytes go only over their host's connection, which revoking
-		// the host ends for good. So the pass waits (fails, to be made again) while a host of the account's still has any,
-		// connected now or not, as one away may come back and finish; for `DELETION_HOST_WAIT_MS` from the deletion's start,
-		// after which a host that hasn't is revoked all the same. What it had of them stays on its disk then, for whoever
-		// has the machine to wipe: it never signs in again to be asked.
+		// Its snapshots, templates and sticky disks before its hosts: their bytes go only over their host's connection, which
+		// revoking the host ends for good. So the pass waits (fails, to be made again) while a host of the account's still
+		// has any, connected now or not, as one away may come back and finish; for `DELETION_HOST_WAIT_MS` from the
+		// deletion's start, after which a host that hasn't is revoked all the same. What it had of them stays on its disk
+		// then, and counts as deleted here: the machine is its person's, theirs to wipe, and it never signs in again to be
+		// asked.
 		await templates.retireAccount(accountId);
 		const holdingDisks = await forgetStickyDisks(accountId);
 		await hold();
 		const own = (await ensureHosts()).filter((host) => host.accountId === accountId && host.state !== "revoked");
 		if (own.length > 0 && now() - startedAt < DELETION_HOST_WAIT_MS) {
-			const ownIds = new Set(own.map((host) => host.id));
-			const waiting = (await store.templateSnapshots.list({ accountId })).filter(
-				(entry) => entry.hostId !== undefined && ownIds.has(entry.hostId),
-			);
+			const ownIds = new Set<string | undefined>(own.map((host) => host.id));
+			const deleting = await store.snapshots.list({ accountId, state: "deleting" });
+			if (deleting.some((snapshot) => ownIds.has(recordedHost(snapshot)))) {
+				throw new KantelError("unavailable", "The account's snapshots are still being removed from its hosts");
+			}
+			const waiting = (await store.templateSnapshots.list({ accountId })).filter((entry) => ownIds.has(entry.hostId));
 			if (waiting.length > 0) {
 				throw new KantelError("unavailable", "The account's template caches are still being removed from its hosts");
 			}

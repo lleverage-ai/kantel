@@ -1,6 +1,7 @@
 package kantel
 
 import (
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -37,12 +38,12 @@ func TestACommandOnASandboxInErrorSaysTheNextStep(t *testing.T) {
 
 func TestForkOffersToResumeOnlyTheCopiesThatCanBe(t *testing.T) {
 	copyOf := func(id, step string) any {
-		return sandbox(map[string]any{"id": id, "state": "error", "nextStep": step})
+		return sandbox(map[string]any{"id": id, "state": "error", "nextStep": step, "usage": map[string]any{"runningSeconds": 0}})
 	}
 	r := run(t, []string{"fork", "sbx_test1", "--count", "2"}, opts{routes: routes{"POST /v1/sandboxes/sbx_test1/fork": func(call) any {
 		return map[string]any{"items": []any{copyOf("sbx_b", "resume"), copyOf("sbx_c", "delete")}}
 	}}})
-	contains(t, "next", r.Stdout, "\n  Try again:  kantel resume sbx_b\n  Delete:     kantel delete sbx_b sbx_c --yes\n")
+	contains(t, "next", r.Stdout, "\n  sbx_c can't be started again.\n  Try again:  kantel resume sbx_b\n  Delete:     kantel delete sbx_b sbx_c --yes\n")
 }
 
 func TestMCPForkSaysWhichCopiesCouldntStart(t *testing.T) {
@@ -104,4 +105,70 @@ func TestAMCPRefusalNamesTheNextToolWhateverTheGatewaySays(t *testing.T) {
 		}
 		contains(t, name, kantelErrorResult(&api.Error{Code: "conflict", Message: "No", Details: details}).Content[0].Text, agentSteps[c.want])
 	}
+}
+
+// A sandbox that isn't working, however it came to be shown, comes with the step the console offers for it.
+func TestSaysWhatToTypeNextForASandboxThatIsntWorking(t *testing.T) {
+	resume := "  Try again:      kantel resume sbx_test1\n  If that fails:  kantel recover sbx_test1\n"
+	for name, c := range map[string]struct {
+		fields map[string]any
+		want   string
+	}{
+		"in error":                        {map[string]any{"state": "error"}, resume},
+		"never ran":                       {map[string]any{"state": "error", "usage": map[string]any{"runningSeconds": 0}}, "  Try again:  kantel resume sbx_test1\n  Delete:     kantel delete sbx_test1 --yes\n"},
+		"no room":                         {map[string]any{"state": "error", "placementReason": "insufficient_capacity"}, "  " + placementSteps[api.PlacementReasonInsufficientCapacity].person + "\n" + resume},
+		"only deleted":                    {map[string]any{"state": "error", "nextStep": "delete"}, "  sbx_test1 can't be started again.\n  Delete:  kantel delete sbx_test1 --yes\n"},
+		"lost":                            {map[string]any{"state": "lost", "hostReachable": false}, "  sbx_test1 can't be started again.\n  Delete:  kantel delete sbx_test1 --yes\n"},
+		"not answering":                   {map[string]any{"health": "unresponsive"}, "  sbx_test1 isn't answering: a recovery restarts it on its disk, ending its programs.\n  Recover:  kantel recover sbx_test1\n"},
+		"its host is away":                {map[string]any{"state": "error", "hostReachable": false}, "  Its host isn't connected: try again once it is.\n"},
+		"running, as far as Kantel knows": {map[string]any{"hostReachable": false}, "  Its host isn't connected: try again once it is.\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			answer := func(call) any { return sandbox(c.fields) }
+			for _, verb := range []string{"start", "resume", "recover", "info", "upgrade", "move"} {
+				method, path := "POST", "/"+verb
+				if verb == "info" {
+					method, path = "GET", ""
+				}
+				r := run(t, []string{verb, "sbx_test1"}, opts{routes: routes{method + " /v1/sandboxes/sbx_test1" + path: answer}})
+				if !strings.HasSuffix(r.Stdout, "\n"+c.want) {
+					t.Errorf("%s: %q doesn't end with %q", verb, r.Stdout, c.want)
+				}
+				r = run(t, []string{verb, "sbx_test1", "--json"}, opts{routes: routes{method + " /v1/sandboxes/sbx_test1" + path: answer}})
+				notContains(t, verb+" --json", r.Stdout, "kantel ")
+			}
+		})
+	}
+	health := run(t, []string{"info", "sbx_test1"}, opts{routes: routes{"GET /v1/sandboxes/sbx_test1": func(call) any {
+		return sandbox(map[string]any{"health": "unresponsive"})
+	}}})
+	contains(t, "health", health.Stdout, "unresponsive\n")
+	notContains(t, "one that works", run(t, []string{"info", "sbx_test1"}, opts{routes: routes{"GET /v1/sandboxes/sbx_test1": func(call) any {
+		return sandbox(nil)
+	}}}).Stdout, "kantel ")
+}
+
+func TestForksAreToldWhatToTypeNextForThoseThatArentWorking(t *testing.T) {
+	r := run(t, []string{"fork", "sbx_test1", "--count", "3"}, opts{routes: routes{"POST /v1/sandboxes/sbx_test1/fork": func(call) any {
+		return map[string]any{"items": []any{
+			sandbox(map[string]any{"id": "sbx_a"}), sandbox(map[string]any{"id": "sbx_b", "health": "unresponsive"}), sandbox(map[string]any{"id": "sbx_c"}),
+		}}
+	}}})
+	eq(t, "exit", r.Code, 0)
+	contains(t, "says", r.Stdout, "\n  Recover:  kantel recover sbx_b\n")
+}
+
+func TestSeveralThatFailedAreToldOnceWhatToTypeNext(t *testing.T) {
+	is := func(id, state string) func(call) any {
+		return func(call) any { return sandbox(map[string]any{"id": id, "name": id, "state": state}) }
+	}
+	r := run(t, []string{"resume", "sbx_a", "sbx_b", "sbx_c"}, opts{routes: routes{
+		"POST /v1/sandboxes/sbx_a/resume": is("sbx_a", "error"),
+		"POST /v1/sandboxes/sbx_b/resume": is("sbx_b", "running"),
+		"POST /v1/sandboxes/sbx_c/resume": is("sbx_c", "error"),
+	}})
+	eq(t, "exit", r.Code, 1)
+	eq(t, "says", r.Stdout, "sbx_a (sbx_a) error\nsbx_b (sbx_b) running\nsbx_c (sbx_c) error\n"+
+		"  Try again:      kantel resume sbx_a sbx_c\n  If that fails:  kantel recover sbx_a sbx_c\n")
 }

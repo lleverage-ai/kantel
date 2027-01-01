@@ -132,11 +132,11 @@ curl -s "$KANTEL_URL/v1/whoami" -H "authorization: Bearer $KANTEL_API_KEY"
 
 That key can manage the deployment's hosts too, so keep it to yourself: give scripts and agents [keys of their own](/accounts/api-keys/#create-a-key) with only the scopes they need.
 
-The compute API keeps its records in memory for now, so sandboxes, snapshots, organisations and the keys you make are gone when the control plane restarts; only `computeKey` stays the same.
+The compute API keeps its records in Postgres, so sandboxes, snapshots, organisations and the keys you make are still there when the control plane restarts.
 
 ### Add a host
 
-Sandboxes run on hosts you add. Until one joins, the console's **Sandboxes** page says so and its **Add a host** button opens the join command on the **Hosts** page.
+Sandboxes run on hosts you add. Until one joins, the console's **Sandboxes** page shows how to add it. While the console is at its local address, which other machines can't reach, the page asks for one they can, and has the command for this machine under **Run it on this machine instead**.
 
 A host is a Linux machine with `/dev/kvm` that runs `kantel-host`: Firecracker microVMs and V8 isolates. It dials out to the control plane over a WebSocket, so it needs no open port. [Self-host quick start](/self-hosting/quickstart/) joins one on the control plane's own machine, and [Hosts](/hosts/) covers it in full. A host on the control plane's own machine joins at `http://127.0.0.1:58090`, which the stack uses by default. For hosts on other machines, set where they reach the control plane and upgrade:
 
@@ -145,7 +145,7 @@ echo 'KANTEL_PUBLIC_URL=https://kantel.example.com' >> ~/.kantel/src/deploy/comp
 curl -fsSL https://kantel.dev/install.sh | sh -s -- --upgrade
 ```
 
-Then select **Add a host** in the console, or make a join token with the `computeKey`, and run its `command` on the host as root:
+Then run the console's command on the host as root: it's on **Sandboxes** until the first host joins, and from **Add host** under **Admin**, **Hosts** after that. Or make a join token with the `computeKey`, and run its `command`:
 
 ```sh
 curl -s -X POST "$KANTEL_URL/v1/admin/hosts/join-tokens" \

@@ -1,7 +1,11 @@
 package protect
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -78,5 +82,39 @@ func BenchmarkScrubAPIJSON(b *testing.B) {
 	b.SetBytes(int64(len(body)))
 	for b.Loop() {
 		sc.replace(body)
+	}
+}
+
+// BenchmarkScrubResponses is one response after another to a sandbox whose values stay as they are, each with the
+// sandbox's values as the proxy takes them for its request.
+func BenchmarkScrubResponses(b *testing.B) {
+	for _, secrets := range []int{1, 50} {
+		var entries []Entry
+		for i := range secrets {
+			entries = append(entries, Entry{Placeholder: fmt.Sprintf("kph_%040d", i), Value: fmt.Sprintf("%c%c_secret%030d", 'a'+i%26, 'A'+i%26, i)})
+		}
+		store := NewStore(func(context.Context, string) (Table, error) { return Table{Version: 1, Entries: entries}, nil })
+		for name, size := range map[string]int{"1 kB": 1 << 10, "1 MB": 1 << 20} {
+			b.Run(fmt.Sprintf("%d secrets, %s", secrets, name), func(b *testing.B) {
+				line := `{"id":12345,"url":"https://x.test/a%20b?c=d&e=f","text":"plain words in a sentence"},`
+				body := strings.Repeat(line, size/len(line)+1)[:size]
+				newScrubber(entries) // the first characters' spellings are kept
+				b.SetBytes(int64(size))
+				b.ReportAllocs()
+				for b.Loop() {
+					resp := &http.Response{ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
+					values, err := store.Snapshot(b.Context(), "sbx_1")
+					if err != nil {
+						b.Fatal(err)
+					}
+					if err := values.ScrubResponse(resp); err != nil {
+						b.Fatal(err)
+					}
+					if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
 	}
 }

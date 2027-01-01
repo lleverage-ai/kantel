@@ -332,14 +332,15 @@ export function whyNoMove(sandbox: Pick<Sandbox, "state" | "hostId" | "hostUnrea
 	return sandbox.hostId === undefined ? "Shared host" : undefined;
 }
 
-/** "52m", "6h 10m", "Always on", or a dash when it isn't running. */
+/** "6h 10m", "9m", "45s" in its last minute, "Now", "Always on", or a dash when it isn't running. */
 export function stopsInText(sandbox: Pick<Sandbox, "state" | "stopsAt">, now: number): string {
 	if (sandbox.state !== "running" && sandbox.state !== "starting") return "–";
 	if (sandbox.stopsAt === undefined) return "Always on";
 	const left = sandbox.stopsAt - now;
 	if (left <= 0) return "Now";
-	// Whole minutes: a countdown in seconds would change the row every second.
-	return duration(Math.ceil(left / MINUTE) * MINUTE);
+	// Whole minutes until the last, the only one whose seconds matter: they would change the row every second.
+	const step = left > MINUTE ? MINUTE : 1000;
+	return duration(Math.ceil(left / step) * step);
 }
 
 /**

@@ -132,7 +132,7 @@ type connectProxy struct {
 	got  *lockedBuffer
 }
 
-func newConnectProxy(t *testing.T, target string) *connectProxy {
+func newConnectProxy(t testing.TB, target string) *connectProxy {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -257,7 +257,7 @@ func TestBlindTunnelsCantBypassDetailedDenies(t *testing.T) {
 
 // interceptedConn is one TLS connection through the proxy to host, for sending several requests on.
 type interceptedConn struct {
-	t *testing.T
+	t testing.TB
 	c *tls.Conn
 	r *bufio.Reader
 }
@@ -376,9 +376,9 @@ func (r *rotatingSecrets) Upstream(ctx context.Context, sandboxID, url string) (
 	return r.store.Upstream(ctx, sandboxID, url)
 }
 
-func (r *rotatingSecrets) Values(ctx context.Context, sandboxID string) ([]protect.Entry, error) {
+func (r *rotatingSecrets) Snapshot(ctx context.Context, sandboxID string) (*protect.Fixed, error) {
 	defer r.rotate()
-	return r.store.Values(ctx, sandboxID)
+	return r.store.Snapshot(ctx, sandboxID)
 }
 
 // noValueEver fails if any value the sandbox has had, or has now, is in text.

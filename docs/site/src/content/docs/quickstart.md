@@ -28,7 +28,7 @@ You start in your personal space, where your hosts, sandboxes and keys are your 
 
 ## 2. Add a host
 
-Open **Settings**, then **Hosts**, and select **Add a host**. (Until you have one, the **Sandboxes** page links there too: **Add a host of your own**.) It shows a command with a one-time token for the space you're in. Run it on the Linux machine:
+The **Sandboxes** page, where you land, shows a command with a one-time token for the space you're in. Run it on the Linux machine:
 
 ```sh
 curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url https://app.kantel.dev --token kth_…
@@ -36,7 +36,7 @@ curl -fsSL https://kantel.dev/host.sh | sudo sh -s -- --url https://app.kantel.d
 
 The installer fetches `kantel-host` from Kantel's latest GitHub Release and checks it against the release's `SHA256SUMS`. It then downloads Firecracker and the sandbox images (about 1 GB), registers the machine and starts the `kantel-host` systemd service. The token works once, for an hour.
 
-The host connects out to Kantel and keeps that connection open, so it can sit behind NAT, at home or on a tailnet. It shows up on the **Hosts** page as **Joining**, then **Online**. Once the CLI is installed, `kantel hosts add <name>` prints the same command. See [Your own hosts](/own-hosts/) for more machines and where sandboxes go.
+The host connects out to Kantel and keeps that connection open, so it can sit behind NAT, at home or on a tailnet. It shows up on the **Hosts** page as **Joining**, then **Online**. Once the CLI is installed, `kantel hosts add <name>` prints the same command. For another machine, open **Settings**, then **Hosts**, and select **Add host**. See [Your own hosts](/own-hosts/) for where sandboxes go.
 
 ## 3. Install the CLI and sign in
 

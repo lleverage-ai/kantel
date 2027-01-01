@@ -361,11 +361,11 @@ func commandsAndFiles() cli.Section {
 				if err != nil {
 					return err
 				}
-				missing := false
 				if !c.Bool("recursive") {
 					// As the files API has it, app/.. is where it starts from, and .. what holds that.
 					named := path.Clean(p)
 					isDir := named == "." || path.Base(named) == ".."
+					missing := false
 					if !isDir {
 						entry, err := remoteEntry(c.Ctx, client, c.Arg(0), named)
 						if err != nil {
@@ -376,16 +376,15 @@ func commandsAndFiles() cli.Section {
 					if isDir {
 						return cli.Usage(p + " is a directory: add -r to delete it and everything in it")
 					}
+					if missing {
+						c.Emit(nil, map[string]any{"deleted": nil}, func() string { return "There was nothing at " + p + "." })
+						return nil
+					}
 				}
 				if err := client.DeleteFile(c.Ctx, c.Arg(0), &api.DeleteFileQuery{Path: &p}); err != nil {
 					return err
 				}
-				c.Emit(nil, map[string]string{"deleted": p}, func() string {
-					if missing {
-						return "There was nothing at " + p + "."
-					}
-					return "Deleted " + p + "."
-				})
+				c.Emit(nil, map[string]string{"deleted": p}, func() string { return "Deleted " + p + "." })
 				return nil
 			},
 		},

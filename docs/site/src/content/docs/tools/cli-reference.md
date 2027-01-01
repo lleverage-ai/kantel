@@ -12,7 +12,7 @@ sidebar:
 Every command of `kantel` as `kantel help <command>` shows it. [Command line](/tools/cli/) explains signing in and how the commands fit together. `kantel help --json` prints the same as JSON, for a script or a coding agent, and needs no sign-in.
 
 - **Signing in:** [`login`](#kantel-login), [`logout`](#kantel-logout), [`whoami`](#kantel-whoami)
-- **Sandboxes:** [`new`](#kantel-new), [`sizes`](#kantel-sizes), [`list`](#kantel-list), [`info`](#kantel-info), [`rename`](#kantel-rename), [`start`](#kantel-start), [`stop`](#kantel-stop), [`resume`](#kantel-resume), [`recover`](#kantel-recover), [`upgrade`](#kantel-upgrade), [`move`](#kantel-move), [`fork`](#kantel-fork), [`delete`](#kantel-delete), [`extend`](#kantel-extend), [`usage`](#kantel-usage)
+- **Sandboxes:** [`new`](#kantel-new), [`sizes`](#kantel-sizes), [`list`](#kantel-list), [`info`](#kantel-info), [`rename`](#kantel-rename), [`start`](#kantel-start), [`stop`](#kantel-stop), [`resume`](#kantel-resume), [`recover`](#kantel-recover), [`restart`](#kantel-restart), [`upgrade`](#kantel-upgrade), [`move`](#kantel-move), [`fork`](#kantel-fork), [`delete`](#kantel-delete), [`extend`](#kantel-extend), [`usage`](#kantel-usage)
 - **Commands and files:** [`exec`](#kantel-exec), [`attach`](#kantel-attach), [`logs`](#kantel-logs), [`ps`](#kantel-ps), [`kill`](#kantel-kill), [`files ls`](#kantel-files-ls), [`files cat`](#kantel-files-cat), [`files put`](#kantel-files-put), [`files get`](#kantel-files-get), [`files rm`](#kantel-files-rm), [`scp`](#kantel-scp), [`push`](#kantel-push), [`sync`](#kantel-sync)
 - **Ports, SSH, desktop and browser:** [`port expose`](#kantel-port-expose), [`port list`](#kantel-port-list), [`port hide`](#kantel-port-hide), [`ssh`](#kantel-ssh), [`desktop`](#kantel-desktop), [`browser`](#kantel-browser)
 - **Snapshots:** [`snapshot list`](#kantel-snapshot-list), [`snapshot info`](#kantel-snapshot-info), [`snapshot take`](#kantel-snapshot-take), [`snapshot save`](#kantel-snapshot-save), [`snapshot files`](#kantel-snapshot-files), [`snapshot rm`](#kantel-snapshot-rm)
@@ -115,7 +115,7 @@ kantel new [flags]
 
 Also: `kantel create`, `kantel sandbox create`, `kantel sandbox new`.
 
-It makes a microVM where a host you may use offers one, or an isolate where none does, and says so. From a snapshot it makes what the snapshot is of. A microVM is a whole Linux machine, which starts in seconds. An isolate starts in milliseconds and runs shell commands, Node.js and Python; it has no SSH, Docker, git or package manager: ask for one with --type isolate. kantel upgrade turns an isolate into a microVM.
+It makes a microVM where a host you may use offers one, or an isolate where none does, and says so. From a snapshot it makes what the snapshot is of. A microVM is a whole Linux machine, which starts in seconds. An isolate starts in milliseconds and runs shell commands, Node.js and Python; it has no Docker, git or package manager: ask for one with --type isolate. kantel ssh opens a shell in either, and kantel upgrade turns an isolate into a microVM.
 
 --auto-upgrade makes an isolate, which upgrades itself to a microVM (as kantel upgrade does) when a command needs something an isolate doesn't have (a program such as tar, a package manager, Docker), and runs that command again there, once. Without it the command says it needs a microVM, and the isolate stays one. --auto-upgrade-from names a microVM's snapshot to upgrade into (kantel upgrade --from does the same by hand), such as one with a project cloned and installed: a saved name is read again at the upgrade, so saving the snapshot again under it gives the newest.
 
@@ -320,6 +320,31 @@ Also: `kantel sandbox recover`.
 | Flag | What it does |
 | --- | --- |
 | `--no-wait` | Answer at once rather than once it runs |
+
+### kantel restart
+
+Restart sandboxes on the latest base image (needs --latest and --yes).
+
+```sh
+kantel restart <sandbox…> [flags]
+```
+
+Also: `kantel sandbox restart`.
+
+A running sandbox's base image is never changed under it: kantel info says when it is outdated, and this moves it on. It saves the sandbox's disk, stops it and boots it on that disk with the latest base image. Its files stay; its running programs end, its memory is lost, a paused one's too, and its exposed ports end: expose them again. It is refused, and the sandbox left as it was, where its host doesn't have the latest base image yet.
+
+kantel stop and then kantel start restarts one on the base image it has.
+
+| Flag | What it does |
+| --- | --- |
+| `--latest` | On the latest base image, with its security fixes |
+| `-y, --yes` | Yes, restart it: its programs end and its memory is lost |
+| `--no-wait` | Answer at once rather than once it runs |
+
+```sh
+# Move a sandbox to the latest base image
+kantel restart sbx_4kq9x2mt --latest --yes
+```
 
 ### kantel upgrade
 

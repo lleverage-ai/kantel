@@ -1,7 +1,7 @@
 import type { ThemePreference } from "@kantel/contracts";
 import { Skeleton } from "../primitives/spinner.tsx";
 import { TabBar, type TabBarItem } from "../primitives/tab-bar.tsx";
-import { type ComputeSource, isScreen, managesAccount, messageOf } from "./compute-model.ts";
+import { type ComputeSource, isScreen, messageOf } from "./compute-model.ts";
 import { computePath, type Navigate, parseComputePath, subjectOf } from "./compute-paths.ts";
 import { consoleAccess, openPage, useConsoleHosts } from "./console-access.ts";
 import { useAccountDialog, useConsoleAccounts } from "./console-account.ts";
@@ -13,15 +13,14 @@ import { MissedChanges, useMissedFor } from "./missed-changes.tsx";
 import { OutOfDate } from "./out-of-date.tsx";
 import { usePageFocus, usePageTitle } from "./page-announcement.ts";
 import type { GithubReturn } from "./runners.ts";
-import { useChunk, usePreloadMainPages, useShownPage } from "./shown-page.ts";
+import { usePreloadMainPages, useShownPage } from "./shown-page.ts";
 
 // The compute console: the shell around the compute plane's pages. On a wide screen, a sidebar with the account
 // switcher, the account's five pages (Sandboxes, Snapshots, Environments, Egress, Settings), Admin for a super-admin
 // and your menu at its foot; on a phone, a top bar with the switcher and your initials, and the five pages in a tab bar
 // along the bottom. Admin is its own area, outside the accounts: a super-admin's Hosts, Install and Images, with its own
 // sidebar and a way back. It routes on the path under `base` (the root of the console app, `""`) and leaves where the
-// data comes from to its `source`: the sample data in fixtures.ts, or the API. While there is no host a sandbox could go
-// on, who may add one is shown the first run: Sandboxes leads with adding it, right there.
+// data comes from to its `source`: the sample data in fixtures.ts, or the API.
 
 export interface ComputeConsoleProps {
 	/** The compute data source. Absent while the console is still connecting, showing the shell skeleton at once. */
@@ -98,9 +97,6 @@ export function ComputeConsole(props: ComputeConsoleProps) {
 	const ready = source !== undefined && account !== undefined && me !== undefined && chunk.ready;
 	usePreloadMainPages(ready, chunk.key, access);
 
-	const adds = hosts.toUse === "none" && account !== undefined && (!hosts.own || managesAccount(account));
-	const firstRun = useChunk(chunk.key === "sandboxes" && adds ? "first-run" : undefined).mod;
-
 	const shownRoute = found && (shown === undefined ? { ...route, page } : { ...shown.route, page: shown.page });
 	const { title, onName } = usePageTitle(shownRoute);
 	const { mainRef, focusPage } = usePageFocus(shownRoute);
@@ -140,7 +136,6 @@ export function ComputeConsole(props: ComputeConsoleProps) {
 						narrow={narrow}
 						timing={now === undefined ? {} : { now }}
 						hosts={hosts}
-						firstRun={firstRun}
 						onName={onName}
 						onCreate={onCreate}
 						onJoin={onJoin}

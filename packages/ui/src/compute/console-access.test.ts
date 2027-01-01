@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ComputeAccount, ComputeSource, ComputeViewer, Host, HostsSource } from "./compute-model.ts";
 import { COMPUTE_PAGES } from "./compute-paths.ts";
-import { consoleAccess, hostsToUse, openPage } from "./console-access.ts";
+import { consoleAccess, hostStep, hostsToUse, openPage } from "./console-access.ts";
 import { areaOf } from "./console-nav.tsx";
 
 const person: ComputeViewer = { id: "usr_1", name: "Ada", email: "ada@example.com", superAdmin: false };
@@ -78,5 +78,24 @@ describe("whether there is a host to use", () => {
 		expect(hostsToUse(keptOff, { status: "error", error: new Error("away") })).toBe("some");
 		// As a super-admin's page has done: they are nearly always there.
 		expect(hostsToUse(superAdmin, { status: "loading" })).toBe("some");
+	});
+
+	it("has a step of adding one for who adds the hosts their sandboxes run on, done once there is one", () => {
+		const member = { ...account, role: "member" } as ComputeAccount;
+		for (const [me, of] of [
+			[superAdmin, member],
+			[keptOff, account],
+		] as const) {
+			expect(hostStep(me, of, { status: "loading" })).toBe("unread");
+			expect(hostStep(me, of, read(0))).toBe("todo");
+			expect(hostStep(me, of, read(1))).toBe("done");
+			expect(hostStep(me, of, { status: "error", error: new Error("away") })).toBeUndefined();
+		}
+	});
+
+	it("has no such step for someone who can't add one, or who has shared hosts to use", () => {
+		expect(hostStep(keptOff, { ...account, role: "member" }, read(0))).toBeUndefined();
+		expect(hostStep({ superAdmin: false, sharedHosts: true }, account, read(0))).toBeUndefined();
+		expect(hostStep({ superAdmin: false }, account, read(1))).toBeUndefined();
 	});
 });

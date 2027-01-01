@@ -53,7 +53,7 @@ export type RowsProps = {
 	group: RowGroup<Sandbox>;
 	/** Near the window: its rows have their charts, menus and countdowns, which one that can't be seen has no use for. */
 	ready: boolean;
-	/** In view or nearly: its countdowns move. */
+	/** In view or nearly, and the time moves: its countdowns do. */
 	ticking: boolean;
 	now: number;
 	calls: RowCalls;
@@ -80,12 +80,13 @@ export const skipped = ({ key, rows }: RowGroup<Sandbox>, row: number, failure: 
 
 /**
  * What each group of `sandboxes` has, with what they all do (`every`), and the ref for what holds them. A group's are as
- * they were until something of its own rows changes, for `memo`.
+ * they were until something of its own rows changes, for `memo`. `live`: the time moves, as it doesn't in a story.
  */
 export function useRowGroups(
 	sandboxes: readonly Sandbox[],
 	ticked: ReadonlySet<string>,
 	now: number,
+	live: boolean,
 	every: Pick<RowsProps, "calls" | "onTick" | "creatorOf">,
 ): readonly [readonly RowsProps[], ReturnType<typeof useNearGroups>[2]] {
 	// The rows in view are made at once, and the rest of a long list a step at a time, as the browser has time.
@@ -116,7 +117,7 @@ export function useRowGroups(
 			...every,
 			group,
 			ready,
-			ticking: near.has(group.key),
+			ticking: live && near.has(group.key),
 			// One nobody has seen keeps the times it was made with, so the clock draws only what can be seen.
 			now: ready ? now : opened,
 			ticked: ticks.get(group.key) ?? NO_TICKS,

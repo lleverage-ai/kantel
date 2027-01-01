@@ -18,6 +18,7 @@ import {
 import { ACTING_STATES, SandboxStateLabel } from "./parts.tsx";
 import { moveProgressText } from "./sandbox-move.tsx";
 import { lostText } from "./sandbox-row-failure.tsx";
+import { useStopClock } from "./stop-clock.ts";
 
 /** Its environments, each a link to its page where there is one. */
 function EnvironmentNames({
@@ -85,7 +86,8 @@ export function SandboxHeader({
 	sandbox,
 	acting,
 	nameField,
-	now,
+	now: pageNow,
+	live,
 	environmentHref,
 	templateHref,
 	children,
@@ -96,11 +98,14 @@ export function SandboxHeader({
 	/** Its name as a field, while it's renamed. */
 	nameField: ReactNode | undefined;
 	now: number;
+	/** The time moves, as it doesn't in a story. */
+	live: boolean;
 	environmentHref: ((environmentId: string) => string) | undefined;
 	templateHref: ((templateId: string) => string) | undefined;
 	/** Its controls, at the end of its name's line. */
 	children: ReactNode;
 }) {
+	const now = useStopClock(sandbox, pageNow, live);
 	const stops = stopsInText(sandbox, now);
 	const idle = idleStopText(sandbox, now);
 	const stoppedBy = stoppedByText(sandbox);

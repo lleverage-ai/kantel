@@ -23,7 +23,7 @@ import { createHostHub, type HostHubOptions } from "../src/hub.ts";
 import { HOST_CLOSE_REVOKED, HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
 import { migrateRelay } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
-import { createMemoryHostStore, type HostStore } from "../src/store.ts";
+import { createMemoryHostStore, type HostRecord, type HostStore, migrateHosts } from "../src/store.ts";
 import { FakeHost, facts } from "./fake-host.ts";
 
 const opened: { close(): void }[] = [];
@@ -340,6 +340,7 @@ describe("gateway replicas", () => {
 		async (since) => {
 			const database = await pgliteDatabase.open();
 			opened.push({ close: () => void database.close() });
+			await migrateHosts(database.driver);
 			await migrateRelay(database.driver);
 			const { hosts, store, replica, join } = cluster({ store: createSqlClusterStore(database.driver) });
 			const reads: (() => void)[] = [];
@@ -586,6 +587,7 @@ describe("gateway replicas", () => {
 	}, async () => {
 		const database = await pgliteDatabase.open();
 		opened.push({ close: () => void database.close() });
+		await migrateHosts(database.driver);
 		await migrateRelay(database.driver);
 		await migrateRelay(database.driver);
 		const store = createSqlClusterStore(database.driver);
@@ -926,6 +928,7 @@ describe("idle cluster statement budget", () => {
 		async ({ kind, each }) => {
 			const database = await kind.open();
 			opened.push({ close: () => void database.close() });
+			await migrateHosts(database.driver);
 			await migrateRelay(database.driver);
 
 			let statements = 0;
