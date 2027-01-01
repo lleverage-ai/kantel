@@ -112,12 +112,20 @@ func lifecycle(verb, summary string, flags []cli.Flag, examples []cli.Example,
 	}
 }
 
-// startPoll is how often a start is asked after, where Kantel answered while the sandbox was still starting, and
-// startWait the longest it is.
+// statePoll is how often a sandbox is asked after, where Kantel answered while it was still starting or stopping, and
+// stateWait the longest it is.
 const (
-	startPoll = time.Second
-	startWait = 10 * time.Minute
+	statePoll = time.Second
+	stateWait = 10 * time.Minute
 )
+
+// waits is whether a command of --wait and --no-wait is to wait, as it does unless told not to.
+func waits(c *cli.Context) (bool, error) {
+	if c.Bool("wait") && c.Bool("no-wait") {
+		return false, cli.Usage("give --wait or --no-wait, not both")
+	}
+	return !c.Bool("no-wait"), nil
+}
 
 // recoverAndWait recovers a sandbox and answers it once it runs or has failed. A Kantel from before a recovery could wait
 // answers at once.
@@ -129,22 +137,63 @@ func recoverAndWait(ctx context.Context, client *api.Client, id string, raw *jso
 	return onceStarted(ctx, client, sandbox, raw, longest)
 }
 
+// resumeAndWait resumes a sandbox and answers it once it runs or has failed: one another call was starting already is
+// answered as it is, still starting.
+func resumeAndWait(ctx context.Context, client *api.Client, id string, body api.ResumeSandboxBody, raw *json.RawMessage) (*api.Sandbox, error) {
+	sandbox, err := client.ResumeSandbox(ctx, id, body, api.Raw(raw))
+	if err != nil {
+		return nil, err
+	}
+	return onceStarted(ctx, client, sandbox, raw, stateWait)
+}
+
 // onceStarted reads a sandbox until it is no longer starting: still so after longest, it is an error.
 func onceStarted(ctx context.Context, client *api.Client, sandbox *api.Sandbox, raw *json.RawMessage, longest time.Duration) (*api.Sandbox, error) {
+	return onceNot(ctx, client, api.SandboxStateStarting, "it may yet run", sandbox, raw, longest)
+}
+
+// stopAndWait stops a sandbox and answers it once it is stopped or paused, or in error. One left in any other state
+// wasn't stopped, and is an error, but for one still stopping that its key can't follow.
+func stopAndWait(ctx context.Context, client *api.Client, id string, keepMemory *bool, raw *json.RawMessage, longest time.Duration) (*api.Sandbox, error) {
+	sandbox, err := client.StopSandbox(ctx, id, api.StopSandboxBody{KeepMemory: keepMemory, Wait: api.Ptr(true)}, api.Raw(raw))
+	if err != nil {
+		return nil, err
+	}
+	sandbox, err = onceNot(ctx, client, api.SandboxStateStopping, "it may yet stop", sandbox, raw, longest)
+	if err != nil {
+		return nil, err
+	}
+	switch sandbox.State {
+	case api.SandboxStateStopped, api.SandboxStatePaused, api.SandboxStateError, api.SandboxStateStopping:
+		return sandbox, nil
+	}
+	return nil, fmt.Errorf("sandbox %s is %s, not stopped", sandbox.ID, sandbox.State)
+}
+
+// onceNot reads a sandbox until it is no longer in passing: still so after longest, it is an error, saying what may yet be.
+// A key that may change sandboxes and not read them gets it as its own call was answered: that was done, or is under way.
+func onceNot(ctx context.Context, client *api.Client, passing api.SandboxState, yet string, sandbox *api.Sandbox, raw *json.RawMessage,
+	longest time.Duration) (*api.Sandbox, error) {
 	id := sandbox.ID
-	for deadline := time.Now().Add(longest); sandbox.State == api.SandboxStateStarting; {
+	for deadline := time.Now().Add(longest); sandbox.State == passing; {
 		if !time.Now().Before(deadline) {
-			return nil, fmt.Errorf("sandbox %s is still starting after %s: it may yet run", id, longest)
+			return nil, fmt.Errorf("sandbox %s is still %s after %s: %s", id, passing, longest, yet)
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(startPoll):
+		case <-time.After(statePoll):
 		}
-		var err error
-		if sandbox, err = client.GetSandbox(ctx, id, api.Raw(raw)); err != nil {
+		var read json.RawMessage
+		now, err := client.GetSandbox(ctx, id, api.Raw(&read))
+		var refused *api.Error
+		if errors.As(err, &refused) && refused.Code == "forbidden" {
+			return sandbox, nil
+		}
+		if err != nil {
 			return nil, err
 		}
+		sandbox, *raw = now, read
 	}
 	return sandbox, nil
 }
@@ -250,12 +299,17 @@ func sandboxes() cli.Section {
 					err = &cli.Hinted{Err: err, Hint: "Carry on where it left off with: kantel resume " + id +
 						"\nOr let its memory go with: kantel start " + id + " --drop-memory"}
 				}
-				return sandbox, err
+				if err != nil || !*body.Wait {
+					return sandbox, err
+				}
+				// One another call was starting already is answered as it is, still starting.
+				return onceStarted(c.Ctx, client, sandbox, raw, stateWait)
 			}),
 		lifecycle("stop", "Stop sandboxes, keeping their disks; they then cost nothing to run",
 			[]cli.Flag{
 				{Name: "pause", Type: cli.Bool, Description: "Pause instead, keeping its memory too (microVMs only)"},
-				{Name: "wait", Type: cli.Bool, Description: "Answer once it has stopped"},
+				{Name: "wait", Type: cli.Bool, Description: "Answer once it has stopped (the default)"},
+				{Name: "no-wait", Type: cli.Bool, Description: "Answer at once rather than once it has stopped"},
 			},
 			[]cli.Example{
 				{What: "Stop it, keeping its disk", Line: "kantel stop sbx_4kq9x2mt"},
@@ -263,7 +317,14 @@ func sandboxes() cli.Section {
 				{What: "Pause a microVM, keeping its memory too", Line: "kantel stop sbx_4kq9x2mt --pause"},
 			},
 			func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
-				return client.StopSandbox(c.Ctx, id, api.StopSandboxBody{KeepMemory: TruePtr(c, "pause"), Wait: TruePtr(c, "wait")}, api.Raw(raw))
+				wait, err := waits(c)
+				if err != nil {
+					return nil, err
+				}
+				if !wait {
+					return client.StopSandbox(c.Ctx, id, api.StopSandboxBody{KeepMemory: TruePtr(c, "pause")}, api.Raw(raw))
+				}
+				return stopAndWait(c.Ctx, client, id, TruePtr(c, "pause"), raw, stateWait)
 			}),
 		lifecycle("resume", "Carry on a paused or stopped sandbox, with the same ID", []cli.Flag{noWaitFlag, sizeFlag}, nil,
 			func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
@@ -271,14 +332,17 @@ func sandboxes() cli.Section {
 				if err != nil {
 					return nil, err
 				}
-				return client.ResumeSandbox(c.Ctx, id, body, api.Raw(raw))
+				if !*body.Wait {
+					return client.ResumeSandbox(c.Ctx, id, body, api.Raw(raw))
+				}
+				return resumeAndWait(c.Ctx, client, id, body, raw)
 			}),
 		lifecycle("recover", "Restart the machine of a sandbox that is stuck or in error", []cli.Flag{noWaitFlag}, nil,
 			func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
 				if c.Bool("no-wait") {
 					return client.RecoverSandbox(c.Ctx, id, api.RecoverSandboxBody{}, api.Raw(raw))
 				}
-				return recoverAndWait(c.Ctx, client, id, raw, startWait)
+				return recoverAndWait(c.Ctx, client, id, raw, stateWait)
 			}),
 		restartCommand(),
 		upgradeCommand(),
@@ -1042,10 +1106,11 @@ func moveCommand() *cli.Command {
 			{What: "Move a running sandbox, restarting it on the new host", Line: "kantel move sbx_4kq9x2mt --drop-memory"},
 		},
 		Run: func(c *cli.Context) error {
-			if c.Bool("wait") && c.Bool("no-wait") {
-				return cli.Usage("give --wait or --no-wait, not both")
+			wait, err := waits(c)
+			if err != nil {
+				return err
 			}
-			body := api.MoveSandboxBody{HostID: StrPtr(c, "to"), Wait: api.Ptr(!c.Bool("no-wait"))}
+			body := api.MoveSandboxBody{HostID: StrPtr(c, "to"), Wait: &wait}
 			if c.Bool("drop-memory") {
 				body.KeepMemory = api.Ptr(false)
 			}
@@ -1167,11 +1232,12 @@ func upgradeCommand() *cli.Command {
 			if err != nil {
 				return err
 			}
-			if c.Bool("wait") && c.Bool("no-wait") {
-				return cli.Usage("give --wait or --no-wait, not both")
+			wait, err := waits(c)
+			if err != nil {
+				return err
 			}
 			body := api.UpgradeSandboxBody{Image: StrPtr(c, "image"), From: StrPtr(c, "from"), Size: size, Resources: resources,
-				Wait: api.Ptr(!c.Bool("no-wait"))}
+				Wait: &wait}
 			if body.From != nil && resources != nil && resources.DiskGb != nil {
 				return cli.Usage("a microVM made from a snapshot keeps the snapshot's disk: leave out --disk")
 			}

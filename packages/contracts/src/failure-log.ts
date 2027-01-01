@@ -28,9 +28,12 @@ export function failurePlace(error: unknown): string {
 	return frames.length === 0 ? "" : ` at ${frames.join(" < ")}`;
 }
 
+/** A reference to log under what a caller isn't told, and to tell them. */
+export const failureReference = (): string => `err_${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
+
 /** Logs a failure of `what` that nobody expected, and answers the reference it is logged under, for its caller. */
 export function logFailure(what: string, error: unknown): string {
-	const reference = `err_${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
+	const reference = failureReference();
 	console.error(`kantel: ${what} failed, ${reference}: ${failureKind(error)}${failurePlace(error)}`);
 	return reference;
 }

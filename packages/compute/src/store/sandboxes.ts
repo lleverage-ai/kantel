@@ -94,10 +94,15 @@ export type StoredSandbox = Omit<
 	 */
 	readonly egressRevision?: number;
 	/**
-	 * The latest `egressRevision` its backend has taken (at its boot, or acknowledging an update). Behind
+	 * The latest `egressRevision` its backend has taken, its env with it (at its boot, or acknowledging an update). Behind
 	 * `egressRevision`, an update didn't get through (its host away, say), and the sweep sends the egress as it is now.
 	 */
 	readonly egressApplied?: number;
+	/**
+	 * The `egressRevision` its `env` last changed at. Its host has that env once `egressApplied` is as late, and is sent it
+	 * with its egress until then. Absent: not changed since it was made, or by a gateway from before this alone.
+	 */
+	readonly envRevision?: number;
 	/**
 	 * The last time a boot let go of the memory its commands ran in, so they were ended though it runs again (a start or
 	 * a restart on the latest base from paused, a move that restarted it): `generation` counts these (absent: 0), and

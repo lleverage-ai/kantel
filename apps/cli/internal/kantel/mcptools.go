@@ -315,13 +315,12 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name: "sandbox_stop",
-		Description: "Stop a sandbox: its disk is kept as a snapshot and running programs end; " +
-			"sandbox_resume brings it back. With pause, a microVM keeps its memory too. With wait, answers once it has " +
-			"stopped and its snapshot is saved.",
+		Description: "Stop a sandbox and wait until it has stopped: its disk is kept as a snapshot and running programs end; " +
+			"sandbox_resume brings it back. With pause, a microVM keeps its memory too.",
 		Schema: schema(properties{
 			sandboxIDProp,
 			boolean("pause", "Keep its memory as well (microVMs only)."),
-			boolean("wait", "Answer once it is stopped or paused, not while it is stopping."),
+			boolean("wait", "Default true; false answers while it is stopping."),
 		}, "sandboxId"),
 		Annotations: toolAnnotations{Title: "Stop a sandbox", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), IdempotentHint: boolp(true)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
@@ -329,15 +328,13 @@ var mcpTools = []mcpTool{
 			if err != nil {
 				return toolResult{}, err
 			}
-			body := api.StopSandboxBody{}
-			if a.isTrue("pause") {
-				body.KeepMemory = api.Ptr(true)
-			}
-			if a.isTrue("wait") {
-				body.Wait = api.Ptr(true)
-			}
 			var raw json.RawMessage
-			s, err := t.client.StopSandbox(ctx, id, body, api.Raw(&raw))
+			var s *api.Sandbox
+			if wait := a.optBool("wait"); wait == nil || *wait {
+				s, err = stopAndWait(ctx, t.client, id, a.optBool("pause"), &raw, stateWait)
+			} else {
+				s, err = t.client.StopSandbox(ctx, id, api.StopSandboxBody{KeepMemory: a.optBool("pause")}, api.Raw(&raw))
+			}
 			if err != nil {
 				return toolResult{}, err
 			}
@@ -373,13 +370,13 @@ var mcpTools = []mcpTool{
 				return sandboxAnswer(raw, s), nil
 			}
 			if a.isTrue("recover") {
-				s, err := recoverAndWait(ctx, t.client, id, &raw, startWait)
+				s, err := recoverAndWait(ctx, t.client, id, &raw, stateWait)
 				if err != nil {
 					return toolResult{}, err
 				}
 				return sandboxAnswer(raw, s), nil
 			}
-			s, err := t.client.ResumeSandbox(ctx, id, api.ResumeSandboxBody{Wait: api.Ptr(true)}, api.Raw(&raw))
+			s, err := resumeAndWait(ctx, t.client, id, api.ResumeSandboxBody{Wait: api.Ptr(true)}, &raw)
 			if err != nil {
 				return toolResult{}, err
 			}
@@ -511,7 +508,7 @@ var mcpTools = []mcpTool{
 			if err != nil {
 				return toolResult{}, err
 			}
-			return jsonResult(raw, fmt.Sprintf("Sandbox %s is being deleted.", s.ID)), nil
+			return sandboxAnswer(raw, s), nil
 		},
 	},
 	{

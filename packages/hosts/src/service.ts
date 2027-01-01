@@ -264,7 +264,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		}));
 		if (reported === undefined || reported.revoked) throw new Error("This host is revoked");
 		heartbeats.onHello(hostId, capacity.value, now);
-		holdings.onHello(hostId, capacity.value);
+		holdings.onHello(hostId, capacity.value, now);
 		await welcomes.onHello(before, reported, now);
 		holdings.recordHoldings(hostId, now, capacity.value);
 		room.reported(hostId);
@@ -319,7 +319,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			}
 			welcomes.endLegacyPools(hostId, reported);
 			const rawCapacity = parsed.value;
-			const capacity = holdings.withCarriedHoldings(hostId, rawCapacity);
+			const capacity = holdings.withCarriedHoldings(hostId, rawCapacity, receivedAt);
 			room.reported(hostId);
 			welcomes.onHeartbeat(hostId);
 			snapshots.readSnapshots(hostId);

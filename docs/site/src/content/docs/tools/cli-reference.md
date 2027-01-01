@@ -278,7 +278,8 @@ Also: `kantel sandbox stop`.
 | Flag | What it does |
 | --- | --- |
 | `--pause` | Pause instead, keeping its memory too (microVMs only) |
-| `--wait` | Answer once it has stopped |
+| `--wait` | Answer once it has stopped (the default) |
+| `--no-wait` | Answer at once rather than once it has stopped |
 
 ```sh
 # Stop it, keeping its disk

@@ -69,12 +69,18 @@ func environmentNamed(c *cli.Context, client *api.Client, name string, raw *json
 	return nil, cli.Fail(`there is no environment called "` + name + `": kantel env list shows them`)
 }
 
-// readStdin is everything on stdin.
+// readStdin is everything on stdin, refused past 1 MiB: the most a secret file holds, and far more than a value, a
+// signing key or an API key.
 func readStdin(c *cli.Context) ([]byte, error) {
 	if c.IO.Stdin == nil {
 		return nil, nil
 	}
-	return io.ReadAll(c.IO.Stdin)
+	// One byte over is enough to tell that it is too big.
+	data, err := io.ReadAll(io.LimitReader(c.IO.Stdin, maxFile+1))
+	if err == nil && len(data) > maxFile {
+		return nil, cli.Fail("stdin is over 1 MiB, more than Kantel takes")
+	}
+	return data, err
 }
 
 // valueFromStdin is a value from stdin, less one final newline, for env set --value-stdin. It is never printed.
