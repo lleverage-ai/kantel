@@ -45,6 +45,7 @@ class FakeHost {
 	pagedLists = true;
 	/** As a host from before `snapshot.read` was told the most wanted. */
 	ignoresMaxBytes = false;
+	readLimit: number | undefined;
 	/** The host images version it answers `host.images` with; absent, image patching is off on it. */
 	images?: string;
 	/** What its images' guest agent reports; absent, a host from before the guest agent said. */
@@ -277,6 +278,8 @@ class FakeHost {
 				const data = this.snapshots.get(String(p.snapshotId))?.get(String(p.path));
 				if (data === undefined) return fail("not_found", "no such file");
 				const size = Buffer.byteLength(data);
+				if (this.readLimit !== undefined && size > this.readLimit)
+					return fail("invalid", `${String(p.path)} is ${size} bytes; read it from a running sandbox`);
 				return answer({ data: size > Number(p.maxBytes) && !this.ignoresMaxBytes ? "" : b64(data), size });
 			}
 			case "snapshot.delete":
@@ -453,6 +456,10 @@ describe("the compute API on kantel-host hosts", () => {
 		expect(host.params.at(-1)).toMatchObject({ method: "snapshot.read", params: { maxBytes: 1024 * 1024 } });
 		host.ignoresMaxBytes = true;
 		await expect(readBig()).rejects.toMatchObject(tooLarge);
+		// And refuses one over its own limit in words of its own.
+		host.readLimit = 1024 * 1024;
+		await expect(readBig()).rejects.toMatchObject(tooLarge);
+		host.readLimit = undefined;
 		host.ignoresMaxBytes = false;
 		files?.delete("/home/user/big.bin");
 		const kept = (cursor?: string) =>

@@ -3,7 +3,7 @@
  * them. It needs the hosts service and calls to the sandbox's host, and keeps nothing.
  */
 import type { SandboxBackend, SnapshotMadeOn, TakenSnapshot } from "@kantel/compute";
-import { KantelError } from "@kantel/contracts";
+import { isKantelError, KantelError } from "@kantel/contracts";
 import { type BackendCalls, fromBase64 } from "./backend-calls.ts";
 import { fileList, type HostFileList } from "./backend-files.ts";
 import { DISK_COPY_TIMEOUT_MS } from "./checked-calls.ts";
@@ -106,6 +106,9 @@ export type BackendSnapshots = Pick<
 	"deleteSnapshot" | "keepSnapshot" | "listSnapshotFiles" | "readSnapshotFile" | "snapshotSizes" | "takeSnapshot"
 >;
 
+/** How a host from before `maxBytes` refuses a microVM's file over its own 16 MiB. */
+const OVER_A_HOSTS_LIMIT = / is (\d+) bytes; read it from a running sandbox$/;
+
 export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsOptions): BackendSnapshots {
 	const { call, featuresOf, tierOf } = calls;
 
@@ -184,7 +187,11 @@ export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsO
 		async readSnapshotFile(ref, path, maxBytes) {
 			const { hostId, snapshotId: id } = onHostRef(ref);
 			const params: HostSnapshotReadParams = { snapshotId: id, path, maxBytes };
-			const { data, size } = await ask<HostSnapshotRead>(hostId, "snapshot.read", params);
+			const { data, size } = await ask<HostSnapshotRead>(hostId, "snapshot.read", params).catch((error: unknown) => {
+				const over = isKantelError(error, "invalid") ? OVER_A_HOSTS_LIMIT.exec(error.message) : null;
+				if (over === null) throw error;
+				return { data: "", size: Number(over[1]) };
+			});
 			// A host from before `maxBytes` sends the whole of a larger one.
 			return { bytes: size > maxBytes ? new Uint8Array() : fromBase64(data), size };
 		},
