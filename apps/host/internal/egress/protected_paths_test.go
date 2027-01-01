@@ -49,6 +49,7 @@ func (env *protectedEnv) setRules(change func(*Rules)) {
 	env.mu.Lock()
 	defer env.mu.Unlock()
 	change(&env.rules)
+	env.rules = env.rules.Stamped()
 }
 
 // raw sends one raw request to the proxy and answers its response.

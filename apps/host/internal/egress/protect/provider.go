@@ -68,7 +68,12 @@ type Upstream struct {
 	URL            string
 	Headers        map[string]string
 	AttributionKey string
+	id             uint64
 }
+
+// ID identifies the fetched table these credentials came from: a later fetch after a rotation or invalidation gets a
+// new one.
+func (u Upstream) ID() uint64 { return u.id }
 
 // fetchTimeout bounds a fetch that callers share: it runs on after the caller that started it gives up, so the
 // others still get an answer.
@@ -196,7 +201,9 @@ func (s *Store) Upstream(ctx context.Context, sandboxID, url string) (Upstream, 
 			return Upstream{}, err
 		}
 		if up := t.table.Upstream; up != nil && up.URL == url {
-			return *up, nil
+			out := *up
+			out.id = t.id
+			return out, nil
 		}
 		s.mu.Lock()
 		if s.tables[sandboxID] == t {

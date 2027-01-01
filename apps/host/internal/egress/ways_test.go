@@ -2,6 +2,7 @@ package egress
 
 import (
 	"bufio"
+	"context"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -158,7 +159,7 @@ func TestAWayIsOnlyForTheRulesItWasMadeBy(t *testing.T) {
 	closedSoon(t, conns[0])
 
 	// Each of the rules there are, by itself.
-	full := Rules{SandboxID: "sbx_1", Upstream: "http://upstream.example.com:3128", Headers: map[string]string{"X-Key": "1"}}
+	full := Rules{SandboxID: "sbx_1", Upstream: "http://upstream.example.com:3128", Headers: map[string]string{"X-Key": "1"}}.Stamped()
 	for _, f := range reflect.VisibleFields(reflect.TypeFor[Rules]()) {
 		if !f.IsExported() {
 			continue
@@ -176,6 +177,7 @@ func TestAWayIsOnlyForTheRulesItWasMadeBy(t *testing.T) {
 		default:
 			t.Fatalf("no change known for %s", f.Name)
 		}
+		changed = changed.Stamped()
 		var k ways
 		k.keep(&way{rules: full, attribution: "a", target: "https://api.example.com:443", tr: &http.Transport{}}, time.Minute)
 		if k.take(changed, 0, "a", "https://api.example.com:443") != nil {
@@ -191,7 +193,7 @@ func TestAWayIsOnlyForTheRulesItWasMadeBy(t *testing.T) {
 func TestAWayThroughAnUpstreamIsForOneAttribution(t *testing.T) {
 	for upstream, shared := range map[string]bool{"": true, "http://upstream.example.com:3128": false} {
 		var k ways
-		rules := Rules{SandboxID: "sbx_1", Upstream: upstream}
+		rules := Rules{SandboxID: "sbx_1", Upstream: upstream}.Stamped()
 		w := &way{rules: rules, attribution: "call-1", target: "https://api.example.com:443", tr: &http.Transport{}}
 		k.keep(w, time.Minute)
 		if got := k.take(rules, 0, "call-2", w.target); (got != nil) != shared {
@@ -213,9 +215,11 @@ func TestWaysKeptAreBounded(t *testing.T) {
 	closedSoon(t, made()[0])
 
 	var k ways
-	for i := range 2 * waysOfAll {
+	byID := make([]Rules, 2*waysOfAll)
+	for i := range byID {
+		byID[i] = Rules{SandboxID: fmt.Sprintf("sbx_%d", i)}.Stamped()
 		for range waysOfOne + 1 {
-			k.keep(&way{rules: Rules{SandboxID: fmt.Sprintf("sbx_%d", i)}, tr: &http.Transport{}}, time.Minute)
+			k.keep(&way{rules: byID[i], tr: &http.Transport{}}, time.Minute)
 		}
 	}
 	if k.n != waysOfAll || len(k.of) != waysOfAll/waysOfOne || len(k.of["sbx_0"]) != waysOfOne {
@@ -223,7 +227,7 @@ func TestWaysKeptAreBounded(t *testing.T) {
 	}
 	for i := range waysOfAll / waysOfOne {
 		for range waysOfOne {
-			if k.take(Rules{SandboxID: fmt.Sprintf("sbx_%d", i)}, 0, "", "") == nil {
+			if k.take(byID[i], 0, "", "") == nil {
 				t.Fatal("one kept wasn't taken")
 			}
 		}
@@ -356,7 +360,7 @@ func TestProxyFormHTTPAndHTTPSWaysStayApart(t *testing.T) {
 
 	// Same host and port under different schemes never match in ways.
 	var k ways
-	rules := Rules{SandboxID: "sbx_1"}
+	rules := Rules{SandboxID: "sbx_1"}.Stamped()
 	k.keep(&way{rules: rules, target: wayTarget("https", "api.example.com", 443), tr: &http.Transport{}}, time.Minute)
 	if k.take(rules, 0, "", wayTarget("http", "api.example.com", 443)) != nil {
 		t.Fatal("an http:// request took an https:// way")
@@ -389,6 +393,10 @@ func TestTwoSandboxesNeverShareAKeptConnection(t *testing.T) {
 				upstream = "http://" + up.addr
 			}
 			made := env.countConns()
+			byID := map[string]Rules{
+				"sbx_a": Rules{SandboxID: "sbx_a", Mode: "proxy", Upstream: upstream, Protected: true}.Stamped(),
+				"sbx_b": Rules{SandboxID: "sbx_b", Mode: "proxy", Upstream: upstream, Protected: true}.Stamped(),
+			}
 			sendFor := func(sandboxID string) {
 				t.Helper()
 				c1, c2 := net.Pipe()
@@ -396,8 +404,8 @@ func TestTwoSandboxesNeverShareAKeptConnection(t *testing.T) {
 				go func() {
 					defer close(done)
 					env.proxy.ServeConn(c1, func(r *http.Request) (Rules, bool) {
-						id := r.Header.Get("Kantel-Isolate-Sandbox")
-						return Rules{SandboxID: id, Mode: "proxy", Upstream: upstream, Protected: true}, id != ""
+						rules, ok := byID[r.Header.Get("Kantel-Isolate-Sandbox")]
+						return rules, ok
 					})
 				}()
 				_, err := io.WriteString(c2, "GET https://api.example.com/echo HTTP/1.1\r\nHost: api.example.com\r\nKantel-Isolate-Sandbox: "+sandboxID+"\r\n\r\n")
@@ -804,5 +812,103 @@ func TestCertPoolsReadSystemOnceCacheEachCertAndStayBounded(t *testing.T) {
 	}
 	if loads.Load() != 1 {
 		t.Fatalf("system pool loaded %d times after eviction, want 1", loads.Load())
+	}
+}
+
+// Where a rule, credentials or protected-values identity is missing, way.sameRules fails closed and treats the rules
+// as changed, closing any kept way rather than reusing it.
+func TestMissingRulesIdentityFailsClosed(t *testing.T) {
+	target := wayTarget("https", "api.example.com", 443)
+	stamped := Rules{SandboxID: "sbx_1"}.Stamped()
+	unstamped := Rules{SandboxID: "sbx_1"}
+
+	for name, tc := range map[string]struct {
+		kept, asked Rules
+		keptVal     uint64
+		askedVal    uint64
+	}{
+		"both unstamped":             {kept: unstamped, asked: unstamped},
+		"kept unstamped":             {kept: unstamped, asked: stamped},
+		"asked unstamped":            {kept: stamped, asked: unstamped},
+		"missing credentials id":     {kept: Rules{SandboxID: "sbx_1", UpstreamCredentials: true, credsID: 1}.Stamped(), asked: Rules{SandboxID: "sbx_1", UpstreamCredentials: true}.Stamped()},
+		"missing protected value id": {kept: Rules{SandboxID: "sbx_1", Protected: true}.Stamped(), asked: Rules{SandboxID: "sbx_1", Protected: true}.Stamped(), keptVal: 0, askedVal: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var k ways
+			w := &way{rules: tc.kept, values: tc.keptVal, target: target, tr: &http.Transport{}}
+			k.keep(w, time.Minute)
+			if k.take(tc.asked, tc.askedVal, "", target) != nil {
+				t.Fatal("reused a way with a missing identity")
+			}
+			if k.n != 0 {
+				t.Fatalf("%d ways still kept, want 0 (closed)", k.n)
+			}
+		})
+	}
+}
+
+// Rotating fetched upstream credentials (UpstreamCredentials) closes kept connections and opens a new one before the
+// next request, even when Protected is off (so values.ID() is 0).
+func TestWayEndsWhenFetchedUpstreamCredentialsRotate(t *testing.T) {
+	for _, protected := range []bool{false, true} {
+		name := "protected=off"
+		if protected {
+			name = "protected=on"
+		}
+		t.Run(name, func(t *testing.T) {
+			env := newProtectedEnv(t)
+			env.proxy.wayWait = time.Minute
+			up := newConnectProxy(t, env.destination)
+			dial := env.proxy.Dial
+			env.proxy.Dial = func(network, address string) (net.Conn, error) {
+				if address == up.addr {
+					return net.Dial(network, address)
+				}
+				return dial(network, address)
+			}
+			upURL := "http://" + up.addr
+			var key atomic.Value
+			key.Store("cred-1")
+			var ver atomic.Int64
+			env.store = protect.NewStore(func(context.Context, string) (protect.Table, error) {
+				return protect.Table{
+					Version: ver.Add(1),
+					Entries: []protect.Entry{{Placeholder: ghPlaceholder, Name: "GITHUB_TOKEN", Value: "ghs_realValue_1", Bindings: []protect.Binding{{Host: "api.example.com"}}}},
+					Upstream: &protect.Upstream{
+						URL:            upURL,
+						Headers:        map[string]string{"X-Upstream-Key": key.Load().(string)},
+						AttributionKey: "sig-" + key.Load().(string),
+					},
+				}, nil
+			})
+			env.proxy.Secrets = env.store
+			env.setRules(func(r *Rules) {
+				r.Protected = protected
+				r.Upstream = upURL
+				r.UpstreamCredentials = true
+				if !protected {
+					r.Grants = []Grant{{Action: "allow", Host: "api.example.com", Methods: []string{"GET"}}}
+				}
+			})
+			made := env.countConns()
+			env.ask("api.example.com", "/echo")
+			env.kept(1)
+			// Same credentials: reuses the kept connection.
+			env.ask("api.example.com", "/echo")
+			env.kept(1)
+			if n := len(made()); n != 1 {
+				t.Fatalf("same fetched credentials made %d connections, want 1", n)
+			}
+			// Rotate credentials in the store: old connection closes and a new one opens.
+			key.Store("cred-2")
+			env.store.Invalidate(testSandbox)
+			env.ask("api.example.com", "/echo")
+			conns := made()
+			if len(conns) != 2 {
+				t.Fatalf("after credential rotation, %d connections made, want 2", len(conns))
+			}
+			closedSoon(t, conns[0])
+			env.kept(1)
+		})
 	}
 }

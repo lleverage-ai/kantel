@@ -16,7 +16,7 @@ import (
 func (h *Host) egressRules(sandboxID, account string, e *proto.Egress) egress.Rules {
 	r := egress.Rules{SandboxID: sandboxID, Account: account, Mode: h.cfg.Egress}
 	if e == nil {
-		return r
+		return r.Stamped()
 	}
 	if e.Mode != "" {
 		r.Mode = e.Mode
@@ -33,11 +33,11 @@ func (h *Host) egressRules(sandboxID, account string, e *proto.Egress) egress.Ru
 		r.Grants = append(r.Grants, egress.Grant{Action: g.Action, Host: g.Host, Methods: slices.Clone(g.Methods), Paths: slices.Clone(g.Paths), Rule: g.Rule})
 	}
 	if !h.cfg.ProxyDataPath {
-		return r
+		return r.Stamped()
 	}
 	r.Upstream, r.Token, r.AttributionKey, r.Headers = e.Upstream, e.Token, e.AttributionKey, e.Headers
 	r.UpstreamCACert, r.UpstreamCredentials = e.CACert, e.UpstreamCredentials && e.Upstream != ""
-	return r
+	return r.Stamped()
 }
 
 // dropCredentials takes the upstream credentials an earlier Kantel sent off the host's disk, now this one answers for
