@@ -12,14 +12,14 @@ const JUST_MADE: CreatedApiKey = {
 	key: {
 		id: "key_eval_runner",
 		name: "Eval runner",
-		prefix: "kt_live_c3e9",
+		prefix: "ksk_c3e9",
 		accountId: LLEVERAGE.id,
 		scopes: ["sandboxes:read", "sandboxes:write", "exec", "files", "access", "snapshots:read"],
 		createdAt: FIXTURE_NOW,
 		createdBy: "Tom Davies",
 		expiresAt: FIXTURE_NOW + 90 * DAY,
 	},
-	secret: "kt_live_c3e9t7wq2mzk8vhn4rjx6pb5sdyf3gac",
+	secret: "ksk_c3e9t7wq2mzk8vhn4rjx6pb5sdyf3gac",
 };
 
 // Each story keeps its own source, so New key and Revoke change its keys.

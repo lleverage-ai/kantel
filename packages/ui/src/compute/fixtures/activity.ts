@@ -1,0 +1,170 @@
+// What went on in a sandbox: its events, its commands and what they printed.
+
+import { HOUR, MINUTE } from "../../primitives/format.ts";
+import type { CommandOutputSource, CommandStream, Sandbox, SandboxCommand, SandboxEvent } from "../compute-model.ts";
+import { FIXTURE_NOW } from "./time.ts";
+
+/** What happened to a sandbox, newest first. */
+export const EVENTS: readonly SandboxEvent[] = [
+	{
+		id: "evt_2",
+		at: FIXTURE_NOW - 26 * MINUTE,
+		type: "sandbox.oom_kill",
+		reason: "It ran out of memory (4 GB), and its kernel killed a process. Give it more memory, or run less at once.",
+	},
+	{ id: "evt_1", at: FIXTURE_NOW - 3 * HOUR, type: "sandbox.running" },
+];
+
+/** What a sandbox lost with its host has on top. */
+export const lostEvent = (box: Sandbox, now: number): SandboxEvent => ({
+	id: `evt_lost_${box.id}`,
+	at: now - MINUTE,
+	type: "sandbox.lost",
+	reason: "its host stayed disconnected past the deadline, and was counted as lost",
+});
+
+const numbered = (count: number, line: (at: number) => string): string =>
+	`${Array.from({ length: count }, (_, at) => line(at + 1)).join("\n")}\n`;
+
+/** A sample command, with all it printed, as Kantel keeps it. */
+type SampleCommand = Omit<SandboxCommand, "outputCut">;
+
+/** What a sample's list has of its output: as much of its end as the gateway answers. */
+export const LISTED_OUTPUT = 4096;
+const listed = (command: SampleCommand): SandboxCommand => ({
+	...command,
+	stdout: command.stdout.slice(-LISTED_OUTPUT),
+	stderr: command.stderr.slice(-LISTED_OUTPUT),
+	outputCut: command.stdout.length > LISTED_OUTPUT || command.stderr.length > LISTED_OUTPUT,
+});
+
+const SAMPLE_COMMANDS: readonly SampleCommand[] = [
+	{
+		id: "cmd_6",
+		command: "npm run dev",
+		startedAt: FIXTURE_NOW - 2 * MINUTE,
+		state: "running",
+		by: "Tom Davies",
+		stdout: "> app@1.4.0 dev\n> vite --host\n\n  VITE v7.2.1  ready in 412 ms\n\n  Local:   http://localhost:3000/\n",
+		stderr: "",
+	},
+	{
+		id: "cmd_5",
+		command: "npm test",
+		startedAt: FIXTURE_NOW - 3 * MINUTE,
+		durationMs: 41_200,
+		state: "exited",
+		exitCode: 0,
+		by: "GitHub Actions",
+		stdout:
+			"> app@1.4.0 test\n> vitest run\n\n Test Files  38 passed (38)\n      Tests  412 passed (412)\n   Duration  39.84s\n",
+		stderr: "",
+	},
+	{
+		id: "cmd_4b",
+		command: "pnpm build",
+		startedAt: FIXTURE_NOW - 9 * MINUTE,
+		durationMs: 18_300,
+		state: "exited",
+		exitCode: 1,
+		by: "Claude Code on Tom's laptop",
+		stdout:
+			"> tsc -p tsconfig.build.json\nsrc/routes/sandboxes.ts(212,7): error TS2322: Type 'string | undefined' is not assignable to type 'string'.\nFound 1 error in src/routes/sandboxes.ts:212\n",
+		stderr: " ELIFECYCLE  Command failed with exit code 1.\n",
+	},
+	{
+		id: "cmd_4a",
+		command: "cp .env.example .env",
+		startedAt: FIXTURE_NOW - 16 * MINUTE,
+		durationMs: 40,
+		state: "exited",
+		exitCode: 0,
+		by: "Tom Davies",
+		stdout: "",
+		stderr: "",
+	},
+	{
+		id: "cmd_4",
+		command: "docker compose logs -f db",
+		startedAt: FIXTURE_NOW - 18 * MINUTE,
+		durationMs: 66_100,
+		state: "killed",
+		exitCode: 137,
+		by: "Tom Davies",
+		stdout: "db-1  | database system is ready to accept connections\n",
+		stderr: "",
+	},
+	{
+		id: "cmd_3",
+		command: "npm ci --loglevel verbose",
+		startedAt: FIXTURE_NOW - 19 * MINUTE,
+		durationMs: 22_870,
+		state: "exited",
+		exitCode: 0,
+		by: "Tom Davies",
+		stdout: `${numbered(2_400, (at) => `npm http fetch GET 200 https://registry.npmjs.org/package-${at} ${20 + (at % 90)}ms (cache miss)`)}\nadded 2400 packages in 22s\n`,
+		stderr: "",
+	},
+	{
+		id: "cmd_2",
+		command: "git clone https://github.com/lleverage-ai/kantel app",
+		startedAt: FIXTURE_NOW - 21 * MINUTE,
+		durationMs: 3_400,
+		state: "exited",
+		exitCode: 0,
+		by: "Claude Code on Tom's laptop",
+		stdout: "",
+		stderr: "Cloning into 'app'...\n",
+	},
+	// From before Kantel kept who ran a command.
+	{
+		id: "cmd_1",
+		command: "node --version",
+		startedAt: FIXTURE_NOW - 22 * MINUTE,
+		durationMs: 90,
+		state: "exited",
+		exitCode: 0,
+		by: "",
+		stdout: "v24.16.0\n",
+		stderr: "",
+	},
+];
+
+export const COMMANDS: readonly SandboxCommand[] = SAMPLE_COMMANDS.map(listed);
+
+/**
+ * The sample commands' output, read and followed as the API has it: a running one prints a line every second, after the
+ * `printed` it had before.
+ */
+export function sampleCommandOutput(printed = 0): CommandOutputSource {
+	const openedAt = Date.now();
+	const textOf = (commandId: string, stream: CommandStream): string => {
+		const command = SAMPLE_COMMANDS.find(({ id }) => id === commandId);
+		if (command === undefined) throw new Error("No such command");
+		if (command.state !== "running" || stream === "stderr") return command[stream];
+		const lines = printed + Math.floor((Date.now() - openedAt) / 1000);
+		return `${command.stdout}${lines === 0 ? "" : numbered(lines, (at) => `GET /api/sandboxes 200 in ${10 + ((at * 7) % 40)}ms`)}`;
+	};
+	const part = (commandId: string, stream: CommandStream, offset: number, length: number) => {
+		const bytes = new TextEncoder().encode(textOf(commandId, stream));
+		const from = Math.min(offset, bytes.length);
+		return { bytes: bytes.slice(from, from + length), offset: from, size: bytes.length, truncated: false };
+	};
+	return {
+		read: async (_id, commandId, stream, { offset, length, last }) => {
+			if (last === undefined) return part(commandId, stream, offset, length);
+			return part(commandId, stream, Math.max(0, part(commandId, stream, 0, 0).size - last), last);
+		},
+		follow: async (_id, commandId, from, signal) => {
+			await new Promise<void>((resolve) => {
+				const timer = setTimeout(resolve, 1000);
+				signal.addEventListener("abort", () => {
+					clearTimeout(timer);
+					resolve();
+				});
+			});
+			const stdout = part(commandId, "stdout", from.stdout, 1024 * 1024);
+			return { end: { state: "running" }, ...(stdout.bytes.length === 0 ? {} : { stdout }) };
+		},
+	};
+}
