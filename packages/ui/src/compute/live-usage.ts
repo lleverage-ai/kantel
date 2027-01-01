@@ -178,32 +178,46 @@ export interface LastReading {
 	readonly at: string;
 }
 
+/** How long without a reading is stopped: a minute, or the three intervals that break its line where those are longer. */
+const stoppedAfter = (series: UsageSeries): number => Math.max(MINUTE, 3 * series.intervalMs);
+
 /**
- * `series`'s last reading once its readings have stopped: none for a minute, or for the three intervals that break its
- * line where those are longer. Undefined while they come. `behind` is how far the readings' clock is behind this one.
+ * `series`'s last reading once its readings have stopped (`stoppedAfter`). Undefined while they come. `behind` is how
+ * far the readings' clock is behind this one.
  */
 export function lastReading(series: UsageSeries | undefined, behind: number, now: number): LastReading | undefined {
 	const newest = series?.points.at(-1)?.at;
 	if (series === undefined || newest === undefined) return undefined;
 	const at = newest + behind;
-	if (now - at < Math.max(MINUTE, 3 * series.intervalMs)) return undefined;
+	if (now - at < stoppedAfter(series)) return undefined;
 	return { from: agoText(at - USAGE_KEEP_MS, now), at: agoText(at, now) };
 }
 
 /**
  * `lastReading` of a live series as the time moves: an empty read draws nothing again, so this keeps its own clock.
  * Readings have their host's time, which may be minutes behind: as newer ones come, the least any was behind this
- * browser's clock is taken for that. The first read doesn't count, as it may be of a series that stopped long ago.
+ * browser's clock is taken for that. Only one soon after the last counts, seen to come: the first read, and the first
+ * after a while hidden, may be of a series that has stopped since.
  */
 export function useLastReading(series: UsageSeries | undefined): LastReading | undefined {
 	const newest = series?.points.at(-1)?.at;
 	useNow(USAGE_POLL_MS, newest !== undefined);
 	const now = Date.now();
-	const seen = useRef<{ readonly newest: number | undefined; readonly behind?: number }>({ newest });
+	const seen = useRef<{ readonly newest: number | undefined; readonly at: number; readonly behind?: number }>({
+		newest,
+		at: now,
+	});
 	if (seen.current.newest !== newest) {
-		const { newest: before, behind = Number.POSITIVE_INFINITY } = seen.current;
-		seen.current =
-			before === undefined || newest === undefined ? { newest } : { newest, behind: Math.min(behind, now - newest) };
+		const { newest: before, at, behind } = seen.current;
+		const came =
+			series !== undefined && newest !== undefined && before !== undefined && now - at < stoppedAfter(series);
+		// With none, it is another series, or none yet: what was learnt of the last one's clock goes.
+		const least = came
+			? Math.min(behind ?? Number.POSITIVE_INFINITY, now - newest)
+			: newest === undefined
+				? undefined
+				: behind;
+		seen.current = { newest, at: now, ...(least === undefined ? {} : { behind: least }) };
 	}
 	return lastReading(series, seen.current.behind ?? 0, now);
 }

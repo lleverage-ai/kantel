@@ -332,15 +332,17 @@ describe("useLiveUsage", () => {
 			await live.close();
 		});
 
-		it("as the page is back, where they stopped while it was hidden", async () => {
+		it.each([0, 10_000])("as the page is back, where they stopped while it was hidden %i ms in", async (shownFor) => {
 			const live = await graph();
-			await live.pass(10_000);
+			await live.pass(shownFor);
 			await show("hidden");
 			await live.pass(60_000);
 			live.stop();
 			await live.pass(10 * 60_000);
 			await show("visible");
 			expect(live.last()?.at).toBe("10m ago");
+			await live.pass(60_000);
+			expect(live.last()?.at).toBe("11m ago");
 			await live.close();
 		});
 	});
