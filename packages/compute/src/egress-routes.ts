@@ -18,7 +18,7 @@ export interface EgressHandlersOptions {
 	readonly store: ComputeStore;
 	readonly records: Pick<SandboxRecords, "later" | "patchSandbox">;
 	readonly access: Pick<SandboxAccess, "readableIn" | "readableOf" | "sandboxFor">;
-	readonly egress: Pick<Egress, "egressEntryView" | "pushEgress" | "requireEnforcing" | "sandboxEgressView">;
+	readonly egress: Pick<Egress, "egressEntryView" | "pushedEgress" | "requireEnforcing" | "sandboxEgressView">;
 }
 
 export function createEgressHandlers(
@@ -27,7 +27,7 @@ export function createEgressHandlers(
 	const { store } = options;
 	const { later, patchSandbox } = options.records;
 	const { readableIn, readableOf, sandboxFor } = options.access;
-	const { egressEntryView, pushEgress, requireEnforcing, sandboxEgressView } = options.egress;
+	const { egressEntryView, pushedEgress, requireEnforcing, sandboxEgressView } = options.egress;
 
 	return {
 		listEgress: async (principal, { query }) => {
@@ -98,8 +98,7 @@ export function createEgressHandlers(
 				return { ...current, grants, egressRevision: later(current.egressRevision) };
 			});
 			if (changed === undefined) throw notFound("sandbox");
-			pushEgress([changed]);
-			return sandboxEgressView(changed, 100);
+			return sandboxEgressView(await pushedEgress(changed), 100);
 		},
 	};
 }

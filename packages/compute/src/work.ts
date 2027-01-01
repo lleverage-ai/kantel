@@ -33,6 +33,8 @@ export interface GatewayWork {
 	/** Captures background promises started from now until `settle(limitMs)` finishes. */
 	capture(): CapturedWork;
 	pauseUnlessClosed(ms: number): Promise<void>;
+	/** Waits for `work` for at most `ms`, or until the service closes, and then lets it go on: undefined. */
+	atMost<T>(work: Promise<T>, ms: number): Promise<T | undefined>;
 	track<T>(ids: readonly string[], work: () => Promise<T>): Promise<T>;
 	/** Resolves once what is queued on a sandbox now has ended. */
 	settledOn(id: string): Promise<void>;
@@ -63,6 +65,24 @@ export function createGatewayWork(options: GatewayWorkOptions = {}): GatewayWork
 			};
 			const timer = setTimeout(done, ms);
 			closed.signal.addEventListener("abort", done, { once: true });
+		});
+
+	const atMost = <T>(work: Promise<T>, ms: number): Promise<T | undefined> =>
+		new Promise<T | undefined>((resolve, reject) => {
+			if (closed.signal.aborted) return resolve(undefined);
+			const letGo = () => {
+				done();
+				resolve(undefined);
+			};
+			const timer = setTimeout(letGo, ms);
+			const unref = (timer as { unref?: () => void }).unref;
+			if (typeof unref === "function") unref.call(timer);
+			const done = () => {
+				clearTimeout(timer);
+				closed.signal.removeEventListener("abort", letGo);
+			};
+			closed.signal.addEventListener("abort", letGo, { once: true });
+			work.finally(done).then(resolve, reject);
 		});
 
 	const reportFailure = (name: string, error: unknown) => {
@@ -105,23 +125,9 @@ export function createGatewayWork(options: GatewayWorkOptions = {}): GatewayWork
 						await Promise.all(batch);
 					}
 				})();
-				let timer: ReturnType<typeof setTimeout> | undefined;
-				let onAbort: (() => void) | undefined;
 				try {
-					await Promise.race([
-						drain,
-						new Promise<void>((resolve) => {
-							if (closed.signal.aborted) return resolve();
-							onAbort = () => resolve();
-							closed.signal.addEventListener("abort", onAbort, { once: true });
-							timer = setTimeout(resolve, limitMs);
-							const unref = (timer as { unref?: () => void }).unref;
-							if (typeof unref === "function") unref.call(timer);
-						}),
-					]);
+					await atMost(drain, limitMs);
 				} finally {
-					if (timer !== undefined) clearTimeout(timer);
-					if (onAbort !== undefined) closed.signal.removeEventListener("abort", onAbort);
 					captures.delete(bucket);
 				}
 			},
@@ -161,6 +167,7 @@ export function createGatewayWork(options: GatewayWorkOptions = {}): GatewayWork
 		keepGoing,
 		capture,
 		pauseUnlessClosed,
+		atMost,
 		track,
 		settledOn,
 		idle,

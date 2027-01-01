@@ -51,13 +51,7 @@ export interface SandboxEnvironmentsOptions {
 	readonly access: Pick<SandboxAccess, "sandboxFor">;
 	readonly egress: Pick<
 		Egress,
-		| "environmentsOf"
-		| "pushEgress"
-		| "pushSecrets"
-		| "pushSigning"
-		| "requireEnforcing"
-		| "requireSigningCapable"
-		| "resolved"
+		"environmentsOf" | "pushedEgress" | "pushSecrets" | "requireEnforcing" | "requireSigningCapable" | "resolved"
 	>;
 	readonly emit: Events["emit"];
 	/** Puts the files and repositories a running sandbox has just been given in place. */
@@ -87,7 +81,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 	const { keepGoing, track } = options.work;
 	const { later, patchSandbox } = options.records;
 	const { sandboxFor } = options.access;
-	const { environmentsOf, pushEgress, pushSecrets, pushSigning, requireEnforcing, requireSigningCapable, resolved } =
+	const { environmentsOf, pushedEgress, pushSecrets, requireEnforcing, requireSigningCapable, resolved } =
 		options.egress;
 	const { environmentIn } = options.environments;
 
@@ -276,8 +270,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 			},
 		}).catch(() => undefined);
 		pushSecrets([done]);
-		pushEgress([done]);
-		if (signingTouched) pushSigning([done]);
+		const pushed = pushedEgress(done, { signing: signingTouched });
 		if (done.state === "running") {
 			keepGoing(deliverEnv(done), "env-delivery");
 			if (!gone && work.length > 0) {
@@ -288,6 +281,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 				);
 			}
 		}
+		await pushed;
 		return sandboxEnvironmentsView(done);
 	}
 

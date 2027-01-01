@@ -113,7 +113,7 @@ export const Environment = Type.Object(
 		description:
 			"What a sandbox starts with: variables, secret files, repositories, egress grants and an optional host-side " +
 			"Git signing key. A change reaches sandboxes made after it, except a protected variable's value, bindings, " +
-			"grants and the Git signing key, which reach running ones at once.",
+			"grants and the Git signing key, which reach running ones within seconds.",
 	},
 );
 

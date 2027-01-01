@@ -63,7 +63,15 @@ async function setup(features?: readonly string[]) {
 		closers.push(() => other.close());
 		return other;
 	};
-	return { api, root, host, another };
+	/** Another host, connected. */
+	const join = async (name: string) => {
+		const given = await root.createHostJoinToken({ name });
+		const joined = new FakeHost(service, (await service.register({ token: given.token })).hostId, features);
+		joined.connect();
+		await vi.waitFor(() => expect(joined.welcomed()).toBe(true));
+		return joined;
+	};
+	return { api, root, host, another, join };
 }
 
 const UNENFORCED = "Its host doesn't enforce egress grants or protected variables";
@@ -201,6 +209,145 @@ describe("a fork of a sandbox whose host still has rules since removed", () => {
 		const forked = host.calls.find((call) => call.method === "sandbox.fork")?.params;
 		expect(forked?.revision).toEqual(expect.any(Number));
 		expect(forked?.egress).toEqual({ revision: forked?.revision });
+	});
+});
+
+describe("a change to what a running sandbox may reach", () => {
+	/** Holds the host's answers to its egress updates until each is let go, in the order they came. */
+	function holding(host: FakeHost) {
+		const held: (() => void)[] = [];
+		host.hold = (method) =>
+			method === "sandbox.egress" ? new Promise<void>((resolve) => held.push(resolve)) : undefined;
+		// Whatever a failed test left held, before its gateway closes, which waits for it.
+		closers.push(() => {
+			host.hold = undefined;
+			for (const letGo of held) letGo();
+		});
+		return held;
+	}
+	/** Whether a call has been answered, and the call. */
+	function watched<T>(call: Promise<T>) {
+		const seen = { answered: false, call };
+		void call.then(
+			() => {
+				seen.answered = true;
+			},
+			() => undefined,
+		);
+		return seen;
+	}
+	const denying = (host: string) => ({ grants: [{ action: "deny" as const, host }] });
+	const soon = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+	it("is answered once its host has it: its grants, and an environment attached and detached", async () => {
+		const { api, root, host } = await setup([HOST_FEATURES.egressPolicy]);
+		const environment = await protectedEnvironment(root);
+		const { id } = await root.createSandbox({ type: "microvm", wait: true });
+		const held = holding(host);
+		for (const change of [
+			() => root.putSandboxGrants(id, denying("evil.example")),
+			() => root.attachSandboxEnvironment(id, { environment: environment.id }),
+			() => root.detachSandboxEnvironment(id, environment.id),
+		]) {
+			const changing = watched<unknown>(change());
+			await vi.waitFor(() => expect(held).toHaveLength(1));
+			await soon();
+			expect(changing.answered).toBe(false);
+			held.pop()?.();
+			expect(await changing.call).not.toHaveProperty("pending");
+			const stored = await api.store.sandboxes.get(id);
+			expect(stored?.egressApplied).toBe(stored?.egressRevision);
+		}
+		expect(await root.getSandboxEgress(id)).not.toHaveProperty("pending");
+	});
+
+	it("is answered in a while where its host is slow, saying so, and reaches it all the same", async () => {
+		const { api, root, host } = await setup([HOST_FEATURES.egressPolicy]);
+		const { id } = await root.createSandbox({ type: "microvm", wait: true });
+		const held = holding(host);
+		const from = Date.now();
+		expect(await root.putSandboxGrants(id, denying("evil.example"))).toMatchObject({ pending: true });
+		expect(Date.now() - from).toBeGreaterThan(1_500);
+		expect(Date.now() - from).toBeLessThan(4_000);
+		expect(await root.getSandboxEgress(id)).toMatchObject({ pending: true });
+		held.pop()?.();
+		await api.service.idle();
+		expect(await root.getSandboxEgress(id)).not.toHaveProperty("pending");
+	});
+
+	it("is answered where its host is away, and where nothing runs, without the wait", async () => {
+		const { root, host } = await setup([HOST_FEATURES.egressPolicy]);
+		const { id } = await root.createSandbox({ type: "microvm", wait: true });
+		const stopped = await root.createSandbox({ type: "microvm", wait: true });
+		await root.stopSandbox(stopped.id, { wait: true });
+		const from = Date.now();
+		expect(await root.putSandboxGrants(stopped.id, denying("evil.example"))).not.toHaveProperty("pending");
+		host.connection.closed(1006, "gone");
+		expect(await root.putSandboxGrants(id, denying("evil.example"))).toMatchObject({ pending: true });
+		expect(Date.now() - from).toBeLessThan(1_500);
+	});
+
+	it("holds for two made at once, whichever send takes the second", async () => {
+		const { root, host } = await setup([HOST_FEATURES.egressPolicy]);
+		const { id } = await root.createSandbox({ type: "microvm", wait: true });
+		const held = holding(host);
+		const first = watched(root.putSandboxGrants(id, denying("first.example")));
+		await vi.waitFor(() => expect(held).toHaveLength(1));
+		const second = watched(root.putSandboxGrants(id, denying("second.example")));
+		await vi.waitFor(() => expect(held).toHaveLength(2));
+		held[0]?.();
+		expect(await first.call).not.toHaveProperty("pending");
+		await soon();
+		expect(second.answered).toBe(false);
+		held[1]?.();
+		expect(await second.call).not.toHaveProperty("pending");
+	});
+
+	it("holds for a second change sent by the first's turn", async () => {
+		const { root, host } = await setup([HOST_FEATURES.egressPolicy]);
+		const [subject, ...busy] = await Promise.all(
+			Array.from({ length: 9 }, () => root.createSandbox({ type: "microvm", wait: true })),
+		);
+		const id = subject?.id ?? "";
+		const held = holding(host);
+		const others = busy.map((each) => root.putSandboxGrants(each.id, denying("evil.example")));
+		// As many as a host is sent at once, so the changes below wait their turn.
+		await vi.waitFor(() => expect(held).toHaveLength(8));
+		const first = watched(root.putSandboxGrants(id, denying("first.example")));
+		await soon();
+		const second = watched(root.putSandboxGrants(id, denying("second.example")));
+		await soon();
+		for (const letGo of held.splice(0)) letGo();
+		await Promise.all(others);
+		await vi.waitFor(() => expect(held).toHaveLength(1));
+		expect([first.answered, second.answered]).toEqual([false, false]);
+		held.pop()?.();
+		for (const each of [first, second]) expect(await each.call).not.toHaveProperty("pending");
+		const sent = host.calls.filter((call) => call.method === "sandbox.egress" && call.params.sandboxId === id);
+		expect(sent.map((call) => (call.params.egress as { grants: { host: string }[] }).grants[0]?.host)).toEqual([
+			"second.example",
+		]);
+	});
+
+	it("waits for no other host, and lets its gateway close", async () => {
+		const { api, root, host, join } = await setup([HOST_FEATURES.egressPolicy]);
+		const other = await join("other");
+		const busy = await Promise.all(
+			Array.from({ length: 9 }, () => root.createSandbox({ type: "microvm", host: host.hostId, wait: true })),
+		);
+		const { id } = await root.createSandbox({ type: "microvm", host: other.hostId, wait: true });
+		const held = holding(host);
+		const waiting = busy.map((each) => watched(root.putSandboxGrants(each.id, denying("evil.example"))));
+		// As many as a host is sent at once.
+		await vi.waitFor(() => expect(held).toHaveLength(8));
+		expect(await root.putSandboxGrants(id, denying("evil.example"))).not.toHaveProperty("pending");
+		expect(waiting.filter((each) => each.answered)).toEqual([]);
+		const closing = api.close();
+		for (const each of waiting) await each.call.catch(() => undefined);
+		// Let go by the close, well before the host answered anything.
+		expect(held).toHaveLength(8);
+		for (const letGo of held) letGo();
+		await closing;
 	});
 });
 

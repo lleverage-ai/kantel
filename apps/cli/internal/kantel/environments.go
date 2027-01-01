@@ -403,7 +403,8 @@ func environments() cli.Section {
 			Args:  []cli.Arg{{Name: "sandbox"}, {Name: "allow|deny"}, {Name: "host"}},
 			Flags: grantFlags,
 			Details: grantDetails + "\n  kantel grant sbx_123 deny api.github.com --method DELETE --path '/repos/**'\n" +
-				"A running sandbox picks it up within seconds. kantel egress <sandbox> shows its grants.",
+				"A running sandbox has it once this answers, or is said to get it shortly where its host is slow or away.\n" +
+				"kantel egress <sandbox> shows its grants.",
 			Run: func(c *cli.Context) error {
 				grant, err := parseGrant(c.Arg(1), c.Arg(2), c.List("method"), c.List("path"))
 				if err != nil {
@@ -431,7 +432,7 @@ func environments() cli.Section {
 				}
 				id := addedGrantID(sandbox.Grants, updated.Grants)
 				c.Emit(raw, updated, func() string {
-					return fmt.Sprintf(`Added "%s"%s to %s.`, grantInputText(grant), id, sandbox.ID)
+					return fmt.Sprintf(`Added "%s"%s to %s.`, grantInputText(grant), id, sandbox.ID) + updated.pendingText()
 				})
 				return nil
 			},
@@ -462,7 +463,7 @@ func environments() cli.Section {
 				if err != nil {
 					return err
 				}
-				c.Emit(raw, updated, func() string { return "Removed " + c.Arg(1) + " from " + sandbox.ID + "." })
+				c.Emit(raw, updated, func() string { return "Removed " + c.Arg(1) + " from " + sandbox.ID + "." + updated.pendingText() })
 				return nil
 			},
 		},
@@ -471,5 +472,13 @@ func environments() cli.Section {
 
 // grantsAnswer is what a sandbox's grants' write answers, as far as the command reads it.
 type grantsAnswer struct {
-	Grants []api.EgressGrant `json:"grants"`
+	Grants  []api.EgressGrant `json:"grants"`
+	Pending bool              `json:"pending"`
+}
+
+func (a grantsAnswer) pendingText() string {
+	if !a.Pending {
+		return ""
+	}
+	return " Its host hasn't taken that yet; Kantel keeps sending it."
 }

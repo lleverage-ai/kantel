@@ -189,7 +189,7 @@ kantel grant rm sbx_4kq9x2mt grt_8f2k
 | Methods | Any of these methods, such as `DELETE`. None: every method |
 | Paths | Any of these path patterns. `*` matches one segment and `**` the rest, so `/repos/*` matches `/repos/app` but not `/repos/app/issues`, and `/repos/**` matches both. None: every path. The query isn't part of the path |
 
-Grants apply on top of the account's allow and deny rules: its environments' first, then the sandbox's own. Where a deny and an allow both match a request, the deny wins. Running sandboxes pick up a change within seconds.
+Grants apply on top of the account's allow and deny rules: its environments' first, then the sandbox's own. Where a deny and an allow both match a request, the deny wins. A change to a running sandbox's own grants is in force once the call answers. Where its host is slow or away the call answers after about 2 seconds at most, with `pending: true`, and Kantel keeps sending the change until the host has it. Running sandboxes pick up a change to an environment's grants within seconds.
 
 The proxy refuses a request a grant denies with status 403 and two headers, `X-Kantel-Proxy-Error: denied` and `X-Kantel-Proxy-Rule`, which names the grant:
 
