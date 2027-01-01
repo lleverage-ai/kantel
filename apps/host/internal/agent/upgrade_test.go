@@ -1065,6 +1065,51 @@ func TestAThawWaitsForTheFreezeUnderWay(t *testing.T) {
 	}
 }
 
+// An upgrade's copy reads an isolate's small files many to a call, each answered as a read of it alone is; more than a
+// call may carry is refused.
+func TestOneReadReadsPartsOfManyFiles(t *testing.T) {
+	const id = "sbx_rd"
+	iso := isolateWithSandbox(t, id)
+	h := newLifecycleHost(t, newLifecycleTier())
+	h.tiers[isolate.Tier] = iso
+	h.order = append(h.order, isolate.Tier)
+	for name, content := range map[string]string{"a": "aaaa", "b": "0123456789", "empty": ""} {
+		if err := iso.WriteFile(t.Context(), proto.FileParams{SandboxID: id, Path: "/workspace/" + name}, []byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(length int64, also ...proto.FileRange) (string, error) {
+		raw, _ := json.Marshal(proto.FileParams{SandboxID: id, Path: "/workspace/a", Length: length, Also: also})
+		answer, err := h.Call(t.Context(), proto.MethodFileRead, raw, nil)
+		out, _ := json.Marshal(answer)
+		return string(out), err
+	}
+	got, err := read(4, proto.FileRange{Path: "/workspace/b", Offset: 2, Length: 3}, proto.FileRange{Path: "/workspace/empty", Length: 1})
+	if want := `{"also":[{"data":"MjM0","fileSize":10},{"data":"","fileSize":0}],"data":"YWFhYQ==","fileSize":4,"mode":420,"size":4}`; err != nil || got != want {
+		t.Fatalf("%s (%v), not %s", got, err, want)
+	}
+	if got, err := read(0); err != nil || strings.Contains(got, "also") {
+		t.Fatalf("a read of one: %s %v", got, err)
+	}
+	if _, err := read(4, proto.FileRange{Path: "/workspace/none", Length: 1}); codeOf(err) != proto.ErrNotFound {
+		t.Errorf("one that isn't there: %v", err)
+	}
+	one := proto.FileRange{Path: "/workspace/b", Length: 1}
+	for name, refused := range map[string]func() (string, error){
+		"the first whole":  func() (string, error) { return read(0, one) },
+		"no length":        func() (string, error) { return read(4, proto.FileRange{Path: "/workspace/b"}) },
+		"before its start": func() (string, error) { return read(4, proto.FileRange{Path: "/workspace/b", Offset: -1, Length: 1}) },
+		"too many bytes": func() (string, error) {
+			return read(4, proto.FileRange{Path: "/workspace/b", Length: proto.FilePartMaxBytes})
+		},
+		"too many parts": func() (string, error) { return read(4, slices.Repeat([]proto.FileRange{one}, proto.FileReadsMax+1)...) },
+	} {
+		if _, err := refused(); codeOf(err) != proto.ErrInvalid {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // The isolate a cross-host upgrade leaves is deleted by Kantel with keepSnapshots: it goes, as it does on the same
 // host (Dispose), and its automatic snapshots stay, Kantel listing them as the upgraded sandbox's; a plain delete still
 // removes them with it.

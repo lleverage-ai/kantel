@@ -76,7 +76,7 @@ func (m *Manager) Thaw(id, opID string, over bool) error {
 	defer s.mu.Unlock()
 	changed := s.unsaved
 	if s.meta.Frozen == opID {
-		s.meta.Frozen, s.man, changed = "", nil, true
+		s.meta.Frozen, s.man, s.children, changed = "", nil, nil, true
 	}
 	if kept := s.meta.UpgradesOver; over && !slices.Contains(kept, opID) {
 		s.meta.UpgradesOver = append(slices.Clone(kept[max(0, len(kept)+1-upgradesOverKept):]), opID)

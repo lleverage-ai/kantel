@@ -2,6 +2,8 @@ package isolate
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"path"
 	"strings"
 
@@ -27,19 +29,25 @@ func (m *Manager) readFrom(account string, man Manifest, p string, part func(siz
 }
 
 func (m *Manager) ReadFile(_ context.Context, p proto.FileParams) (proto.FileRead, error) {
-	var read proto.FileRead
-	err := m.withManifest(p.SandboxID, false, func(s *sandbox, man Manifest) error {
-		var err error
-		read, err = m.readFrom(s.meta.Owner, man, p.Path, func(size int64) (int64, int64) {
+	read := func() (proto.FileRead, error) {
+		account, man, _, err := m.readManifestOf(p.SandboxID)
+		if err != nil {
+			return proto.FileRead{}, err
+		}
+		return m.readFrom(account, man, p.Path, func(size int64) (int64, int64) {
 			if p.Length <= 0 {
 				return 0, size
 			}
 			at := min(max(p.Offset, 0), size)
 			return at, min(p.Length, size-at)
 		})
-		return err
-	})
-	return read, err
+	}
+	out, err := read()
+	if errors.Is(err, fs.ErrNotExist) {
+		// Replaced and its blob collected since its manifest was read: as it is now.
+		return read()
+	}
+	return out, err
 }
 
 func (m *Manager) WriteFile(_ context.Context, p proto.FileParams, data []byte) error {
@@ -80,7 +88,14 @@ func (m *Manager) WriteFile(_ context.Context, p proto.FileParams, data []byte) 
 }
 
 func (m *Manager) DeleteFile(_ context.Context, p proto.FileParams) error {
-	return m.withManifest(p.SandboxID, true, func(_ *sandbox, man Manifest) error {
+	s, err := m.get(p.SandboxID)
+	if err != nil {
+		return err
+	}
+	run := s.currentRun()
+	s.exec.Lock()
+	defer s.exec.Unlock()
+	return m.changeManifest(s, run, func(_ *sandbox, man Manifest) error {
 		key, ok := relPath(p.Path)
 		if !ok || key == "" {
 			return badPath(p.Path)
@@ -107,11 +122,10 @@ func (m *Manager) DeleteFile(_ context.Context, p proto.FileParams) error {
 }
 
 func (m *Manager) ListFiles(_ context.Context, p proto.FileParams) (proto.FileList, error) {
-	var out proto.FileList
-	err := m.withManifest(p.SandboxID, false, func(_ *sandbox, man Manifest) error {
-		var err error
-		out.Entries, err = listManifest(man, p.Path)
-		return err
-	})
-	return out, err
+	_, man, children, err := m.readManifestOf(p.SandboxID)
+	if err != nil {
+		return proto.FileList{}, err
+	}
+	entries, err := listManifest(man, children, p.Path)
+	return proto.FileList{Entries: entries}, err
 }

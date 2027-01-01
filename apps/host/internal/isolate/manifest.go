@@ -42,10 +42,10 @@ func (s *sandbox) manifest() (Manifest, error) {
 }
 
 // keep keeps the manifest on the disk in memory, unless the sandbox is stopped: a host has many more of those than run,
-// and few are read before they start again. Under mu.
+// and few are read before they start again, but for one an upgrade holds still, every file of which is. Under mu.
 func (s *sandbox) keep(man Manifest) {
 	s.man = man
-	if s.meta.State == proto.StateStopped {
+	if s.meta.State == proto.StateStopped && s.meta.Frozen == "" {
 		s.man = nil
 	}
 }
@@ -68,24 +68,30 @@ func readManifest(path string) (Manifest, error) {
 	return m, nil
 }
 
-func (m *Manager) withManifest(id string, write bool, fn func(s *sandbox, man Manifest) error) error {
+// readManifestOf is a sandbox's manifest to read, with its account, and while an upgrade holds it still its names by
+// directory (nil otherwise: each change would have them made again). None of them is ever changed, so nothing is held
+// while they are read, or the files they name.
+func (m *Manager) readManifestOf(id string) (account string, man Manifest, children map[string][]string, err error) {
 	s, err := m.get(id)
 	if err != nil {
-		return err
-	}
-	if write {
-		run := s.currentRun()
-		s.exec.Lock()
-		defer s.exec.Unlock()
-		return m.changeManifest(s, run, fn)
+		return "", nil, nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	man, err := s.manifest()
-	if err != nil {
-		return err
+	if man, err = s.manifest(); err != nil {
+		return "", nil, nil, err
 	}
-	return fn(s, man)
+	if s.meta.Frozen != "" && s.children == nil {
+		s.children = map[string][]string{}
+		for k := range man {
+			dir := path.Dir(k)
+			if dir == "." {
+				dir = ""
+			}
+			s.children[dir] = append(s.children[dir], k)
+		}
+	}
+	return s.meta.Owner, man, s.children, nil
 }
 
 // changeManifest has fn change the sandbox's manifest, unless run, which the change was asked for in, has ended. Its caller
@@ -136,7 +142,8 @@ func badPath(p string) error {
 	return &proto.Error{Code: proto.ErrInvalid, Message: fmt.Sprintf("%s is outside /workspace, an isolate's only files", p)}
 }
 
-func listManifest(man Manifest, p string) ([]proto.FileEntry, error) {
+// listManifest lists directory p of man, from children where that is known (readManifestOf).
+func listManifest(man Manifest, children map[string][]string, p string) ([]proto.FileEntry, error) {
 	key, ok := relPath(p)
 	if !ok {
 		return nil, badPath(p)
@@ -151,15 +158,24 @@ func listManifest(man Manifest, p string) ([]proto.FileEntry, error) {
 		prefix += "/"
 	}
 	out := []proto.FileEntry{}
-	for k, e := range man {
+	add := func(k string, e Entry) {
 		if !strings.HasPrefix(k, prefix) || strings.Contains(k[len(prefix):], "/") || k == key {
-			continue
+			return
 		}
 		entry := proto.FileEntry{Name: k[len(prefix):], Path: "/workspace/" + k, Type: e.Kind, Size: e.Size, Mode: e.Mode, Target: e.Target}
 		if e.Kind == "symlink" {
 			entry.Type = "symlink"
 		}
 		out = append(out, entry)
+	}
+	if children != nil {
+		for _, k := range children[key] {
+			add(k, man[k])
+		}
+	} else {
+		for k, e := range man {
+			add(k, e)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil

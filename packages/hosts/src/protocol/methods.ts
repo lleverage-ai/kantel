@@ -50,6 +50,11 @@ export const HostMethods = {
 	execKill: "sandbox.exec.kill",
 	/** `HostExecOutputParams` (`HOST_FEATURES.execOutput`): a part of a command's kept output, `HostExecOutput`. */
 	execOutput: "sandbox.exec.output",
+	/**
+	 * `{ sandboxId, path, offset?, length?, also? }`. With a `length`, `also` (`HOST_FEATURES.readsTogether`) is up to 256
+	 * more parts to read in the one call (`{ path, offset, length }`, of other files too), 2 MiB with the first; its
+	 * answer's `also` has each's `data` and `fileSize`, in order.
+	 */
 	fileRead: "sandbox.files.read",
 	/**
 	 * With `admission`, as `sandbox.files.extract` and `sandbox.exec` take it: the placement it is for

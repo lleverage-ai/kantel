@@ -20,6 +20,16 @@ func (h *Host) readFile(ctx context.Context, p proto.FileParams) (any, error) {
 	if p.Offset < 0 || p.Length < 0 {
 		return nil, invalid("offset and length can't be negative")
 	}
+	all := p.Length
+	for _, each := range p.Also {
+		if p.Length == 0 || each.Offset < 0 || each.Length <= 0 || each.Length > proto.FilePartMaxBytes {
+			return nil, invalid("parts of files read together each need a length, and no negative offset")
+		}
+		all += each.Length
+	}
+	if len(p.Also) > proto.FileReadsMax || len(p.Also) > 0 && (p.Length > proto.FilePartMaxBytes || all > proto.FilePartMaxBytes) {
+		return nil, invalid("one read takes at most %d more parts, and %d bytes with them", proto.FileReadsMax, proto.FilePartMaxBytes)
+	}
 	read, err := t.ReadFile(ctx, p)
 	if err != nil {
 		return nil, err
@@ -31,6 +41,17 @@ func (h *Host) readFile(ctx context.Context, p proto.FileParams) (any, error) {
 	}
 	if read.Revision != "" {
 		answer["revision"] = read.Revision
+	}
+	if len(p.Also) > 0 {
+		also := make([]map[string]any, 0, len(p.Also))
+		for _, each := range p.Also {
+			read, err := t.ReadFile(ctx, proto.FileParams{SandboxID: p.SandboxID, Path: each.Path, Offset: each.Offset, Length: each.Length})
+			if err != nil {
+				return nil, err
+			}
+			also = append(also, map[string]any{"data": base64.StdEncoding.EncodeToString(read.Data), "fileSize": read.Size})
+		}
+		answer["also"] = also
 	}
 	return answer, nil
 }

@@ -260,7 +260,7 @@ func (m *Manager) SnapshotFiles(_ context.Context, id, p string) ([]proto.FileEn
 	if p == "" || p == "/" {
 		p = "/workspace"
 	}
-	return listManifest(man, p)
+	return listManifest(man, nil, p)
 }
 
 // SnapshotRead reads a file of a snapshot, and answers the size alone of one larger than most.
