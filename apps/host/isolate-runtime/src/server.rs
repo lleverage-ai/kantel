@@ -1,7 +1,7 @@
 //! kantel-host's isolate protocol: GET /healthz, POST /warm, /load, /exec, /unload. The shapes match
 //! apps/host/isolate/src/host.ts; see CONTRACT.md.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -44,7 +44,7 @@ impl Drop for Busy {
 
 pub struct App {
     sessions: Sessions,
-    pool: std::sync::Mutex<Vec<ShellHandle>>,
+    pool: std::sync::Mutex<VecDeque<ShellHandle>>,
     want: AtomicUsize,
     cfg: Config,
 }
@@ -53,7 +53,7 @@ impl App {
     pub fn new(cfg: Config) -> Arc<App> {
         Arc::new(App {
             sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            pool: std::sync::Mutex::new(Vec::new()),
+            pool: std::sync::Mutex::new(VecDeque::new()),
             want: AtomicUsize::new(cfg.pool),
             cfg,
         })
@@ -130,7 +130,7 @@ fn refill_pool(app: &App) {
     let want = app.want.load(Ordering::Relaxed);
     let mut pool = app.pool.lock().unwrap();
     while pool.len() < want {
-        pool.push(spawn_shell(Arc::from(""), DEFAULT_MEMORY_MIB, true));
+        pool.push_back(spawn_shell(Arc::from(""), DEFAULT_MEMORY_MIB, true));
     }
 }
 
@@ -214,10 +214,11 @@ fn claim(
 }
 
 /// The session's isolate: its own, a pooled one (default memory only), or a fresh one, already marked in flight for
-/// the request (the guard). Returns a 503 error response when a new sandbox would exceed `--max-sandboxes` and every
-/// live sandbox is busy (kantel-host can retry).
+/// the request (the guard). Refills the warm pool in the background whenever a default-memory assignment leaves it
+/// below `want` (whether from a pool hit or a miss, and whether called by `/load` or `/exec`). Returns a 503 error
+/// response when a new sandbox would exceed `--max-sandboxes` and every live sandbox is busy (kantel-host can retry).
 fn assign(
-    app: &App,
+    app: &Arc<App>,
     id: &str,
     mem_mib: usize,
 ) -> std::result::Result<(Arc<ShellHandle>, &'static str, Busy), Box<Response>> {
@@ -235,8 +236,15 @@ fn assign(
                 .into_response(),
         ));
     }
+    let mut needs_refill = false;
     let (handle, hit) = if mem_mib == DEFAULT_MEMORY_MIB {
-        match app.pool.lock().unwrap().pop() {
+        let popped = {
+            let mut pool = app.pool.lock().unwrap();
+            let h = pool.pop_front();
+            needs_refill = pool.len() < app.want.load(Ordering::Relaxed);
+            h
+        };
+        match popped {
             Some(mut h) => {
                 h.sandbox_id = Arc::from(id);
                 (h, "pool")
@@ -254,13 +262,19 @@ fn assign(
             inflight: Arc::new(AtomicUsize::new(0)),
         },
     );
-    match claim(&mut sessions, &app.sessions, id) {
+    let assigned = match claim(&mut sessions, &app.sessions, id) {
         Some((handle, busy)) => Ok((handle, hit, busy)),
         None => Err(Box::new(err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "session vanished",
         ))),
+    };
+    drop(sessions);
+    if needs_refill && assigned.is_ok() {
+        let a = app.clone();
+        tokio::task::spawn_blocking(move || refill_pool(&a));
     }
+    assigned
 }
 
 async fn load(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response {
@@ -278,10 +292,6 @@ async fn load(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response 
     };
     if let Err(e) = handle.load(mem_mib).await {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-    }
-    if hit == "pool" {
-        let a = app.clone();
-        tokio::task::spawn_blocking(move || refill_pool(&a));
     }
     Json(json!({ "ok": true, "hit": hit, "ms": started.elapsed().as_secs_f64() * 1e3, "memoryMiB": mem_mib })).into_response()
 }
