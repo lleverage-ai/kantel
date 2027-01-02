@@ -124,7 +124,7 @@ func putBySignedURLWith(ctx context.Context, client *api.Client, sandboxID, p st
 		Size int64  `json:"size"`
 		Mode string `json:"mode"`
 	}
-	return res.StatusCode == http.StatusOK && json.NewDecoder(res.Body).Decode(&written) == nil &&
+	return res.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(res.Body, 64*1024)).Decode(&written) == nil &&
 		written.Size == size && written.Mode == mode, nil
 }
 

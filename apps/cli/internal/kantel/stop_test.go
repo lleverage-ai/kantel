@@ -49,6 +49,26 @@ func TestStopWaitsUntilItHasStopped(t *testing.T) {
 	eq(t, "nothing asked", len(r.Calls), 0)
 }
 
+// A state soon passed is seen soon: the looks begin 0.2 s apart, not a second.
+func TestLooksSoonerAtFirst(t *testing.T) {
+	var looks atomic.Int64
+	from := time.Now()
+	r := run(t, []string{"stop", "sbx_test1"}, opts{routes: routes{
+		"POST /v1/sandboxes/sbx_test1/stop": func(call) any { return sandbox(map[string]any{"state": "stopping"}) },
+		"GET /v1/sandboxes/sbx_test1": func(call) any {
+			if looks.Add(1) < 3 {
+				return sandbox(map[string]any{"state": "stopping"})
+			}
+			return sandbox(map[string]any{"state": "stopped"})
+		},
+	}})
+	eq(t, "exit", r.Code, 0)
+	eq(t, "looks", looks.Load(), 3)
+	if took := time.Since(from); took < time.Second || took > 2500*time.Millisecond {
+		t.Errorf("three looks took %v, and are 1 s in all", took)
+	}
+}
+
 // A key with sandboxes:write alone may make each change, and can't read how it goes on.
 func TestAKeyThatCantReadGetsWhatItsCallWasAnswered(t *testing.T) {
 	for verb, state := range map[string]string{"stop": "stopping", "start": "starting", "resume": "starting", "recover": "starting"} {

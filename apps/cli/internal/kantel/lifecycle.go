@@ -242,11 +242,14 @@ func resumeBody(c *cli.Context) (api.ResumeSandboxBody, error) {
 }
 
 // statePoll is how often a sandbox is asked after, where Kantel answered while it was still starting or stopping, and
-// stateWait the longest it is.
+// stateWait the longest it is. The looks in its first second are at firstLooks, as a stop or a resume may take no more than
+// 0.2 s, while a boot of 40 s is asked after twice more for them.
 const (
 	statePoll = time.Second
 	stateWait = 10 * time.Minute
 )
+
+var firstLooks = []time.Duration{200 * time.Millisecond, 300 * time.Millisecond, 500 * time.Millisecond}
 
 // waits is whether a command of --wait and --no-wait is to wait, as it does unless told not to.
 func waits(c *cli.Context) (bool, error) {
@@ -304,14 +307,19 @@ func stopAndWait(ctx context.Context, client *api.Client, id string, keepMemory 
 func onceNot(ctx context.Context, client *api.Client, passing api.SandboxState, yet string, sandbox *api.Sandbox, raw *json.RawMessage,
 	longest time.Duration) (*api.Sandbox, error) {
 	id := sandbox.ID
-	for deadline := time.Now().Add(longest); sandbox.State == passing; {
+	deadline := time.Now().Add(longest)
+	for look := 0; sandbox.State == passing; look++ {
 		if !time.Now().Before(deadline) {
 			return nil, fmt.Errorf("sandbox %s is still %s after %s: %s", id, passing, cli.Duration(longest.Seconds()), yet)
+		}
+		wait := statePoll
+		if look < len(firstLooks) {
+			wait = firstLooks[look]
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(statePoll):
+		case <-time.After(wait):
 		}
 		var read json.RawMessage
 		now, err := client.GetSandbox(ctx, id, api.Raw(&read))
