@@ -85,9 +85,7 @@ export function addDevices(fs, { random }) {
 		if (name === "stderr") {
 			const encoding = typeof options === "string" ? options : options?.encoding;
 			const bytes = encoding === "binary" || encoding === "latin1";
-			toStderr.push(
-				typeof content !== "string" || bytes ? new TextDecoder().decode(bytesOf(content)) : content,
-			);
+			toStderr.push(typeof content !== "string" || bytes ? new TextDecoder().decode(bytesOf(content)) : content);
 			return true;
 		}
 		// just-bash writes each of its own files there once, empty, as a command starts.

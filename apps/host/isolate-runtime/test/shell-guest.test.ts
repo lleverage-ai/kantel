@@ -495,7 +495,16 @@ describe("the devices of /dev", () => {
 
 describe("head's count of bytes", () => {
 	it("takes GNU's suffixes, and refuses what isn't a count", () => {
-		const counts = { 5: 5, "1K": 1024, "1k": 1024, "1KiB": 1024, "2M": 2 * MIB, "1kB": 1000, "3MB": 3_000_000, "1G": 1024 * MIB };
+		const counts = {
+			5: 5,
+			"1K": 1024,
+			"1k": 1024,
+			"1KiB": 1024,
+			"2M": 2 * MIB,
+			"1kB": 1000,
+			"3MB": 3_000_000,
+			"1G": 1024 * MIB,
+		};
 		for (const [text, count] of Object.entries(counts)) expect(byteCount(text), text).toBe(count);
 		for (const text of ["", "x", "1x", "1Kx", "1.5", "K"]) expect(byteCount(text), text).toBeNaN();
 	});

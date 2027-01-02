@@ -59,14 +59,20 @@ d("health and protocol", () => {
 
 d("the devices of /dev", () => {
 	it("gives the shell as many zeros or random bytes as head asks for, in a file the workspace keeps", async () => {
-		const r = await c.exec("dev-head", "head -c 8000000 /dev/zero > zeros; head -c 1M /dev/urandom > random; wc -c < zeros");
+		const r = await c.exec(
+			"dev-head",
+			"head -c 8000000 /dev/zero > zeros; head -c 1M /dev/urandom > random; wc -c < zeros",
+		);
 		expect(r).toMatchObject({ exitCode: 0, stdout: "8000000\n", stderr: "" });
 		const files = r.manifest as Record<string, { size: number }>;
 		expect([files.zeros.size, files.random.size, Object.keys(files).length]).toEqual([8_000_000, 2 ** 20, 2]);
 	});
 	it("refuses a command that would read one without an end, with what to do, and goes on", async () => {
 		const began = Date.now();
-		const r = await c.exec("dev-endless", "cat /dev/zero > f; echo $?; tr -dc a-z < /dev/urandom | head -c 8; wc -c < f");
+		const r = await c.exec(
+			"dev-endless",
+			"cat /dev/zero > f; echo $?; tr -dc a-z < /dev/urandom | head -c 8; wc -c < f",
+		);
 		expect(r).toMatchObject({ exitCode: 0, stdout: "1\n0\n" });
 		expect(r.terminated).toBeUndefined();
 		expect(r.stderr).toContain("cat: /dev/zero: it has no end\n");
@@ -90,7 +96,7 @@ print(open("/dev/zero", "rb").read(3))`;
 		expect(r.stdout).toBe(
 			"null 0\nzero 70000\nfull 70000\nurandom 70000\nNo space left on device\nb'\\x00\\x00\\x00'\n",
 		);
-		const endless = await c.exec("dev-python", "python -c 'open(\"/dev/zero\", \"rb\").read()'; echo after $?");
+		const endless = await c.exec("dev-python", 'python -c \'open("/dev/zero", "rb").read()\'; echo after $?');
 		expect(endless.stdout).toMatch(/^after [1-9]\d*\n$/);
 		expect((await c.exec("dev-python", "echo still here")).stdout).toBe("still here\n");
 	});
