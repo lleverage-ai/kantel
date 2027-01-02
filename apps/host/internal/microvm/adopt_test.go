@@ -3,11 +3,14 @@ package microvm
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -249,4 +252,74 @@ func TestAdoptResumesAVMLeftPaused(t *testing.T) {
 			t.Fatalf("%+v, %v", info, err)
 		}
 	})
+}
+
+// unreadRecords are the ways a sandbox's record can't be taken as the host starts, each done to the record at path.
+var unreadRecords = map[string]func(path string) error{
+	"torn":      func(path string) error { return os.WriteFile(path, []byte(`{"id": "sbx_`), 0o600) },
+	"empty":     func(path string) error { return os.WriteFile(path, nil, 0o600) },
+	"another's": func(path string) error { return os.WriteFile(path, []byte(`{"id": "sbx_b"}`), 0o600) },
+	"unread":    func(path string) error { return errors.Join(os.Remove(path), os.Mkdir(path, 0o700)) },
+}
+
+// A VM left running whose record can't be read has no one to account for it: it is ended as the host starts, once its
+// guest has written its disk out, so the slot and the memory another is given are never still its own. Its directory
+// is left as it was, for an operator, and a create of its ID is refused rather than made over its disk.
+func TestAVMWhoseRecordCantBeReadIsEndedAndItsDiskKept(t *testing.T) {
+	for name, spoil := range unreadRecords {
+		t.Run(name, func(t *testing.T) {
+			root := leftRunning(t, "sbx_a")
+			dir := filepath.Join(root, "sandboxes", "sbx_a")
+			synced := guestThatSyncs(t, filepath.Join(dir, "vm"))
+			disk := filepath.Join(dir, "vm", fc.DiskFile)
+			raw, err := os.ReadFile(filepath.Join(dir, "vm", fc.PidFile))
+			pid, convErr := strconv.Atoi(string(raw))
+			if err := errors.Join(err, convErr, os.WriteFile(disk, []byte("its only disk"), 0o600), spoil(filepath.Join(dir, "meta.json"))); err != nil {
+				t.Fatal(err)
+			}
+			netm := dryNetwork(t)
+			m, err := New(Config{Root: root, Sizes: DefaultSizes, SpoolMaxMiB: -1, Network: netm, Log: slog.New(slog.DiscardHandler)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+			if !leftoverGone(pid) {
+				link, err := netm.Add(network.EgressNone)
+				memory, _, _ := m.Usage()
+				t.Errorf("it runs on, with %d MiB counted, and a new sandbox was given slot %d (%v)", memory, link.Slot, err)
+			}
+			if !synced.Load() {
+				t.Error("ended with its guest's writes still in its memory")
+			}
+			if len(m.List()) != 0 {
+				t.Errorf("listed %+v", m.List())
+			}
+			if _, err := m.Create(t.Context(), proto.CreateParams{SandboxID: "sbx_a", Size: "default"}); err == nil || !strings.Contains(err.Error(), "can't be read") {
+				t.Errorf("a create of its ID: %v", err)
+			}
+			if kept, err := os.ReadFile(disk); err != nil || string(kept) != "its only disk" {
+				t.Errorf("its disk: %q %v", kept, err)
+			}
+		})
+	}
+}
+
+// guestThatSyncs serves a guest agent in the VM whose directory is vm, and says whether it was asked to sync.
+func guestThatSyncs(t *testing.T, vm string) *atomic.Bool {
+	t.Helper()
+	ln, err := net.Listen("unix", filepath.Join(vm, fc.VsockSocket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	synced := &atomic.Bool{}
+	go func() {
+		_ = http.Serve(vsockListener{ln}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/sync" {
+				synced.Store(true)
+			}
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		}))
+	}()
+	return synced
 }
