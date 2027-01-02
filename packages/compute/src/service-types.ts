@@ -347,7 +347,9 @@ export interface ComputeService {
 	 * A host connected, and has nothing of a sandbox placed there: one `running` on it is in `error`, as for `reportExit`
 	 * and dropped as that is, but for the stamps, which a host has none of for a machine it doesn't know. What it says is of
 	 * runs begun by `at`, when it connected, and only while `still` says that connection is the host's last: one that takes
-	 * over may have said otherwise, and a sandbox have been started on it.
+	 * over may have said otherwise, and a sandbox have been started on it. One in `error` already is so for this from then
+	 * on, each time its host loses it: whatever it was in `error` for, it can't be started until its host has it again. Not
+	 * one whose host is revoked, or on which work is owed.
 	 */
 	reportGone(
 		hostId: string,
@@ -356,7 +358,7 @@ export interface ComputeService {
 	): Promise<void>;
 	/**
 	 * A host connected with a sandbox it had last said it hasn't: one in `error` for that says it can be started again,
-	 * while `still` says that this is the host's last word on it.
+	 * while `still` says that this is the host's last word on it, unless work on it is owed (its delete).
 	 */
 	reportBack(hostId: string, sandboxId: string, said: { readonly still: () => Promise<boolean> }): Promise<void>;
 	/**

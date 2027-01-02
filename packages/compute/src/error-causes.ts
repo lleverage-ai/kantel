@@ -5,7 +5,7 @@
  * | Cause | Its next step |
  * | --- | --- |
  * | `host_revoked`: its host never connects again | a delete, whatever is tried with it since |
- * | `gone_from_host`: its host connected, and has nothing of it | none until the host has it again (`wait`) |
+ * | `gone_from_host`: its host connected, and has nothing of it, whatever it was in `error` for before | none until the host has it again (`wait`) |
  */
 import type { StoredSandbox } from "./store.ts";
 
@@ -44,3 +44,14 @@ export function errorCauseOf({
 	if (state !== "error") return undefined;
 	return errorCause ?? (reason === HOST_REVOKED_REASON ? "host_revoked" : undefined);
 }
+
+/**
+ * Whether a sandbox is in `error` for a reason that what has become of its host since may replace: not once that is
+ * revoked, which is its last, nor while work on it is owed or under way, which says itself what came of it.
+ */
+export const mayChangeCause = (
+	sandbox: Pick<StoredSandbox, "deleteOwed" | "errorCause" | "moving" | "reason" | "state" | "upgrading">,
+): boolean =>
+	sandbox.state === "error" &&
+	errorCauseOf(sandbox) !== "host_revoked" &&
+	[sandbox.deleteOwed, sandbox.moving, sandbox.upgrading].every((work) => work === undefined);

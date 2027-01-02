@@ -262,6 +262,58 @@ describe("a sandbox its host no longer has", () => {
 		expect((await now()).reason).toBe(hostExitReason("the VM exited"));
 	});
 
+	it("says so each time its host loses it, whatever it was in error for before, and can be resumed each time it is back", async () => {
+		const { root, connectsWith, id, held, stopped, now } = await setup();
+		const gone = { state: "error", reason: GONE_FROM_HOST_REASON, nextStep: "wait" };
+		await connectsWith({ ...held, state: "stopped", error: "the VM exited" });
+		expect(await now()).toMatchObject({ reason: hostExitReason("the VM exited"), nextStep: "resume" });
+		for (const _ of [1, 2]) {
+			await connectsWith();
+			expect(await now()).toMatchObject(gone);
+			await connectsWith(stopped);
+			expect(await now()).toMatchObject({ state: "error", reason: BACK_ON_HOST_REASON, nextStep: "resume" });
+		}
+		// Its state is as it was: only the exit that put it in error is an event.
+		expect((await root.listEvents({ sandboxId: id, type: "sandbox.error" })).items).toHaveLength(1);
+		expect((await root.resumeSandbox(id, { wait: true })).state).toBe("running");
+	});
+
+	it("isn't written again by a hello that says what its record does", async () => {
+		const { api, connectsWith, id } = await setup();
+		await connectsWith();
+		const written = await api.store.sandboxes.get(id);
+		await connectsWith();
+		expect(await api.store.sandboxes.get(id)).toEqual(written);
+	});
+
+	it.each([
+		{ as: "on a revoked host", with: { errorCause: "host_revoked", reason: HOST_REVOKED_REASON } },
+		{ as: "on a host revoked before causes were kept", with: { reason: HOST_REVOKED_REASON } },
+		{ as: "owed its delete", with: { reason: "Couldn't be deleted", deleteOwed: { at: 1, previousState: "running" } } },
+		{
+			as: "owed its delete since it went",
+			with: {
+				errorCause: "gone_from_host",
+				reason: GONE_FROM_HOST_REASON,
+				deleteOwed: { at: 1, previousState: "running" },
+			},
+		},
+	] as const)("leaves one $as as it is, whether its host says it is gone or back", async ({ with: record }) => {
+		const { api, hostId, id } = await setup();
+		await api.store.sandboxes.update(id, (current) => ({
+			...current,
+			state: "error",
+			errorCause: undefined,
+			...record,
+		}));
+		const before = await api.store.sandboxes.get(id);
+		const still = async () => true;
+		await api.service.reportGone(hostId, id, { at: Date.now(), still });
+		expect(await api.store.sandboxes.get(id)).toEqual(before);
+		await api.service.reportBack(hostId, id, { still });
+		expect(await api.store.sandboxes.get(id)).toEqual(before);
+	});
+
 	it("can only be deleted once its host is revoked, whatever is tried with it", async () => {
 		const { root, hostId, connectsWith, id, now } = await setup();
 		await connectsWith();
