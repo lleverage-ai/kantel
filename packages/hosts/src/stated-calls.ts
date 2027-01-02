@@ -72,8 +72,9 @@ export function createStatedCalls({
 			const at = clock.now();
 			// Its host is read, as it is after the call, only for a size other than the one placed: the host's own sizes name it.
 			const host = size === undefined || size === placement.size ? undefined : await store.getHost(placement.hostId);
-			// Asked as the answer is written, each time that is tried: an event may come until then. By time, a host says what it
-			// did before it answers, so an event of this call's own is written already.
+			// Asked as the answer is written, each time that is tried: an event may come until then. One that comes after this is
+			// asked, while the write is on its way, waits for it and is written over it (`SaidSince.written`). By time, a host
+			// says what it did before it answers, so an event of this call's own is written already.
 			const only = (latest: PlacementRecord) => (answer.ordered ? !answer.overtaken : latest.updatedAt <= sentAt);
 			await applyReport(placement, tier ?? placement.tier, { state, size }, host, on, { heeded: false, at, only });
 		};

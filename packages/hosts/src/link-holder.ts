@@ -24,6 +24,7 @@ import {
 	type Pump,
 	type Seat,
 	type SeatQuestion,
+	type SentTo,
 	type StreamSaid,
 	within,
 } from "./held-link.ts";
@@ -87,8 +88,11 @@ export interface LinkHolderOptions {
 export interface LinkHolder {
 	/** The host's socket, once the control plane has checked its credential. */
 	accept(socket: HostSocket): AcceptedHost;
-	/** `HostsService.sandboxes.openPort`, for a client of this process. */
-	openPort(sandboxId: string, port: number, sink: PortSink): Promise<PortStream>;
+	/**
+	 * `HostsService.sandboxes.openPort`, for a client of this process, sent here by `sent`. Absent from a control plane
+	 * from before it said.
+	 */
+	openPort(sandboxId: string, port: number, sink: PortSink, sent?: SentTo): Promise<PortStream>;
 }
 
 /** One connection of the host's, from its hello, and the seats it has had. */
@@ -96,7 +100,7 @@ interface Link {
 	readonly hello: HostHello;
 	readonly pump: Pump<Numbered>;
 	/** The seat it has now, and whether that has all an earlier one was told: only then is it told more. */
-	seat?: { readonly calls: Seat; readonly release: () => void; ready: boolean };
+	seat?: { readonly calls: Seat; readonly name?: string; readonly release: () => void; ready: boolean };
 	/** A new one is being taken: one at a time, as each ends the last. */
 	seating: boolean;
 	/** Run at each new seat, and at the link's end. */
@@ -334,7 +338,8 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 			return undefined;
 		}
 		const calls = attached.seat;
-		link.seat = { calls, release: () => letGo(attached), ready };
+		const { name } = attached;
+		link.seat = { calls, ...(name === undefined ? {} : { name }), release: () => letGo(attached), ready };
 		calls.over().then(
 			(over) => {
 				if (link.seat?.calls !== calls) return;
@@ -549,7 +554,7 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 
 	return {
 		accept: (socket) => hub.accept(hostId, socket),
-		async openPort(sandboxId, port, sink) {
+		async openPort(sandboxId, port, sink, sent) {
 			const counted: PortSink = {
 				...sink,
 				data(bytes) {
@@ -558,11 +563,18 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 				},
 				end: (reason) => sink.end(reason),
 			};
-			// Its client was sent here by where the sandbox was then. Once the host has been waited for, the control plane, which
-			// took its hello, says whether it still is. One from before it could says nothing.
+			/** Whether the host may have said hello since its client was sent here. */
+			const heardSince = () => sent !== undefined && (sent.seat === undefined || sent.seat !== current?.seat?.name);
+			// Its client was sent here by where the sandbox was then. Where its host may have said hello since, the control
+			// plane, which took that, says whether it still is, and is asked again should another come as it answers. A control
+			// plane from before it could says nothing.
 			const onSend = async (waited: boolean) => {
-				if (!waited || (await ask<boolean | undefined>("placedOn", sandboxId)) !== false) return;
-				throw new KantelError("not_found", "The sandbox's host no longer has it");
+				if (!waited && !heardSince()) return;
+				for (let seat: Seat | undefined; seat === undefined || seat !== current?.seat?.calls; ) {
+					seat = current?.seat?.calls;
+					const placed = await ask<boolean | undefined>("placedOn", sandboxId, sent?.placed);
+					if (placed === false) throw new KantelError("not_found", "The sandbox's host no longer has it");
+				}
 			};
 			const stream = await reliable.hub.openPort(hostId, sandboxId, port, counted, { onSend });
 			used(sandboxId);

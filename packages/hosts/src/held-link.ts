@@ -7,6 +7,7 @@
  * Everything that carries more than one thing goes in batches, one at a time (`createPump`): what was handed over first
  * arrives first, and what waits is counted and bounded.
  */
+import type { BackendPlaced } from "@kantel/compute";
 import { HostCallError } from "./host-call-error.ts";
 import type { FileOpenParams } from "./hub-streams.ts";
 import type {
@@ -162,8 +163,20 @@ export type Seat = {
 	readonly over: () => Promise<Over>;
 };
 
-/** What taking a host's link comes to. */
-export type Attached = { readonly welcome: HostWelcome; readonly seat: Seat } | { readonly refused: string };
+/** What taking a host's link comes to. `name` names the seat in a `SentTo`; absent from a control plane from before that. */
+export type Attached =
+	| { readonly welcome: HostWelcome; readonly seat: Seat; readonly name?: string }
+	| { readonly refused: string };
+
+/**
+ * By what the control plane sent a client to whoever holds the link of its sandbox's host: where the sandbox was placed,
+ * and the seat the host's link had as that was read. Every hello of a host's takes a new seat. So while the link still
+ * has that seat, the host has said nothing since of what it holds; without one, it may have.
+ */
+export interface SentTo {
+	readonly placed: BackendPlaced;
+	readonly seat?: string;
+}
 
 export type Attach = (hello: HostHello, link: HeldLink) => Promise<Attached>;
 
