@@ -26,12 +26,18 @@ const WORDING = {
 };
 const failure = (code, path) => Object.assign(new Error(WORDING[code]), { code, path, reason: WORDING[code] });
 
-/** A count of bytes as GNU head takes one (1K is 1024, 1kB 1000); NaN for anything else. Installed as
- * `globalThis.__justBashByteCount` (the hook guest/just-bash-patches.ts adds). */
+// What a count's suffix multiplies it by: a power of 1024, or of 1000 where `B` follows.
+const UNITS = "KMGTPEZYRQ";
+
+/** A count of bytes as GNU head and tail take one (1K is 1024, 1kB 1000, 1b 512, and K alone 1K); NaN for anything else.
+ * Installed as `globalThis.__justBashByteCount` (the hook guest/just-bash-patches.ts adds). */
 export function byteCount(text) {
-	const [, digits, unit, thousand] = /^([+-]?\d+)(?:([kKMG])(?:(B)|iB)?)?$/.exec(text) ?? [];
+	const [, digits, block, unit, thousand] =
+		/^(?=[+-]?\d|[a-zA-Z])([+-]?\d*)(?:(b)|([kmKMGTPEZYRQ])(?:(B)|iB)?)?$/.exec(text) ?? [];
 	if (digits === undefined) return Number.NaN;
-	return Number(digits) * (thousand ? 1000 : 1024) ** (unit ? "KMG".indexOf(unit.toUpperCase()) + 1 : 0);
+	const count = digits === "" ? 1 : Number(digits);
+	if (block !== undefined) return count * 512;
+	return count * (thousand ? 1000 : 1024) ** (unit ? UNITS.indexOf(unit.toUpperCase()) + 1 : 0);
 }
 
 /** Bytes as a byte string, one character each. */

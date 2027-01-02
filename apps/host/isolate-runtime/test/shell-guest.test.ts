@@ -415,6 +415,10 @@ describe("the devices of /dev", () => {
 			expect(copied).toMatchObject({ stdout: "", note: ENDLESS(device) });
 		}
 	});
+	it("a count in blocks of 512 bytes is taken by head and by tail", async () => {
+		const counted = "head -c 1b f | wc -c; tail -c 1b f | wc -c; head --bytes=2b f | wc -c";
+		expect(await run(`head -c 2000 /dev/zero > f; ${counted}`)).toEqual({ ...ok, stdout: "512\n512\n1024\n" });
+	});
 	it("asking for more than a command may output is an error, and doesn't make it first", async () => {
 		const r = await run("head -c 900G /dev/zero");
 		expect(r).toMatchObject({ stdout: "", exitCode: 126 });
@@ -504,8 +508,21 @@ describe("head's count of bytes", () => {
 			"1kB": 1000,
 			"3MB": 3_000_000,
 			"1G": 1024 * MIB,
+			"1b": 512,
+			"2b": 1024,
+			"1m": MIB,
+			"1T": 2 ** 40,
+			"1TB": 1e12,
+			"0P": 0,
+			"1EiB": 2 ** 60,
+			"1Q": 2 ** 100,
+			K: 1024,
+			b: 512,
+			"-5": -5,
 		};
 		for (const [text, count] of Object.entries(counts)) expect(byteCount(text), text).toBe(count);
-		for (const text of ["", "x", "1x", "1Kx", "1.5", "K"]) expect(byteCount(text), text).toBeNaN();
+		for (const text of ["", "x", "1x", "1Kx", "1.5", "+K", "1B", "1iB", "1bB", "1g", "1t"]) {
+			expect(byteCount(text), text).toBeNaN();
+		}
 	});
 });
