@@ -343,7 +343,12 @@ describe("omitUnchangedManifest", () => {
 		}
 
 		// Writes outside /workspace (e.g. /tmp) do not force a commit or mark the workspace changed.
-		const tmpWrite = await runWith(manifest, { [sha]: payload }, "echo hi > /tmp/scratch && cat a.txt > /dev/null", true);
+		const tmpWrite = await runWith(
+			manifest,
+			{ [sha]: payload },
+			"echo hi > /tmp/scratch && cat a.txt > /dev/null",
+			true,
+		);
 		expect(tmpWrite.saved.changed).toEqual([]);
 		expect(tmpWrite.saved.manifest).toBeUndefined();
 		expect(tmpWrite.commits).toBe(0);

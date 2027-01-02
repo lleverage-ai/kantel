@@ -637,14 +637,9 @@ pub async fn prepare(id: &str, body: &Value) -> Result<Prepared, (StatusCode, St
 
 /// True once the pools are full and start-up work is done, so W3 can take the template snapshot (it waits for this).
 fn is_warm(app: &App) -> bool {
-    let ready_shells = app
-        .pool
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|h| h.is_ready())
-        .count();
-    ready_shells >= app.want.load(Ordering::Relaxed)
+    let pool = app.pool.lock().unwrap();
+    pool.len() >= app.want.load(Ordering::Relaxed)
+        && pool.iter().all(|h| h.is_ready())
         && PY_READY.load(Ordering::Relaxed) >= engine().cfg.python_pool
 }
 

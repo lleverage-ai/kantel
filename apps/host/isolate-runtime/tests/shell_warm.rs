@@ -4,11 +4,12 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use http_body_util::BodyExt;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use kantel_isolate::server::{App, router, warm_pool};
 use kantel_isolate::{Config, Embedding, Engine};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 
 // Deliberately spends ~250 ms in the start-up warmup exec (`command === "true"`) so /healthz is observed while
@@ -35,7 +36,7 @@ globalThis.__kantel = {
 };
 "#;
 
-async fn healthz(addr: SocketAddr) -> Value {
+async fn request(addr: SocketAddr, method: &str, path: &str, body: Option<Value>) -> Value {
     let stream = TcpStream::connect(addr).await.expect("connect");
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
@@ -43,16 +44,30 @@ async fn healthz(addr: SocketAddr) -> Value {
     tokio::spawn(async move {
         let _ = conn.await;
     });
-    let req = hyper::Request::builder()
-        .method("GET")
-        .uri("/healthz")
-        .header("host", addr.to_string())
-        .body(http_body_util::Empty::<hyper::body::Bytes>::new())
-        .expect("request");
+    let mut builder = hyper::Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", addr.to_string());
+    let payload = match body {
+        Some(v) => {
+            builder = builder.header("content-type", "application/json");
+            Bytes::from(v.to_string())
+        }
+        None => Bytes::new(),
+    };
+    let req = builder.body(Full::new(payload)).expect("request");
     let res = sender.send_request(req).await.expect("send");
-    assert!(res.status().is_success(), "/healthz: {}", res.status());
+    assert!(
+        res.status().is_success(),
+        "{method} {path}: {}",
+        res.status()
+    );
     let bytes = res.into_body().collect().await.expect("body").to_bytes();
     serde_json::from_slice(&bytes).expect("json")
+}
+
+async fn healthz(addr: SocketAddr) -> Value {
+    request(addr, "GET", "/healthz", None).await
 }
 
 #[test]
@@ -93,6 +108,15 @@ fn healthz_waits_for_shell_warmup_before_reporting_warm() {
         assert_eq!(
             early["warm"], false,
             "reported warm before shell warmup finished: {early}"
+        );
+
+        // Lowering `want` via /warm while those retained handles are still warming must still report warm == false.
+        let _ = request(addr, "POST", "/warm", Some(json!({ "size": 0 }))).await;
+        let lowered = healthz(addr).await;
+        assert_eq!(lowered["want"], 0, "expected want == 0: {lowered}");
+        assert_eq!(
+            lowered["warm"], false,
+            "reported warm after lowering want while retained shells were still warming: {lowered}"
         );
 
         // Once both shell threads finish warmup, warm flips to true.
