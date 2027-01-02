@@ -178,17 +178,23 @@ function countOption(box: Sandbox, key: SandboxFilterKey, now: number, counts: M
 	};
 	switch (key) {
 		case "state":
-			return count(stateBucket(box.state));
+			count(stateBucket(box.state));
+			break;
 		case "snapshot":
-			return count(snapshotBucket(box, now));
+			count(snapshotBucket(box, now));
+			break;
 		case "type":
-			return count(box.kind);
+			count(box.kind);
+			break;
 		case "creator":
-			return count(box.creator?.id);
+			count(box.creator?.id);
+			break;
 		case "pool":
-			return count(box.poolId);
+			count(box.poolId);
+			break;
 		case "host":
-			return count(box.hostId);
+			count(box.hostId);
+			break;
 		case "label":
 			for (const label of labelsOf(box)) count(label);
 	}
