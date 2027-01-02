@@ -93,6 +93,8 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		const at = typeof healthAt === "number" && Number.isSafeInteger(healthAt) && healthAt > 0 ? healthAt : undefined;
 		const heard = (current: StoredSandbox): StoredSandbox | undefined => {
 			if (current.hostId !== hostId || current.state !== "running") return undefined;
+			// An earlier machine's, said late: both stamps are that host's clock (`reportExit`).
+			if (at !== undefined && current.machineAt !== undefined && at < current.machineAt) return undefined;
 			// Ordered: one no later than the last taken is older. An unstamped one (a host that doesn't stamp them) never
 			// replaces a stamped one.
 			if (current.healthAt !== undefined && (at === undefined || at <= current.healthAt)) return undefined;
