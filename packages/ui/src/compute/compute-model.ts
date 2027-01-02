@@ -1,4 +1,4 @@
-// The compute console's model (experimental): what its pages show about accounts, sandboxes, snapshots, API keys, the
+// The compute console's model: what its pages show about accounts, sandboxes, snapshots, API keys, the
 // egress proxy, webhooks, OpenTelemetry export, hosts and the plan, and the calls they make. These are the pages'
 // own records, shaped for what they show; the console maps the public compute API's records onto them, and stories
 // and the console's sample data serve them from `./fixtures.ts`. A page takes only the part of `ComputeSource` it

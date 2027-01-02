@@ -1,4 +1,4 @@
-// Pools on the Hosts page (compute console, experimental): the hosts grouped by the pool they are in, each pool's
+// Pools on the Hosts page (compute console): the hosts grouped by the pool they are in, each pool's
 // heading with what its hosts hold and its menu (Add host here, Rename, Make default, Delete), the dialogs that name,
 // delete and move into a pool, and the pool picker Add host shows when there is more than one. A pool is a set of an
 // account's hosts, each host in exactly one; new hosts join the default unless their join names another. Only a

@@ -63,10 +63,6 @@ type Config struct {
 	// Pyodide: what apps/host/isolate-runtime/build-assets.sh makes).
 	Binary string
 	Assets string
-	// LegacyWorkerd and LegacyBundle, with no Binary, are the native runtime from before kantel-isolate: workerd and
-	// its isolate worker's directory (config.capnp and dist/), on a host updated by its binary alone.
-	LegacyWorkerd string
-	LegacyBundle  string
 	// RunDir holds each native runtime's directory (its sockets and temporary files), traversable but not listable
 	// (0711), so a runtime of its own uid reaches only its own (default /run/kantel-isolate when the host runs as root,
 	// else Root/runtimes).

@@ -1,6 +1,7 @@
 // Starting and stopping commands from a sandbox's page, where Kantel's answer may be lost on the way back. One whose
 // start wasn't answered is kept with the key it was sent under, and every other try at it goes under that key, so what
-// it started is answered and it never runs twice. Once the key can't be counted on, it isn't sent again at all.
+// it started is answered and it never runs twice. Once nobody can say what became of it, its line isn't sent again until
+// the person dismisses it: a new key would run it a second time.
 //
 // `createCommandRuns` holds what someone has typed, sent and not been answered for one sandbox. That is the person's,
 // not the Logs tab's: they may look at another tab or another page while a command starts, and if its key went with the
@@ -19,12 +20,17 @@ export interface UnansweredRun {
 	readonly firstAt: number;
 	/** What became of the last try, as a sentence. */
 	readonly why: string;
+	/**
+	 * Nobody can say any more whether it started: its key is too old, or Kantel holds it for a start that never finished.
+	 * Its line isn't sent again until the person dismisses it (`CommandRuns.letGo`).
+	 */
+	readonly unknowable?: true;
 }
 
 export type RunOutcome =
 	| { readonly started: SandboxCommand }
 	| { readonly unanswered: UnansweredRun }
-	/** It didn't start, or can't be tried under its key again: why, and what to do. */
+	/** It didn't start: why. */
 	| { readonly refused: string };
 
 /** How long after its first try one is sent again: Kantel keeps a key for 24 hours from when it gets it. */
@@ -39,23 +45,26 @@ function refusedUnread(error: unknown): boolean {
 	return status === 401 || status === 403 || status === 404 || status === 429;
 }
 
-/** Starts `line`, or tries `earlier`, which is the same line unanswered, again. */
+/** Whether Kantel has its key for a start that never finished, which it neither answers for nor starts again. */
+const heldForGood = (error: unknown): boolean =>
+	(error as { details?: { idempotencyKey?: unknown } } | undefined)?.details?.idempotencyKey === "held";
+
+/** Starts `line`, or tries `earlier`, which is the same line unanswered, again. Sends nothing if that is unknowable. */
 export async function startRun(
 	start: (line: CommandLine, key: string) => Promise<SandboxCommand>,
 	line: CommandLine,
 	earlier: UnansweredRun | undefined,
 	now: number,
 ): Promise<RunOutcome> {
-	if (earlier !== undefined && now - earlier.firstAt > TRIED_AGAIN_FOR_MS) {
-		return {
-			refused: "It may have started, too long ago for Kantel to say. Check the list before you run it again.",
-		};
+	if (earlier !== undefined && (earlier.unknowable === true || now - earlier.firstAt > TRIED_AGAIN_FOR_MS)) {
+		return { unanswered: { ...earlier, unknowable: true } };
 	}
 	const { key, firstAt } = earlier ?? { key: newRequestKey(), firstAt: now };
 	try {
 		return { started: await start(line, key) };
 	} catch (error) {
 		const said = messageOf(error, "Kantel couldn't run it.");
+		if (heldForGood(error)) return { unanswered: { line, key, firstAt, why: said, unknowable: true } };
 		if (!mayBeDone(error) && !(earlier !== undefined && refusedUnread(error))) return { refused: said };
 		// What the browser says of a request with no answer is no help to anyone.
 		const answered = error instanceof Object && "status" in error;
@@ -67,12 +76,15 @@ export async function startRun(
 /** How many of the last commands Up goes back through. */
 const RECALLED_MAX = 50;
 
-/** The last commands run in a sandbox, newest first, each once for each folder it ran in. */
-export function recentLines(commands: readonly SandboxCommand[]): readonly CommandLine[] {
-	const lines: CommandLine[] = [];
-	for (const { command, cwd } of [...commands].sort((a, b) => b.startedAt - a.startedAt)) {
+/** A line from the list of commands, and the ID of the command that ran it: who started that says what is known of it. */
+export type RecordedLine = Pick<SandboxCommand, "id" | "command" | "cwd">;
+
+/** The last commands run in a sandbox, newest first, each once for each folder it ran in, as it last ran there. */
+export function recentLines(commands: readonly SandboxCommand[]): readonly RecordedLine[] {
+	const lines: RecordedLine[] = [];
+	for (const { id, command, cwd } of [...commands].sort((a, b) => b.startedAt - a.startedAt)) {
 		if (lines.length === RECALLED_MAX) break;
-		const line = { command, ...(cwd === undefined ? {} : { cwd }) };
+		const line = { id, command, ...(cwd === undefined ? {} : { cwd }) };
 		if (!lines.some((each) => sameLine(each, line))) lines.push(line);
 	}
 	return lines;
@@ -98,12 +110,22 @@ export interface TypedRun {
 	readonly command: string;
 	/** The folder to run it in. Undefined is the sandbox's home folder. */
 	readonly folder: string | undefined;
-	/**
-	 * Set while the box holds a command from the list that ran elsewhere (`CommandRuns.fill`), edited or not, until it
-	 * has started or the box is emptied. `replaced` is what someone had typed there before, if anything.
-	 */
-	readonly filled?: { readonly replaced: TypedRun | undefined } | undefined;
+	/** Set while the box holds a line put there from the list (`CommandRuns.fill`), edited or not. */
+	readonly from?: {
+		/** The ID of the command that ran the line. */
+		readonly commandId: string;
+		/** The person has changed the line or its folder since. */
+		readonly edited: boolean;
+		/** What was in the box before, which is there again once this line has started or been taken out. */
+		readonly replaced: TypedRun;
+	};
 }
+
+/**
+ * What to know before the line in the box is sent. `may have started`: an earlier run of it is unknowable, so it isn't
+ * sent until that is dismissed. `may differ`: it came from a command that may have had more to it than its line.
+ */
+export type Doubt = "may have started" | "may differ";
 
 /** What is being done about a sandbox's commands, apart from what is being typed. */
 export interface RunsState {
@@ -142,10 +164,13 @@ export interface CommandRuns {
 	 * nobody has to: a list that opens later is read after Kantel recorded it, so it has it already.
 	 */
 	readonly watch: (watcher: RunsWatcher) => () => void;
+	/** Takes what the person typed. Emptying a box that was filled from the list is `putBack`. */
 	readonly type: (change: Partial<Pick<TypedRun, "command" | "folder">>) => void;
-	/** Puts `line` in the box to be looked at, and keeps what was typed there, which `putBack` returns. */
-	readonly fill: (line: CommandLine, home: string) => void;
+	/** Puts a line from the list in the box to be looked at, and keeps what the person had typed there. */
+	readonly fill: (line: RecordedLine, home: string) => void;
+	/** Takes out a line that `fill` put there: the box is as it was before, its folder too. */
 	readonly putBack: () => void;
+	readonly doubt: (home: string) => Doubt | undefined;
 	/**
 	 * Starts `line`, or finds out about the unanswered run of the same line. One at a time: does nothing while another
 	 * is on its way. `home` is the sandbox's home folder.
@@ -160,9 +185,10 @@ export interface CommandRuns {
 	/**
 	 * Whether sending `command`'s line again does what it did. A command started by the CLI, the API or an agent may
 	 * have had environment variables, input or a time limit, which its record doesn't say. One started from here had
-	 * none. Nor had an unanswered run of the same line, and sending that again only finds out what became of it.
+	 * none. Nor had an unanswered run of the same line, and sending that again only finds out what became of it, until
+	 * that is unknowable.
 	 */
-	readonly canRepeat: (command: SandboxCommand, home: string) => boolean;
+	readonly canRepeat: (command: RecordedLine, home: string) => boolean;
 }
 
 /** The two calls to Kantel a sandbox's commands need, each for that one sandbox. */
@@ -188,20 +214,47 @@ export function createCommandRuns(calls: RunCalls): CommandRuns {
 		typed = to;
 		changed();
 	};
-	const type = (change: Partial<Pick<TypedRun, "command" | "folder">>) =>
-		setTyped({ ...typed, ...change, ...(change.command === "" ? { filled: undefined } : {}) });
-	const fill = ({ command, cwd }: CommandLine, home: string) => {
-		const own = typed.filled === undefined ? typed : typed.filled.replaced;
-		// A folder is often typed before the command: with none typed yet, it is a draft all the same.
-		const replaced = own?.command.trim() === "" && own.folder === undefined ? undefined : own;
-		setTyped({ command, folder: cwd === home ? undefined : cwd, filled: { replaced } });
+	const putBack = () => {
+		if (typed.from !== undefined) setTyped(typed.from.replaced);
 	};
+	const type = (change: Partial<Pick<TypedRun, "command" | "folder">>) => {
+		const to = { ...typed, ...change };
+		if (to.command === typed.command && to.folder === typed.folder) return;
+		if (to.from === undefined) setTyped(to);
+		else if (to.command === "") putBack();
+		else setTyped({ ...to, from: { ...to.from, edited: true } });
+	};
+	const fill = ({ id, command, cwd }: RecordedLine, home: string) => {
+		// A line from the list that the person has edited is theirs by now, and is kept as what they typed is.
+		const untouched = typed.from !== undefined && (!typed.from.edited || typed.command.trim() === "");
+		const replaced = untouched && typed.from !== undefined ? typed.from.replaced : typed;
+		setTyped({
+			command,
+			folder: cwd === home ? undefined : cwd,
+			from: { commandId: id, edited: false, replaced },
+		});
+	};
+	const lineOf = ({ command, folder }: TypedRun, home: string): CommandLine => ({
+		command,
+		cwd: folderOf(folder ?? home, home),
+	});
+	const unansweredOf = (line: CommandLine) => state.unanswered.find((run) => sameLine(run.line, line));
 	const without = (key: string) => state.unanswered.filter((run) => run.key !== key);
+	const canRepeat = ({ id, command, cwd }: RecordedLine, home: string) => {
+		const earlier = unansweredOf({ command, cwd: cwd ?? home });
+		return earlier === undefined ? startedIds.has(id) : earlier.unknowable !== true;
+	};
+	const doubt = (home: string): Doubt | undefined => {
+		const line = lineOf(typed, home);
+		if (unansweredOf(line)?.unknowable === true) return "may have started";
+		if (typed.from === undefined || canRepeat({ id: typed.from.commandId, ...line }, home)) return undefined;
+		return "may differ";
+	};
 
 	const start = async (line: CommandLine, pressed: string, home: string) => {
 		if (state.starting !== undefined) return;
 		set({ starting: pressed, failure: undefined });
-		const earlier = state.unanswered.find((run) => sameLine(run.line, line));
+		const earlier = unansweredOf(line);
 		const outcome = await startRun(calls.run, line, earlier, Date.now());
 		if ("unanswered" in outcome) {
 			const { unanswered } = outcome;
@@ -215,12 +268,10 @@ export function createCommandRuns(calls: RunCalls): CommandRuns {
 		}
 		startedIds.add(outcome.started.id);
 		// Left in the box, it would be one Enter from running twice. What was typed meanwhile is the next command, and
-		// stays.
-		if (sameLine({ command: typed.command, cwd: folderOf(typed.folder ?? home, home) }, line)) {
-			// What it took the place of in the box, where it was put there from the list, is there again.
-			if (typed.filled?.replaced === undefined) type({ command: "" });
-			else setTyped(typed.filled.replaced);
-		}
+		// stays. What the line took the place of is there again, unless that is the same line.
+		let left = typed;
+		while (sameLine(lineOf(left, home), line)) left = left.from?.replaced ?? { command: "", folder: left.folder };
+		if (left !== typed) setTyped(left);
 		// The list first: React then draws the new row and the emptied box at once.
 		for (const { onStarted } of watchers) onStarted(outcome.started, pressed);
 		set({ starting: undefined, unanswered });
@@ -259,15 +310,13 @@ export function createCommandRuns(calls: RunCalls): CommandRuns {
 		},
 		type,
 		fill,
-		putBack: () => {
-			if (typed.filled?.replaced !== undefined) setTyped(typed.filled.replaced);
-		},
+		putBack,
+		doubt,
 		start,
 		stop,
 		letGo: (key) => set({ unanswered: without(key) }),
 		dismissFailure: () => set({ failure: undefined }),
 		startedHere: (commandId) => startedIds.has(commandId),
-		canRepeat: ({ id, command, cwd }, home) =>
-			startedIds.has(id) || state.unanswered.some((run) => sameLine(run.line, { command, cwd: cwd ?? home })),
+		canRepeat,
 	};
 }

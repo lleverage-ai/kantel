@@ -4,6 +4,7 @@ package kantel
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
@@ -425,7 +427,14 @@ type gitRun struct {
 
 // runGit runs git in cwd, with env added and input on its stdin; an error only when git couldn't run.
 func runGit(cwd string, args []string, env []string, input *string) (gitRun, error) {
-	cmd := exec.Command("git", args...)
+	return runGitUntil(context.Background(), cwd, args, env, input)
+}
+
+// runGitUntil is runGit, which ends git and answers ctx's error once ctx is cancelled.
+func runGitUntil(ctx context.Context, cwd string, args []string, env []string, input *string) (gitRun, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	// What git itself started, such as a filter, may still hold its output open.
+	cmd.WaitDelay = time.Second
 	cmd.Dir = cwd
 	cmd.Env = append(os.Environ(), env...)
 	if input != nil {
@@ -437,6 +446,8 @@ func runGit(cwd string, args []string, env []string, input *string) (gitRun, err
 	run := gitRun{stdout: stdout.Bytes(), stderr: strings.TrimSpace(stderr.String())}
 	var exit *exec.ExitError
 	switch {
+	case ctx.Err() != nil:
+		return run, ctx.Err()
 	case err == nil:
 	case errors.As(err, &exit):
 		run.code = exit.ExitCode()

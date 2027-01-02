@@ -478,8 +478,8 @@ memory shows nothing.
 ### HostJoinCommand
 
 The command that joins a new machine, in Add host and the first run (`src/compute/hosts/host-join.tsx`), with how long its
-token has left. While the page is on screen, a command whose token has run out is made again. After two minutes with no
-host it says what to run on the machine.
+token has left and how much the installer downloads. While the page is on screen, a command whose token has run out is
+made again. After two minutes with no host it says what to run on the machine once the installer has finished.
 
 **States:** waiting long, and ran out and made again, in its own stories; an address hosts can't reach, in the
 Console's and the Hosts page's.
@@ -701,13 +701,14 @@ Over them, `RunCommand` (`src/compute/sandboxes/run-command.tsx`) runs one in a 
 or Run sends it, Shift and Enter starts another line, and it is then a row like any other, opened. It runs on once the
 page is closed. There is no terminal: each command has a shell of its own, and nothing is typed into one as it runs. So
 the folder it runs in is a field beside it, which starts at the home folder. Up in an empty field goes back through the
-last commands in the list, each with its folder, and Down forward again.
+last commands in the list, each with its folder, and Down forward again. Any of those that was run elsewhere says what
+Edit and run does, below.
 
 An opened command says which folder it ran in. Once it has ended, one run from here has Run again, which runs the same
 line there at once and goes to its row, and leaves what was being typed. One run elsewhere (the CLI, the API, an agent, or
 before this console was opened) has Edit and run, which puts it in the box for a look: it may have had environment
 variables, input or a time limit, and its record doesn't say. What was typed there is
-back once that has started, or at a press.
+back, with its folder, once that has started, as the box is emptied, or at a press.
 
 A sandbox's Overview has Run a command, beside SSH, which opens Logs with the box ready.
 
@@ -717,8 +718,9 @@ another tab or another page, for as long as the console is open (`kept-command-r
 afresh: nothing of a command is written to the browser's storage, since one may hold a password.
 
 A run whose start Kantel didn't answer has a notice until Kantel says, or someone dismisses it (`command-runs.ts`). Try
-again, or running the same line in the same folder, goes under the same key, so it never runs twice. After 23 hours it
-isn't sent again: Kantel keeps a key for 24.
+again, or running the same line in the same folder, goes under the same key, so it never runs twice. Once nobody can say
+what became of it, the notice stays and that line isn't sent until someone dismisses it: after 23 hours, as Kantel keeps
+a key for 24, or where Kantel says its start never finished.
 
 **Don't use it for** a file or a script, which has all of its text already: `CodeWell`.
 
