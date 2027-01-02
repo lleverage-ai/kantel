@@ -93,8 +93,7 @@ func TestEgressPolicyListsSayWhatTheyCameTo(t *testing.T) {
 	r, _ = edit(map[string]any{"deny": []any{"api.example.com", "*.eu.example.com", "example.com", "example.org"}}, "allow", "*.example.com")
 	contains(t, "some of it denied", r.Stderr, "deny wins: api.example.com, *.eu.example.com. ")
 	r, _ = edit(map[string]any{"defaultAction": "allow"}, "allow", "api.example.com")
-	contains(t, "anything", r.Stderr, "They may reach anything as it is")
-	contains(t, "anything, in this account", r.Stderr, "/egress?account=acc_1.")
+	contains(t, "anything", r.Stderr, "They may reach anything as it is: the list counts once you run kantel egress policy set allowed.")
 
 	r, _ = edit(nil, "allow", "https://example.com")
 	eq(t, "a URL", r.Code, 2)
@@ -102,4 +101,58 @@ func TestEgressPolicyListsSayWhatTheyCameTo(t *testing.T) {
 	// A sandbox's log is there still.
 	r = run(t, []string{"help", "egress"}, opts{})
 	contains(t, "egress", r.Stdout, "kantel egress <sandbox>")
+}
+
+func TestEgressPolicySetChoosesWhatTheConsoleDoes(t *testing.T) {
+	set := func(fields map[string]any, argv ...string) (result, map[string]any) {
+		settings := proxyOf(fields)
+		r := run(t, append([]string{"egress", "policy", "set"}, argv...), opts{routes: routes{
+			"GET /v1/proxy": func(call) any { return settings },
+			"PUT /v1/proxy": func(c call) any {
+				for _, k := range []string{"enabled", "defaultAction", "allow", "deny"} {
+					settings[k] = c.Body[k]
+				}
+				return settings
+			},
+		}})
+		return r, settings
+	}
+	is := func(what string, settings map[string]any, enabled bool, action, allow, deny string) {
+		t.Helper()
+		got, _ := json.Marshal([]any{settings["enabled"], settings["defaultAction"], settings["allow"], settings["deny"]})
+		want, _ := json.Marshal([]any{enabled, action, json.RawMessage(allow), json.RawMessage(deny)})
+		eq(t, what, string(got), string(want))
+	}
+
+	r, after := set(map[string]any{"deny": []any{"example.com"}}, "anything")
+	eq(t, "anything", r.Stdout, "Sandboxes may reach anything.\n")
+	is("anything keeps the lists", after, true, "allow", `["github.com"]`, `["example.com"]`)
+
+	r, after = set(map[string]any{"defaultAction": "allow"}, "allowed")
+	eq(t, "allowed", r.Stdout, "Sandboxes may reach allowed domains.\n")
+	is("allowed", after, true, "deny", `["github.com"]`, `[]`)
+
+	r, after = set(map[string]any{"allow": []any{"github.com", "*.github.com"}, "deny": []any{"example.com"}}, "nothing", "--account", "acc_1")
+	eq(t, "nothing", r.Stdout, "Sandboxes may reach nothing.\n")
+	is("nothing", after, true, "deny", `[]`, `["example.com"]`)
+	eq(t, "how to undo it", r.Stderr, "No longer on the list of allowed domains: github.com, *.github.com. To put them back: "+
+		"kantel egress policy allow github.com '*.github.com' --account acc_1\n")
+
+	// An account that never saved any has the proxy off, which would refuse nothing.
+	never := map[string]any{"enabled": false, "defaultAction": "allow", "allow": []any{}}
+	r, after = set(never, "nothing")
+	eq(t, "turned on", r.Stdout, "Sandboxes may reach nothing. The proxy was off, and is on now.\n")
+	is("turned on", after, true, "deny", `[]`, `[]`)
+	r, _ = set(never, "anything")
+	eq(t, "off is anything", len(r.Calls), 1)
+
+	// Kantel would read no allowed domains as nothing.
+	r, _ = set(map[string]any{"defaultAction": "allow", "allow": []any{}}, "allowed")
+	eq(t, "none allowed yet", r.Code, 1)
+	contains(t, "none allowed yet", r.Stderr, "Allow one first: kantel egress policy allow <domain>.")
+	eq(t, "none allowed yet, only read", len(r.Calls), 1)
+
+	r, _ = set(nil, "allowed")
+	eq(t, "as it was", r.Stdout, "Sandboxes may reach allowed domains.\n")
+	eq(t, "as it was, only read", len(r.Calls), 1)
 }

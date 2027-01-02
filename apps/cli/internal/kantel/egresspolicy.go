@@ -17,8 +17,8 @@ func egressPolicyCommand() *cli.Command {
 	return &cli.Command{
 		Name: "egress policy", Summary: "What every sandbox in the account may reach, and the domains it allows and denies",
 		Details: "It is the console's Egress page: anything, only the allowed domains, or nothing. Deny wins. An environment's and a\n" +
-			"sandbox's own rules apply on top (kantel env show <env>, kantel egress <sandbox>). Choose between the three, or\n" +
-			"send requests on through a proxy of your own, on that page: it prints the address.",
+			"sandbox's own rules apply on top (kantel env show <env>, kantel egress <sandbox>). kantel egress policy set chooses\n" +
+			"between the three. To send requests on through a proxy of your own, use that page: this prints its address.",
 		Examples: []cli.Example{
 			{What: "What sandboxes may reach", Line: "kantel egress policy"},
 			{What: "Let them all reach PyPI", Line: "kantel egress policy allow pypi.org files.pythonhosted.org"},
@@ -70,6 +70,95 @@ func mayReach(policy *api.ProxySettings) string {
 		return "allowed domains"
 	}
 	return "nothing"
+}
+
+// What egress policy set takes: the console's Anything, Allowed domains and Nothing.
+const (
+	reachAnything = "anything"
+	reachAllowed  = "allowed"
+	reachNothing  = "nothing"
+)
+
+func egressSetCommand() *cli.Command {
+	return &cli.Command{
+		Name: "egress policy set", Summary: "Choose what every sandbox in the account may reach: anything, only the allowed domains, or nothing",
+		Args: []cli.Arg{{Name: reachAnything + "|" + reachAllowed + "|" + reachNothing}},
+		Details: "allowed needs a domain on the list first: kantel egress policy allow. nothing takes every domain off that list,\n" +
+			"and prints the command that puts them back. Denied domains stay denied, and an environment's and a sandbox's own\n" +
+			"rules still apply. Choosing allowed or nothing turns the proxy on, which enforces them. Running sandboxes have\n" +
+			"the change within seconds.",
+		Examples: []cli.Example{
+			{What: "Only the domains on the allowed list", Line: "kantel egress policy set allowed"},
+			{What: "No domain but those an environment's or a sandbox's rule allows", Line: "kantel egress policy set nothing"},
+		},
+		Run: setEgressPolicy,
+	}
+}
+
+func setEgressPolicy(c *cli.Context) error {
+	reach, err := Choice(c.Arg(0), "what sandboxes may reach", reachAnything, reachAllowed, reachNothing)
+	if err != nil {
+		return err
+	}
+	client, account, err := clientAndAccount(c)
+	if err != nil {
+		return err
+	}
+	var raw json.RawMessage
+	var turnedOn bool
+	var removed []string
+	policy, err := editAsRead(func() (*api.ProxySettings, error) {
+		read, err := client.GetProxySettings(c.Ctx, &api.GetProxySettingsQuery{Account: account}, api.Raw(&raw))
+		if err != nil {
+			return nil, err
+		}
+		allow := append([]string{}, read.Allow...)
+		turnedOn, removed = !read.Enabled && reach != reachAnything, nil
+		action := api.ProxySettingsDefaultActionDeny
+		switch reach {
+		case reachAnything:
+			action = api.ProxySettingsDefaultActionAllow
+		case reachAllowed:
+			// Kantel takes an empty list of them for nothing, which wasn't asked for.
+			if len(allow) == 0 {
+				return nil, &cli.Error{Message: "no domain is allowed yet, so sandboxes could reach nothing", Code: "failed", Exit: cli.ExitFailed,
+					Hint: "Allow one first: kantel egress policy allow <domain>. If nothing is what you want: kantel egress policy set nothing"}
+			}
+		case reachNothing:
+			removed, allow = allow, []string{}
+		}
+		if read.DefaultAction == action && !turnedOn && len(removed) == 0 {
+			return read, nil
+		}
+		body := withLists(read, account, allow, append([]string{}, read.Deny...))
+		body.DefaultAction = api.Ptr(api.PutProxySettingsBodyDefaultAction(action))
+		body.Enabled = read.Enabled || turnedOn
+		return client.PutProxySettings(c.Ctx, body, api.Raw(&raw))
+	})
+	if err != nil {
+		return err
+	}
+	c.Emit(raw, policy, func() string {
+		text := "Sandboxes may reach " + mayReach(policy) + "."
+		if turnedOn {
+			text += " The proxy was off, and is on now."
+		}
+		return text
+	})
+	if !c.JSON && len(removed) > 0 {
+		const allow = "kantel egress policy allow"
+		c.Note("No longer on the list of allowed domains: " + strings.Join(removed, ", ") + ". To put them back: " +
+			commandFor(allow, removed, accountFlag(c)...))
+	}
+	return nil
+}
+
+// accountFlag is --account as it was given, for a command to run after this one.
+func accountFlag(c *cli.Context) []string {
+	if account, ok := c.Str("account"); ok {
+		return []string{"--account", ShellQuote(account)}
+	}
+	return nil
 }
 
 // egressListCommand is egress policy allow and deny, alike but for the list.
@@ -192,14 +281,18 @@ func listChangeText(action string, domains []string, remove, changed bool) strin
 // allowed is denied too.
 func listNotes(policy *api.ProxySettings, page, action string, domains []string, remove bool) []string {
 	if !policy.Enabled {
-		return []string{"The proxy is off, so this doesn't apply yet. Turn it on at " + page + "."}
+		note := "The proxy is off, so this doesn't apply yet. Turn it on at " + page
+		if action == "allow" && !remove {
+			note += ", or reach only the allowed domains: kantel egress policy set allowed"
+		}
+		return []string{note + "."}
 	}
 	if action != "allow" || remove {
 		return nil
 	}
 	var notes, denied []string
 	if policy.DefaultAction == api.ProxySettingsDefaultActionAllow {
-		notes = append(notes, "They may reach anything as it is: the list counts once allowed domains is chosen at "+page+".")
+		notes = append(notes, "They may reach anything as it is: the list counts once you run kantel egress policy set allowed.")
 	}
 	for _, domain := range domains {
 		for _, rule := range policy.Deny {

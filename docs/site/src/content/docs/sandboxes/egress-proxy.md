@@ -85,7 +85,7 @@ Host gitlab.com
 
 The first connection to a host whose key isn't known asks you to trust it, or fails under `BatchMode`. Add its key to `~/.ssh/known_hosts` first: `ssh-keyscan` can't fetch it, since it doesn't use a `ProxyCommand`.
 
-The proxy's rules apply as to any `CONNECT`. An allow list needs `ssh.github.com` (or `*.github.com`), not only `github.com`. A refusal is printed with the proxy's reason, such as `kantel-connect: ssh.github.com:443: kantel egress: not on the account's allow list: allow it on the console's Egress page, or with kantel egress policy allow.` A grant with methods or paths on `ssh.github.com`, or a protected variable bound to it (or to `*.github.com`), makes the proxy read TLS on its port 443, which SSH doesn't speak, so bind GitHub tokens to `github.com` and `api.github.com` rather than `*.github.com`.
+The proxy's rules apply as to any `CONNECT`. An allow list needs `ssh.github.com` (or `*.github.com`), not only `github.com`. A refusal is printed with the proxy's reason, such as `kantel-connect: ssh.github.com:443: kantel egress: not on the account's allow list: allow it on the console's Egress page, or with kantel egress policy allow.` A rule with methods or paths on `ssh.github.com`, or a protected variable bound to it (or to `*.github.com`), makes the proxy read TLS on its port 443, which SSH doesn't speak, so bind GitHub tokens to `github.com` and `api.github.com` rather than `*.github.com`.
 
 A private key is a file the sandbox has to read: it can't be a [protected variable](/sandboxes/environments/#which-credentials-suit-protected-mode). Use a deploy key or a short-lived key, and remove it when you're done. Where that's not acceptable, use `git` over HTTPS with a protected token, which the sandbox never holds:
 
@@ -125,7 +125,7 @@ The settings are in the user's own `~/.docker/config.json`. `docker login` keeps
 
 ## Set the proxy settings
 
-Each account has one set of settings. Read them with `GET /v1/proxy`, which needs `account:read`, and replace them with `PUT /v1/proxy`, which needs `account:admin`. The console's **Egress** page edits the same settings, under **Rules** and **Settings**. From the command line, `kantel egress policy` shows them and that page's address, and `kantel egress policy allow <domain>` and `kantel egress policy deny <domain>` change the two lists (`--remove` takes a domain off one). The examples use `KANTEL_URL` and `KANTEL_API_KEY` as set in [Create and manage sandboxes](/sandboxes/lifecycle/#before-you-start).
+Each account has one set of settings. Read them with `GET /v1/proxy`, which needs `account:read`, and replace them with `PUT /v1/proxy`, which needs `account:admin`. The console's **Egress** page edits the same settings, under **Rules** and **Settings**. From the command line, `kantel egress policy` shows them and that page's address, `kantel egress policy set <anything|allowed|nothing>` chooses what sandboxes may reach (turning the proxy on for the last two), and `kantel egress policy allow <domain>` and `kantel egress policy deny <domain>` change the two lists (`--remove` takes a domain off one). The examples use `KANTEL_URL` and `KANTEL_API_KEY` as set in [Create and manage sandboxes](/sandboxes/lifecycle/#before-you-start).
 
 Refuse one site and allow the rest:
 

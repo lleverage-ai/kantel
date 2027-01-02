@@ -3,8 +3,9 @@ import {
 	type Collection,
 	type CursorsStore,
 	hasLabels,
+	matchAnyFilter,
 	matches,
-	matchesAny,
+	matchFilter,
 	type NewestCursor,
 	type NewestPage,
 	type PagedKind,
@@ -87,20 +88,23 @@ export function memoryTable<T extends { readonly id: string }>(unique?: (record:
 			return remove(id);
 		},
 		async list(where, anyOf) {
+			const keep = matchFilter(where, anyOf);
 			return entries()
-				.filter(({ record }) => matches(record, where, anyOf))
+				.filter(({ record }) => keep(record))
 				.map(({ record }) => structuredClone(record));
 		},
 		async hasAny(where, options) {
+			const keep = matchAnyFilter(where, options);
 			for (const record of records.values()) {
-				if (matchesAny(record, where, options)) return true;
+				if (keep(record)) return true;
 			}
 			return false;
 		},
 		async count(where, options) {
+			const keep = matchAnyFilter(where, options);
 			let total = 0;
 			for (const record of records.values()) {
-				if (matchesAny(record, where, options)) total += 1;
+				if (keep(record)) total += 1;
 			}
 			return total;
 		},
@@ -109,13 +113,15 @@ export function memoryTable<T extends { readonly id: string }>(unique?: (record:
 			const items: T[] = [];
 			let lastSeq: number | undefined;
 			const ordered = entries();
+			const keepBase = matchFilter(where, options.anyOf);
+			const keepExtra = matchFilter(options.filter);
 			let hitSince = false;
 			for (let index = ordered.length - 1; index >= 0; index--) {
 				const entry = ordered[index];
 				if (entry === undefined) continue;
 				const { seq, record } = entry;
 				if (options.beforeSeq !== undefined && seq >= options.beforeSeq) continue;
-				if (!matches(record, where, options.anyOf)) continue;
+				if (!keepBase(record)) continue;
 				if (options.since !== undefined) {
 					const value = (record as { readonly [key: string]: unknown })[options.since.field];
 					if (typeof value === "number" && value < options.since.at) {
@@ -123,7 +129,7 @@ export function memoryTable<T extends { readonly id: string }>(unique?: (record:
 						break;
 					}
 				}
-				if (!matches(record, options.filter) || !hasLabels(record, options.labels)) continue;
+				if (!keepExtra(record) || !hasLabels(record, options.labels)) continue;
 				items.push(structuredClone(record));
 				lastSeq = seq;
 				if (items.length === limit) break;

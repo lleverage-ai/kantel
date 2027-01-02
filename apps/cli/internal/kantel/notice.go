@@ -42,15 +42,18 @@ type updateCache struct {
 // updateAttemptEvery is how often a check that never finished is tried again.
 const updateAttemptEvery = time.Hour
 
-// updateCachePath is ${XDG_CACHE_HOME:-~/.cache}/kantel/update-check.json, or "" with neither.
-func updateCachePath(io *cli.IO) string {
+// updateCachePath is where updateCache is kept.
+func updateCachePath(io *cli.IO) string { return cachePath(io, "update-check.json") }
+
+// cachePath is ${XDG_CACHE_HOME:-~/.cache}/kantel/<name>, or "" with neither.
+func cachePath(io *cli.IO, name string) string {
 	if xdg := io.Env.Get("XDG_CACHE_HOME"); xdg != "" {
-		return filepath.Join(xdg, "kantel", "update-check.json")
+		return filepath.Join(xdg, "kantel", name)
 	}
 	if io.Home == "" {
 		return ""
 	}
-	return filepath.Join(io.Home, ".cache", "kantel", "update-check.json")
+	return filepath.Join(io.Home, ".cache", "kantel", name)
 }
 
 // noticeOff says why the notice is off for this command, or "" when it is on.

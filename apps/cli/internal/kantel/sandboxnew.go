@@ -24,8 +24,8 @@ func newCommand() *cli.Command {
 				Description: "microvm (default where a host offers one): a full Linux with Docker and SSH; isolate: starts in milliseconds"},
 			sizeFlag,
 			{Name: "disk", Type: cli.String, Value: "<GB>", Description: "A microVM's disk in GB, whatever its size (default: its size's); within the hosts' limits"},
-			{Name: "vcpus", Type: cli.String, Value: "<n>", Description: "A microVM's vCPUs, in place of --size; with --memory"},
-			{Name: "memory", Type: cli.String, Value: "<GB>", Description: "A microVM's memory in GB, in place of --size; with --vcpus"},
+			{Name: "vcpus", Type: cli.String, Value: "<n>", Description: "A microVM's vCPUs, in place of --size (default: the default size's, or the nearest --memory goes with)"},
+			{Name: "memory", Type: cli.String, Value: "<GB>", Description: "A microVM's memory in GB, in place of --size (default: the default size's, or the nearest --vcpus goes with)"},
 			{Name: "name", Type: cli.String, Value: "<name>", Description: "Default: a generated name"},
 			{Name: "from", Type: cli.String, Value: "<snapshot>", Description: "Start from a snapshot's ID or a saved one's name"},
 			{Name: "template", Type: cli.String, Value: "<template>", Description: "Make a microVM from a template, its name or ID (experimental; kantel template list shows them). " +
@@ -71,8 +71,8 @@ func newCommand() *cli.Command {
 			"snapshot's, and one that holds its sandbox's memory keeps its disk as it is.\n\n" +
 			"--size takes one of the named sizes the hosts offer; kantel sizes lists them, and the most --vcpus and\n" +
 			"--memory may ask for. --vcpus and --memory size a microVM beyond the named sizes (kantel new --vcpus 8\n" +
-			"--memory 16), within what a host offers. A large monorepo's type-check needs about 16 GB, and its tests\n" +
-			"about 32.\n\n" +
+			"--memory 16), within what a host offers; with one of them, the other is the default size's, or the nearest\n" +
+			"to it that goes with the one given. A large monorepo's type-check needs about 16 GB, and its tests about 32.\n\n" +
 			"--from with --size, or --vcpus and --memory, starts a snapshot of the disk alone (the default for kantel\n" +
 			"snapshot save) on that machine: kantel new --from monorepo-ci --vcpus 8 --memory 16. A snapshot that\n" +
 			"holds its sandbox's memory (saved with --memory) has that sandbox's machine, and Kantel refuses another.\n" +
@@ -130,6 +130,10 @@ func runNew(c *cli.Context) error {
 	}
 	client, err := Client(c)
 	if err != nil {
+		return err
+	}
+	hosts := &api.GetSandboxShapesQuery{Account: n.body.Account, Host: n.body.Host, Pool: n.body.Pool, HostLabel: n.body.HostLabels}
+	if err := wholeShape(c.Ctx, client, hosts, n.body.Resources); err != nil {
 		return err
 	}
 	beside := extrasOf(c)
@@ -202,6 +206,11 @@ func newSandboxOf(c *cli.Context) (*newSandbox, error) {
 	return n, nil
 }
 
+// halfOfAnother refuses one of --vcpus and --memory for a sandbox made from something with a machine of its own: the other
+// would be thought to be that machine's, not the default's.
+var halfOfAnother = cli.Usage("a snapshot or a template has a machine of its own: give both --vcpus and --memory for another, " +
+	"such as --vcpus 8 --memory 16")
+
 // newMachine puts the type and the size asked for in body.
 func newMachine(c *cli.Context, body *api.CreateSandboxBody, upgrades bool) error {
 	typ, hasType := c.Str("type")
@@ -231,6 +240,9 @@ func newMachine(c *cli.Context, body *api.CreateSandboxBody, upgrades bool) erro
 	}
 	// An isolate was asked for by name, or with --auto-upgrade, which only an isolate does.
 	if typ != "isolate" && (!upgrades || body.From != nil) {
+		if halfShape(body.Resources) && (body.From != nil || body.Template != nil) {
+			return halfOfAnother
+		}
 		return nil
 	}
 	if body.Resources.DiskGb != nil {

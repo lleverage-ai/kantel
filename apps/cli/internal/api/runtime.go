@@ -76,6 +76,10 @@ const busyRetries = 2
 // longestRetryAfter is the longest such wait taken: past it the answer is the call's.
 const longestRetryAfter = 30 * time.Second
 
+// maxAnswer is the largest answer read, far more than any of Kantel's: whatever is at the address, a proxy's page or a
+// server gone wrong, can't fill this computer's memory, nor that of an MCP server that runs for weeks.
+const maxAnswer = 64 << 20
+
 // Spread is how long to wait for a Kantel that asked for d: never less, and at random up to half as much again (a second
 // at least), so the callers a restart turned away together don't all come back in the same second.
 func Spread(d time.Duration) time.Duration {
@@ -488,9 +492,13 @@ func (c *Client) send(ctx context.Context, call Call, body []byte, key string, o
 		return nil, 0, 0, &UnreachableError{Origin: origin(c.BaseURL), Err: err}
 	}
 	defer res.Body.Close()
-	answer, err := io.ReadAll(res.Body)
+	answer, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer+1))
 	if err != nil {
 		return nil, 0, 0, &UnreachableError{Origin: origin(c.BaseURL), Err: err}
+	}
+	if len(answer) > maxAnswer {
+		return nil, 0, 0, fmt.Errorf("the answer to %s %s from %s is larger than %d MiB, the most kantel reads", call.Method, call.Path,
+			origin(c.BaseURL), maxAnswer>>20)
 	}
 	if res.StatusCode >= 400 && !strings.Contains(res.Header.Get("Content-Type"), "application/json") {
 		// A proxy's page, not Kantel's JSON: its code comes from the status alone.

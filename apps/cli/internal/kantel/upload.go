@@ -124,7 +124,7 @@ func putBySignedURLWith(ctx context.Context, client *api.Client, sandboxID, p st
 		Size int64  `json:"size"`
 		Mode string `json:"mode"`
 	}
-	return res.StatusCode == http.StatusOK && json.NewDecoder(res.Body).Decode(&written) == nil &&
+	return res.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(res.Body, 64*1024)).Decode(&written) == nil &&
 		written.Size == size && written.Mode == mode, nil
 }
 
@@ -319,9 +319,7 @@ func sendBase64Parts(ctx context.Context, client *api.Client, sandboxID, name st
 		sent.Write(buf[:n])
 		part := fmt.Sprintf("%s-%d", name, len(parts))
 		parts = append(parts, part)
-		if _, err := client.WriteFile(ctx, sandboxID, api.WriteFileBody{
-			Path: part, Content: base64.StdEncoding.EncodeToString(buf[:n]), Encoding: api.Ptr(api.FileEncodingBase64),
-		}); err != nil {
+		if err := writePart(ctx, client, sandboxID, part, buf[:n]); err != nil {
 			return parts, err
 		}
 		offset += int64(n)
