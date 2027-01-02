@@ -184,10 +184,13 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		sandboxId: string,
 		reason: string,
 		itsMachine: (sandbox: StoredSandbox) => boolean,
+		/** Whether what is reported stands yet, asked last. */
+		still: () => Promise<boolean> = async () => true,
 	): Promise<void> {
 		// The machine's commands, read while it is still `running`: once it is `error` a start may boot another, whose
 		// commands are its own.
 		const commands = await store.unendedCommands(sandboxId);
+		if (!(await still())) return;
 		const result = await transition(
 			sandboxId,
 			"running",
@@ -210,7 +213,8 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 	return {
 		reportHealth,
 		reportExit,
-		reportGone: (hostId, sandboxId) => ended(hostId, sandboxId, GONE_FROM_HOST_REASON, () => true),
+		reportGone: (hostId, sandboxId, { at, still }) =>
+			ended(hostId, sandboxId, GONE_FROM_HOST_REASON, ({ startedAt = 0 }) => startedAt <= at, still),
 		reportHostConnection,
 
 		async reportMounts(hostId, sandboxId, statuses, mountsAt) {

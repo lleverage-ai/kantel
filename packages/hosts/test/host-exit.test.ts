@@ -41,11 +41,16 @@ async function setup(features: readonly string[] = [HOST_FEATURES.guestHealth, H
 		publicUrl: "https://kantel.test",
 	});
 	service.useJoinTokens(joinTokenSpender(api.store));
+	/** What a word that the host hasn't a sandbox waits for on its way to the compute plane. */
+	const late: { gone?: () => Promise<void> } = {};
 	service.useCompute({
 		secrets: async () => undefined,
 		recordEgress: async () => undefined,
 		reportExit: (...report) => api.service.reportExit(...report),
-		reportGone: (...report) => api.service.reportGone(...report),
+		reportGone: async (...report) => {
+			await late.gone?.();
+			await api.service.reportGone(...report);
+		},
 	});
 	closers.push(
 		() => service.close(),
@@ -62,7 +67,7 @@ async function setup(features: readonly string[] = [HOST_FEATURES.guestHealth, H
 	const host = new FakeHost(service, hostId, [HOST_FEATURES.egressPolicy, ...features]);
 	host.connect();
 	await vi.waitFor(() => expect(host.welcomed()).toBe(true));
-	return { api, root, host, service, hostId };
+	return { api, root, host, service, hostId, late };
 }
 
 /** The host's sandbox as it reports it in an event. */
@@ -183,6 +188,37 @@ describe("a microVM its host ended", () => {
 		await vi.waitFor(() => expect(host.welcomed()).toBe(true));
 		await api.service.idle();
 		expect((await root.startSandbox(sandbox.id, { wait: true })).state).toBe("running");
+	});
+
+	it.each([
+		["started on the host's next connection", "stopped"],
+		["running on the host's next connection", "running"],
+	] as const)("is left alone by a late word that its host hasn't it, %s", async (_, was) => {
+		const { api, root, host, late } = await setup();
+		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
+		const held = host.sandboxes.get(sandbox.id);
+		if (held === undefined) throw new Error("not held");
+		if (was === "stopped") await root.stopSandbox(sandbox.id, { wait: true });
+
+		// A hello without it, whose word of that is held up while the host connects again with it.
+		let go = () => {};
+		const waits = new Promise<void>((resolve) => (go = resolve));
+		const said = vi.fn(() => waits);
+		late.gone = said;
+		host.sandboxes.delete(sandbox.id);
+		host.connect([]);
+		await vi.waitFor(() => expect(said).toHaveBeenCalled());
+		const found: HostSandbox = { ...held, state: was };
+		host.sandboxes.set(sandbox.id, found);
+		host.connect([found]);
+		await vi.waitFor(() => expect(host.welcomed()).toBe(true));
+		if (was === "stopped") expect((await root.startSandbox(sandbox.id, { wait: true })).state).toBe("running");
+
+		go();
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		await api.service.idle();
+		expect((await root.getSandbox(sandbox.id)).state).toBe("running");
+		expect((await root.listEvents({ sandboxId: sandbox.id, type: "sandbox.error" })).items).toEqual([]);
 	});
 
 	it("stays stopped where its host connects without it, and is left alone by a hello of a host it isn't on", async () => {

@@ -291,7 +291,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 				});
 			});
 			await eachOf(gone, async (sandboxId) => {
-				await compute.link?.reportGone?.(hostId, sandboxId).catch((error: unknown) => {
+				await compute.link?.reportGone?.(hostId, sandboxId, { at: now, still: heldStill }).catch((error: unknown) => {
 					const why = error instanceof Error ? error.message : String(error);
 					log(`[hosts] couldn't report that host ${hostId} no longer has sandbox ${sandboxId}: ${why}`);
 				});
