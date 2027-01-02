@@ -179,6 +179,48 @@ describe("a streamed body", () => {
 		expect(Date.now() - began).toBeLessThan(3_000);
 	});
 
+	it.each([
+		["a handler that reads none of it", "/v1/file-urls/kfu_abc", false, "409"],
+		["a handler that lets go of it part way", "/v1/file-urls/kfu_abc", true, "409"],
+		["a route that takes no body this large", "/v1/projects", false, "413"],
+	])(
+		"is answered by %s, to a client that reads only once it has sent everything",
+		async (_by, path, reads, status) => {
+			const server = await serve(async (request) => {
+				const reader = reads ? request.body?.getReader() : undefined;
+				await reader?.read();
+				await reader?.cancel();
+				return Response.json({ refused: true }, { status: 409 });
+			}, 60_000);
+			for (const connection of ["keep-alive", "close"]) {
+				const answer = await new Promise<string>((resolve) => {
+					let received = "";
+					// More than the connection's own buffers hold, so that it is still sending when the answer comes.
+					let left = 32;
+					const socket = connect(server.port, "127.0.0.1").pause();
+					const send = () => {
+						while (left > 0) {
+							left--;
+							if (!socket.write(new Uint8Array(1024 * 1024))) return void socket.once("drain", send);
+						}
+						socket.resume();
+					};
+					socket.on("data", (data) => {
+						received += data.toString();
+					});
+					socket.on("error", (error) => resolve(error.message));
+					socket.on("close", () => resolve(received));
+					socket.write(
+						`PUT ${path} HTTP/1.1\r\nhost: x\r\nconnection: ${connection}\r\ncontent-length: ${32 * 1024 ** 2}\r\n\r\n`,
+					);
+					send();
+				});
+				expect(answer.split("\r\n")[0]).toContain(status);
+			}
+		},
+		20_000,
+	);
+
 	it("is cut off once it stops arriving for the timeout", async () => {
 		const server = await serve(counting, 500);
 		const started = Date.now();
