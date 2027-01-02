@@ -5,7 +5,7 @@ import { Button } from "../../primitives/button.tsx";
 import { Dialog } from "../../primitives/dialog.tsx";
 import { compactAge, fullTime, numberText, plural } from "../../primitives/format.ts";
 import { FolderIcon, PlusIcon } from "../../primitives/icons.tsx";
-import { useLoad } from "../../primitives/load.ts";
+import { showInBatches, useLoad } from "../../primitives/load.ts";
 import { EllipsisIcon, ServerIcon, TrashIcon } from "../../primitives/lucide.tsx";
 import { Menu, type MenuEntry } from "../../primitives/menu.tsx";
 import { useShortcuts } from "../../primitives/shortcuts.ts";
@@ -203,7 +203,7 @@ export function SavedList({
 	useShortcuts({ "/": () => searchRef.current?.focus() });
 	const list = useRef<HTMLDivElement>(null);
 	const { state, reload } = useLoad<readonly SavedSnapshot[]>(
-		(show) => source.saved(account.id, show),
+		(show, signal) => source.saved(account.id, showInBatches(show), signal),
 		[source, account.id],
 	);
 	const { left, deleting, ask, confirm } = useSnapshotDelete<SavedSnapshot>(

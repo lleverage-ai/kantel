@@ -17,7 +17,7 @@ import {
 	sandboxOf,
 	shapesOf,
 } from "./sandbox-records.ts";
-import { after, allPages, type Context, historyPage, isCode, LIST_PAGE, type UiSandbox } from "./shared.ts";
+import { after, type Context, historyPage, isCode, LIST_PAGE, pagedList, type UiSandbox } from "./shared.ts";
 import { uploadFile } from "./upload.ts";
 
 /** Every sandbox of the account, `show` getting bounded incremental batches while further pages load. */
@@ -28,42 +28,26 @@ async function listSandboxes(
 	signal: AbortSignal | undefined,
 ): Promise<UiSandbox[]> {
 	const { api } = context;
+	const request = signal === undefined ? {} : { signal };
 	const view = (sandbox: Sandbox) => sandboxOf(sandbox, context);
-	// Publish on doubling page boundaries (1, 2, 4, 8, …) so rows beyond page 1 appear promptly while total
-	// intermediate list work stays O(n) rather than O(n * pages), reusing already-mapped rows across publishes.
-	const raw: Sandbox[] = [];
-	const mapped: UiSandbox[] = [];
-	let pages = 0;
-	let nextShow = 1;
 	let asked = false;
 	let names = Promise.resolve();
-	const mapUpTo = (items: readonly Sandbox[]): UiSandbox[] => {
-		while (mapped.length < items.length) mapped.push(view(items[mapped.length]!));
-		return mapped;
-	};
-	const sandboxes = await allPages(
-		(cursor) =>
-			api.listSandboxes(
-				{ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) },
-				signal === undefined ? {} : { signal },
-			),
-		(page, more) => {
-			raw.push(...page);
-			pages += 1;
-			if (show !== undefined && more && pages === nextShow) {
-				nextShow *= 2;
-				show([...mapUpTo(raw)]);
-			}
+	const { raw, mapped } = await pagedList({
+		read: (cursor) => api.listSandboxes({ account: accountId, all: true, limit: LIST_PAGE, ...after(cursor) }, request),
+		view,
+		show,
+		signal,
+		onPage: (page, more, flush) => {
 			const waiting = () => {
 				asked = true;
-				if (!more && show !== undefined) show([...mapUpTo(raw)]);
+				if (!more) flush();
 			};
 			names = names.then(() => learnNames(context, accountId, page, waiting, signal));
 		},
-	);
+	});
 	await names;
 	signal?.throwIfAborted();
-	return asked ? sandboxes.map(view) : mapUpTo(sandboxes);
+	return asked ? raw.map(view) : mapped();
 }
 
 /** What a create asks the API for. */

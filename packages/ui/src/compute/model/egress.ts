@@ -127,16 +127,16 @@ export interface EgressLogEntry extends EgressEntry {
 
 /**
  * Reads what has been logged since the last read, in no order, an entry perhaps twice; `newer` reads on from there. None
- * when too much has been to say: the log is read again.
+ * when too much has been to say: the log is read again. `signal` aborts the read.
  */
-export type ReadNewerEgress = () => Promise<
-	{ readonly items: readonly EgressLogEntry[]; readonly newer: ReadNewerEgress } | undefined
->;
+export type ReadNewerEgress = (
+	signal?: AbortSignal,
+) => Promise<{ readonly items: readonly EgressLogEntry[]; readonly newer: ReadNewerEgress } | undefined>;
 
 /** Part of an account's egress log. With a filter it may have few entries, or none, and still have `more`. */
 export interface EgressLogPage {
 	readonly items: readonly EgressLogEntry[];
-	readonly more?: () => Promise<EgressLogPage>;
+	readonly more?: (signal?: AbortSignal) => Promise<EgressLogPage>;
 	/** Reads what has been logged since, for Follow. Absent where Kantel can't say (an older one). */
 	readonly newer?: ReadNewerEgress;
 	/** It is all there is, whatever was asked for: another filter needs no other read. */
@@ -148,7 +148,7 @@ export interface EgressLogPage {
 export interface EgressSource {
 	get(sandboxId: string): Promise<SandboxEgress>;
 	/** The account's log, newest first, of the sandboxes the viewer may read: what `filters` leaves of it. */
-	log(accountId: string, filters: EgressLogFilters): Promise<EgressLogPage>;
+	log(accountId: string, filters: EgressLogFilters, signal?: AbortSignal): Promise<EgressLogPage>;
 	/** Replaces the sandbox's own grants; they apply to its next request. With `expected`, as for an environment's. */
 	setGrants(
 		sandboxId: string,

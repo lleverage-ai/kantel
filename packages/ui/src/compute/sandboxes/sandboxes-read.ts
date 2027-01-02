@@ -1,8 +1,8 @@
 // Reading an account's sandboxes for the Sandboxes page, with what the page changed shown until a read has it, and what
 // changed elsewhere read again as it does.
 
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLoad } from "../../primitives/load.ts";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { showInBatches, useLoad } from "../../primitives/load.ts";
 import {
 	FOLLOWED_LIST_POLL_MS,
 	type Sandbox,
@@ -37,23 +37,8 @@ function useListRead(source: SandboxesSource, accountId: string) {
 				reads.of.set(boxes, read);
 				return boxes;
 			};
-			let firstShown = false;
-			return answered(
-				await source.list(
-					accountId,
-					(soFar) => {
-						const next = answered(soFar);
-						// Show the first page urgently so rows appear at once; later pages yield to keep fetching and typing responsive.
-						if (!firstShown) {
-							firstShown = true;
-							show(next);
-						} else {
-							startTransition(() => show(next));
-						}
-					},
-					signal,
-				),
-			);
+			const showBatched = showInBatches<readonly Sandbox[]>((soFar) => show(answered(soFar)));
+			return answered(await source.list(accountId, showBatched, signal));
 		},
 		[source, accountId],
 		{ last: last?.sandboxes },

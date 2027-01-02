@@ -1690,7 +1690,7 @@ describe("snapshots", () => {
 		expect(asked.sort()).toEqual([`/v1/sandboxes/${one.id}`, `/v1/sandboxes/${two.id}`].sort());
 	});
 
-	it("shows a multi-page saved snapshots list's first page once and preserves row references when names are present", async () => {
+	it("shows a multi-page saved snapshots list in bounded incremental batches, preserves row references, and stops on abort", async () => {
 		const { api, fetchApi } = setup();
 		const made = await open(fetchApi);
 		const accountId = await personalAccount(made);
@@ -1698,23 +1698,70 @@ describe("snapshots", () => {
 		await api.service.idle();
 		await made.snapshots.save(sandbox.id, "golden");
 
+		let pagesFetched = 0;
+		let totalPages = 5;
 		const source = await open(async (input, init) => {
 			const url = new URL(input instanceof Request ? input.url : input, ORIGIN);
 			if (url.pathname !== "/v1/snapshots") return fetchApi(input, init);
+			init?.signal?.throwIfAborted();
+			pagesFetched += 1;
 			const at = Number(url.searchParams.get("cursor") ?? 0);
 			url.searchParams.delete("cursor");
 			const { items } = (await (await fetchApi(url, init)).json()) as { items: Record<string, unknown>[] };
 			return Response.json({
 				items: items.slice(0, 1).map((item) => ({ ...item, id: `${String(item.id)}_${at}` })),
-				...(at === 4 ? {} : { nextCursor: String(at + 1) }),
+				...(at === totalPages - 1 ? {} : { nextCursor: String(at + 1) }),
 			});
 		});
 
 		const shown: (readonly unknown[])[] = [];
 		const listed = await source.snapshots.saved(accountId, (soFar) => shown.push(soFar));
 		expect(listed).toHaveLength(5);
-		expect(shown.map((soFar) => soFar.length)).toEqual([1]);
-		expect(shown[0]?.[0]).toBe(listed[0]);
+		expect(shown.map((soFar) => soFar.length)).toEqual([1, 2, 4]);
+		for (const soFar of shown) for (const [at, item] of soFar.entries()) expect(item).toBe(listed[at]);
+
+		// Aborting after page 2 stops fetching pages 3..9.
+		totalPages = 9;
+		pagesFetched = 0;
+		const controller = new AbortController();
+		await expect(
+			source.snapshots.saved(
+				accountId,
+				(soFar) => {
+					if (soFar.length >= 2) controller.abort();
+				},
+				controller.signal,
+			),
+		).rejects.toThrow();
+		expect(pagesFetched).toBe(2);
+
+		// On an older gateway whose list omits sandboxName, aborting cancels per-sandbox name lookups too.
+		let nameFetches = 0;
+		const nameAbort = new AbortController();
+		const olderSource = await open(async (input, init) => {
+			const url = new URL(input instanceof Request ? input.url : input, ORIGIN);
+			if (url.pathname === "/v1/snapshots") {
+				const { items } = (await (await fetchApi(input, init)).json()) as { items: Record<string, unknown>[] };
+				return Response.json({
+					items: Array.from({ length: 12 }, (_, idx) => ({
+						...items[0],
+						id: `snap_old_${idx}`,
+						sandboxId: `sbx_old_${idx}`,
+						sandboxName: undefined,
+					})),
+				});
+			}
+			if (url.pathname.startsWith("/v1/sandboxes/sbx_old_")) {
+				nameFetches += 1;
+				init?.signal?.throwIfAborted();
+				if (nameFetches === 1) nameAbort.abort();
+				await new Promise((resolve) => setTimeout(resolve, 10));
+				init?.signal?.throwIfAborted();
+			}
+			return fetchApi(input, init);
+		});
+		await expect(olderSource.snapshots.saved(accountId, undefined, nameAbort.signal)).rejects.toThrow();
+		expect(nameFetches).toBeLessThan(12);
 	});
 
 	it("says what kind of sandbox a snapshot is of, for a link to its files, and refuses a folder that isn't there", async () => {
@@ -2445,6 +2492,72 @@ describe("egress", () => {
 		expect(page.items[0]?.at).toBe(14 * 1000 + 100);
 		expect(page.items.every((entry, idx) => idx === 0 || (page.items[idx - 1]?.at ?? 0) >= entry.at)).toBe(true);
 		expect(page.whole).toBe(true);
+	});
+
+	it("forwards AbortSignal to /v1/egress, more/newer pages, and legacy oneByOne workers", async () => {
+		const { api, fetchApi } = setup();
+		const seenSignals: (AbortSignal | null | undefined)[] = [];
+		let legacy = false;
+		let legacyCalls = 0;
+		const legacyAbort = new AbortController();
+		const source = await open(async (input, init) => {
+			const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, ORIGIN);
+			if (url.pathname === "/v1/egress") {
+				seenSignals.push(init?.signal);
+				init?.signal?.throwIfAborted();
+				if (legacy) return notFound();
+			}
+			if (legacy && /^\/v1\/sandboxes\/[^/]+\/egress$/.test(url.pathname)) {
+				legacyCalls += 1;
+				init?.signal?.throwIfAborted();
+				if (legacyCalls === 1) legacyAbort.abort();
+				await new Promise((resolve) => setTimeout(resolve, 10));
+				init?.signal?.throwIfAborted();
+			}
+			return fetchApi(input, init);
+		});
+		const accountId = await personalAccount(source);
+		const boxes = await Promise.all(
+			Array.from({ length: 12 }, (_, index) =>
+				source.sandboxes.create({ accountId, kind: "isolate", name: `abort-${index}` }),
+			),
+		);
+		await api.service.idle();
+		await api.service.recordEgress(
+			STUB_HOST_ID,
+			Array.from({ length: 105 }, (_, n) => ({
+				at: n + 1,
+				sandboxId: boxes[0]!.id,
+				method: "GET",
+				host: "api.example.com",
+				port: 443,
+				allowed: true,
+				swapped: [],
+				inspected: false,
+				bytesUp: 0,
+				bytesDown: 0,
+			})),
+		);
+
+		// 1. Direct /v1/egress log, more(), and newer() each forward the caller's AbortSignal.
+		seenSignals.length = 0;
+		const c1 = new AbortController();
+		const page = await source.egress.log(accountId, ALL, c1.signal);
+		expect(seenSignals[0]).toBe(c1.signal);
+
+		const cMore = new AbortController();
+		cMore.abort();
+		await expect(page.more?.(cMore.signal)).rejects.toThrow();
+
+		const cNewer = new AbortController();
+		cNewer.abort();
+		await expect(page.newer?.(cNewer.signal)).rejects.toThrow();
+
+		// 2. Legacy oneByOne stops launching remaining per-sandbox fetches once aborted.
+		legacy = true;
+		legacyCalls = 0;
+		await expect(source.egress.log(accountId, ALL, legacyAbort.signal)).rejects.toThrow();
+		expect(legacyCalls).toBeLessThan(boxes.length);
 	});
 });
 
