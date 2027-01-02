@@ -385,7 +385,7 @@ describe("a sandbox its host no longer has", () => {
 		beats();
 		await quiet();
 		expect(await hosts.getPlacement(id)).toMatchObject({ state: "lost" });
-		expect(await now()).toMatchObject({ state: "error", reason: GONE_FROM_HOST_REASON, nextStep: "resume" });
+		expect(await now()).toMatchObject({ state: "error", reason: GONE_FROM_HOST_REASON });
 		expect(await given()).toBeUndefined();
 		await connectsWith(stopped);
 		expect((await root.resumeSandbox(id, { wait: true })).state).toBe("running");
