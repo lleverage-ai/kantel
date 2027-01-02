@@ -4,7 +4,7 @@
  * `upgrades.ts` to carry out, and for `test/upgrade-outcomes.test.ts` to go through one by one.
  */
 import { upgradeOutcomeUnknown } from "@kantel/compute";
-import { isKantelError, type KantelError, placementError } from "@kantel/contracts";
+import { isKantelError, KantelError, placementError } from "@kantel/contracts";
 import { samePlacement } from "./placement-records.ts";
 import { HOST_FEATURES, type HostSize } from "./protocol.ts";
 import { type Candidate, isRefusal, type Placement, type PlacementRequest, place } from "./scheduler.ts";
@@ -128,6 +128,13 @@ export const upgradingBy = (
 	placement: PlacementRecord | undefined,
 	operationId: string,
 ): placement is PlacementRecord => placement?.tier === "isolate" && placement.upgrade?.operationId === operationId;
+
+/** Refuses what is to be sent for upgrade `operationId` once it isn't under way, or a rollback of it has begun. */
+export function requireUpgrading(latest: PlacementRecord | undefined, operationId: string): void {
+	const upgrade = upgradingBy(latest, operationId) ? latest.upgrade : undefined;
+	if (upgrade !== undefined && upgrade.rollingBack !== true && upgrade.settling === undefined) return;
+	throw new KantelError("conflict", "The upgrade was undone meanwhile");
+}
 
 /**
  * How many upgrades that didn't happen a placement remembers (`upgradesOver`): far more than can fail while the gateway

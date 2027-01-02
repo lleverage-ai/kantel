@@ -542,14 +542,21 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 	return {
 		accept: (socket) => hub.accept(hostId, socket),
 		async openPort(sandboxId, port, sink) {
-			const stream = await reliable.hub.openPort(hostId, sandboxId, port, {
+			const counted: PortSink = {
 				...sink,
 				data(bytes) {
 					used(sandboxId);
 					sink.data(bytes);
 				},
 				end: (reason) => sink.end(reason),
-			});
+			};
+			// Its client was sent here by where the sandbox was then. Once the host has been waited for, the control plane, which
+			// took its hello, says whether it still is. One from before it could says nothing.
+			const onSend = async (waited: boolean) => {
+				if (!waited || (await ask<boolean | undefined>("placedOn", sandboxId)) !== false) return;
+				throw new KantelError("not_found", "The sandbox's host no longer has it");
+			};
+			const stream = await reliable.hub.openPort(hostId, sandboxId, port, counted, { onSend });
 			used(sandboxId);
 			return {
 				...stream,

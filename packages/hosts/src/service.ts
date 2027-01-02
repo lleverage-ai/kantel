@@ -28,7 +28,7 @@ import type { FileOpenParams, OpenedFile, PortSink, PortStream } from "./hub-str
 import { createJoining, type Joining } from "./joining.ts";
 import { createLeftCopies, type LeftCopies } from "./left-copies.ts";
 import { createMoves, type Moves } from "./moves.ts";
-import { createPlacementRecords, type SpokenOn } from "./placement-records.ts";
+import { createPlacementRecords, isPlaced, type SandboxAt, type SpokenOn } from "./placement-records.ts";
 import { createPlacing, type Placing } from "./placing.ts";
 import { type HostHello, HostMethods, SANDBOX_MEMORY_KIND } from "./protocol.ts";
 import type { HostReleases } from "./releases.ts";
@@ -149,14 +149,15 @@ export interface HostsService
 		Pick<Moves, "move" | "planMove" | "settleMove"> &
 		Pick<LeftCopies, "fence" | "placedOnHost"> & {
 			/**
-			 * Any other method of a sandbox, on its host: stop, resume, exec, files, snapshots. `hostId` is that host where the
-			 * caller has just read it, and that it hasn't said the sandbox is gone: neither is read again, unless the call waits.
+			 * Any other method of a sandbox, on its host: stop, resume, exec, files, snapshots. `placed` is its placement where
+			 * the caller has just read it (`placement`), not read again unless something has been waited for since: the call is
+			 * sent for that alone. `hostId` is its host, from one that has read no more.
 			 */
 			call<T = unknown>(
 				sandboxId: string,
 				method: string,
 				params?: object,
-				options?: CallOptions & { readonly hostId?: string },
+				options?: CallOptions & SandboxAt,
 			): Promise<T>;
 			/**
 			 * Deletes it where it is placed. With no placement, `not_found`, unless `options.hostId` names the host the compute
@@ -176,14 +177,13 @@ export interface HostsService
 			openPort(sandboxId: string, port: number, sink: PortSink): Promise<PortStream>;
 			/**
 			 * Opens a file of the sandbox as a stream on its host (`HostHub.openFile`). Not relayed between gateway replicas:
-			 * `not_supported` when the host is connected to another one. `hostId`, when the caller just read it, skips looking
-			 * up placement again.
+			 * `not_supported` when the host is connected to another one. `at` as `call` has it.
 			 */
 			openFile(
 				sandboxId: string,
 				params: Omit<FileOpenParams, "sandboxId">,
 				sink: PortSink,
-				hostId?: string,
+				at?: SandboxAt,
 			): Promise<OpenedFile>;
 			/** Whether a host's files stream through this gateway: its link is here, not another replica's. */
 			streamsHere(hostId: string): boolean;
@@ -388,6 +388,10 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			if (located === undefined) throw new KantelError("not_found", "This host is revoked");
 			return located.answer;
 		},
+		async placedOn(hostId, sandboxId) {
+			const placement = await store.getPlacement(sandboxId);
+			return placement !== undefined && isPlaced(placement, { hostId });
+		},
 		onUsage: usageTicks.onUsage,
 		onDisconnected(hostId) {
 			log(`[hosts] host ${hostId} disconnected`);
@@ -417,6 +421,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		},
 		onWelcomed(hostId) {
 			returning.welcomed(hostId);
+			records.hostWelcomed(hostId);
 			reports.onWelcomed(hostId);
 			copies.onWelcomed(hostId);
 			if (compute.link?.hostConnection !== undefined) report(compute.link.hostConnection(hostId, true));
@@ -487,7 +492,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			? linkOf(hostId)?.connection
 			: (known ?? (await store.getHost(hostId)))?.connection,
 	});
-	const records = createPlacementRecords({ store, clock });
+	const records = createPlacementRecords({ store, clock, connectedHere: (hostId) => local.connected(hostId) });
 	const { hostOf, placementOf, applyReport } = records;
 
 	// Copies still to be deleted on their hosts, and lost hosts' fences (`left-copies.ts`).
@@ -657,9 +662,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			delete: deleteSandbox,
 			fence: copies.fence,
 			placedOnHost: copies.placedOnHost,
-			placement(sandboxId) {
-				return store.getPlacement(sandboxId);
-			},
+			placement: records.placement,
 			ask: reports.ask,
 			openPort: calls.openPort,
 			openFile: calls.openFile,

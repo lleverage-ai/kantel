@@ -17,7 +17,14 @@
 import { HostCallError } from "./host-call-error.ts";
 import type { HostHub } from "./hub.ts";
 import { beforeSend, type CallOptions, UNKNOWN_OPERATION } from "./hub-calls.ts";
-import { OPEN_TIMEOUT_MS, type OpenedFile, type OpenOptions, type PortSink, type PortStream } from "./hub-streams.ts";
+import {
+	type FileOpenParams,
+	OPEN_TIMEOUT_MS,
+	type OpenedFile,
+	type OpenOptions,
+	type PortSink,
+	type PortStream,
+} from "./hub-streams.ts";
 import {
 	FILE_STREAM_FRAME_MAX_BYTES,
 	FILE_STREAM_FRAMES_MAX,
@@ -143,11 +150,16 @@ export interface HostCallOptions extends CallOptions {
 	readonly onAskAgain?: () => Promise<boolean>;
 	/**
 	 * Right before each send, which it refuses by throwing: `waited` where the host may have said hello since the call was
-	 * made, as what its caller read before then may no longer hold.
+	 * made, as what its caller read before then may no longer hold; `again` where it was sent before, and went unanswered.
 	 */
-	readonly onSend?: (waited: boolean) => Promise<void>;
+	readonly onSend?: (waited: boolean, again: boolean) => Promise<void>;
 	/** Sent now or never, and never asked again: a call that must not reach its host once its caller has let go of it. */
 	readonly once?: true;
+}
+
+/** As `HostCallOptions.onSend`, before each try at opening a stream. */
+export interface HostOpenOptions {
+	readonly onSend?: HostCallOptions["onSend"];
 }
 
 /** What says whether a host is expected back. */
@@ -156,7 +168,15 @@ export interface HostSeen {
 	readonly lastSeenAt?: number;
 }
 
-export interface ReliableHub extends HostHub {
+export interface ReliableHub extends Omit<HostHub, "openPort" | "openFile"> {
+	openPort(
+		hostId: string,
+		sandboxId: string,
+		port: number,
+		sink: PortSink,
+		opening?: HostOpenOptions,
+	): Promise<PortStream>;
+	openFile(hostId: string, params: FileOpenParams, sink: PortSink, opening?: HostOpenOptions): Promise<OpenedFile>;
 	call<T = unknown>(hostId: string, method: string, params: unknown, options?: HostCallOptions): Promise<T>;
 	/** Whether a call to the host is worth making now: it is connected, or dropped moments ago and is expected back. */
 	expected(hostId: string, seen: HostSeen): boolean;
@@ -337,7 +357,7 @@ export function createReliableHub(
 		{ onAskAgain, onSend, once, ...callOptions }: HostCallOptions = {},
 	): Promise<T> => {
 		if (waitMs <= 0 || once === true) {
-			if (onSend !== undefined) await beforeSend(onSend(false), callOptions.signal);
+			if (onSend !== undefined) await beforeSend(onSend(false, false), callOptions.signal);
 			return hub.call<T>(hostId, method, params, callOptions);
 		}
 		const replay = replayOf(method);
@@ -366,7 +386,7 @@ export function createReliableHub(
 					if (wanted === undefined || (!wanted && run === undefined)) throw lost;
 				}
 				if (onSend !== undefined) {
-					await beforeSend(onSend(waited), signal).catch((error: unknown) => {
+					await beforeSend(onSend(waited, lost !== undefined), signal).catch((error: unknown) => {
 						throw lost ?? (signal.aborted ? ends.over(false) : error);
 					});
 				}
@@ -434,6 +454,7 @@ export function createReliableHub(
 	const open = async <S>(
 		hostId: string,
 		sink: PortSink,
+		onSend: HostOpenOptions["onSend"],
 		attempt: (sink: PortSink, opening: OpenOptions) => Promise<S>,
 		close: (opened: S) => void,
 	): Promise<S> => {
@@ -441,9 +462,15 @@ export function createReliableHub(
 		const ends = limited("Opening the stream", OPEN_TIMEOUT_MS);
 		const { signal } = ends;
 		const again = between(hostId, deadline, signal);
+		let waited = !hub.connected(hostId);
 		try {
 			await reached(hostId, signal, OPEN_TIMEOUT_MS);
-			for (let unanswered = 0; ; ) {
+			for (let unanswered = 0; ; waited = true) {
+				if (onSend !== undefined) {
+					await beforeSend(onSend(waited, unanswered > 0), signal).catch((error: unknown) => {
+						throw signal.aborted ? ends.over(false) : error;
+					});
+				}
 				const left = deadline - Date.now();
 				if (left <= 0 || signal.aborted) throw ends.over(false);
 				let early: ((sink: PortSink) => void)[] | undefined = [];
@@ -506,17 +533,19 @@ export function createReliableHub(
 			call,
 			reached: (hostId) => reached(hostId),
 			expected: (hostId, seen) => hub.connected(hostId) || now() < until(hostId, seen),
-			openPort: (hostId, sandboxId, port, sink): Promise<PortStream> =>
-				open(
+			openPort: (hostId, sandboxId, port, sink, { onSend } = {}) =>
+				open<PortStream>(
 					hostId,
 					sink,
+					onSend,
 					(each, opening) => hub.openPort(hostId, sandboxId, port, each, opening),
 					(opened) => opened.close(),
 				),
-			openFile: (hostId, params, sink): Promise<OpenedFile> =>
-				open(
+			openFile: (hostId, params, sink, { onSend } = {}) =>
+				open<OpenedFile>(
 					hostId,
 					sink,
+					onSend,
 					(each, opening) => hub.openFile(hostId, params, each, opening),
 					(opened) => opened.stream.close(),
 				),

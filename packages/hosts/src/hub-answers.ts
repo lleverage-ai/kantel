@@ -53,6 +53,11 @@ export interface HubAnswersOptions {
 	 */
 	bucketSource?(hostId: string, sandboxId: string, bucketSourceId: string): Promise<HostBucketSource | undefined>;
 	/**
+	 * Whether the sandbox is placed on `hostId` now, and may be sent what is for it (`requirePlaced`): asked by whoever
+	 * holds the host's link elsewhere (`link-holder.ts`), which has no placements to read.
+	 */
+	placedOn?(hostId: string, sandboxId: string): Promise<boolean>;
+	/**
 	 * A host's `disk.locate`: where the version is, and a grant to fetch it naming `hostId`. A `KantelError` it throws
 	 * (`not_found`, `not_supported`, `invalid`) is answered with its code and message, anything else `unavailable`.
 	 * Absent, every call is answered `unsupported`.

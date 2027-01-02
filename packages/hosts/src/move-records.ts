@@ -24,6 +24,12 @@ export const switchedBy = (placement: PlacementRecord | undefined, operationId: 
 	placement.moved.operationId === operationId &&
 	placement.hostId !== placement.moved.from;
 
+/** Refuses what is to be sent for move `operationId` once it isn't under way, or a rollback of it has begun. */
+export function requireMoving(latest: PlacementRecord | undefined, operationId: string): void {
+	if (movingBy(latest, operationId) && latest.move?.rollingBack !== true && latest.move?.settling === undefined) return;
+	throw new KantelError("conflict", "The move was undone meanwhile");
+}
+
 /** One move, by the sandbox it is of and Kantel's ID for it. */
 export interface MoveId {
 	readonly sandboxId: string;

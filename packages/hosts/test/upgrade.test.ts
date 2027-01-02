@@ -2297,6 +2297,25 @@ describe("an upgrade to another host, its gateway slow or its store failing at a
 		},
 	);
 
+	it("its files are sent nowhere once it is undone as the host they go to was away", async () => {
+		const { service, store, first, other, id, whole } = await copying(false);
+		const sent: string[] = [];
+		first.hold = async (method, when) => {
+			if (method !== "sandbox.files.read" || when !== "before") return;
+			first.hold = undefined;
+			await store.updatePlacement(id, ({ upgrade, ...latest }) => ({
+				...latest,
+				upgrade: upgrade && { ...upgrade, rollingBack: true },
+			}));
+			service.hub.disconnect(other.hostId, 1001, "gone");
+			await other.connect();
+			other.hold = async (method) => void sent.push(method);
+		};
+		await expect(service.sandboxes.upgrade(id, { operationId: "upg_1" })).rejects.toThrow("undone meanwhile");
+		expect(new Set(sent)).toEqual(new Set(["sandbox.delete"]));
+		expect(await whole()).toBe("isolate");
+	});
+
 	it("its extraction late on a host that takes what is for any placement, finds nothing in the next one's microVM", async () => {
 		const { service, time, other, id, whole, workOn } = await copying(true);
 		other.takesAnyPlacements = true;

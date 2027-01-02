@@ -2,27 +2,44 @@
  * How the compute API's backend (`backend.ts`) asks a sandbox's host: where the sandbox is, what that host can do, and
  * the call itself. It needs the hosts service, and keeps nothing.
  */
-import { goneFromHost } from "@kantel/compute";
+import type { BackendPlaced } from "@kantel/compute";
 import { base64ToBytes, bytesToBase64, KantelError, placementError } from "@kantel/contracts";
 import { beforeSend, type CallOptions } from "./hub-calls.ts";
+import { isPlaced, requirePlaced, type SandboxAt } from "./placement-records.ts";
 import type { SandboxTier } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
 import type { PlacementRecord } from "./store.ts";
 
-export interface BackendCallOptions extends Pick<CallOptions, "signal" | "timeoutMs" | "onEvent"> {
-	/** The sandbox's host, when the caller just read it, with the sandbox there: skips looking up placement again. */
-	readonly hostId?: string;
-}
+/** With where the sandbox is, when the caller has read it: skips looking up placement again. */
+export interface BackendCallOptions extends Pick<CallOptions, "signal" | "timeoutMs" | "onEvent">, SandboxAt {}
 
 /** Where a sandbox's placement says it is, as a backend routing its calls is told (`RoutedBackendOptions.hostOf`). */
-export const hostOfPlacement = (placement: Pick<PlacementRecord, "hostId" | "state"> | undefined) =>
-	placement === undefined ? undefined : { hostId: placement.hostId, gone: placement.state === "lost" };
+export const hostOfPlacement = (
+	placement: (BackendPlaced & Pick<PlacementRecord, "state" | "fenced">) | undefined,
+): { readonly hostId: string; readonly gone: boolean; readonly placed: BackendPlaced } | undefined =>
+	placement === undefined
+		? undefined
+		: {
+				hostId: placement.hostId,
+				gone: !isPlaced(placement, placement),
+				placed: placement,
+			};
+
+/** A sandbox as its placement was read: what it is, where, and that placement, for what is then sent by it. */
+export interface SandboxRead {
+	readonly tier: SandboxTier;
+	readonly hostId: string;
+	readonly placed: PlacementRecord;
+}
 
 export interface BackendCalls {
 	/** A call relayed to the sandbox's host. */
 	call<T>(sandboxId: string, method: string, params?: object, options?: BackendCallOptions): Promise<T>;
-	/** The sandbox's type and host; `not_found` for one on no host, or whose host no longer has it (`goneFromHost`). */
-	tierOf(sandboxId: string, signal?: AbortSignal): Promise<{ tier: SandboxTier; hostId: string }>;
+	/**
+	 * The sandbox's type and host, and the placement read, for the call it is read for; `not_found` for one on no host, or
+	 * whose host no longer has it (`goneFromHost`).
+	 */
+	tierOf(sandboxId: string, signal?: AbortSignal): Promise<SandboxRead>;
 	/** What the host reports doing beyond protocol 1 (`HOST_FEATURES`). */
 	featuresOf(hostId: string): Promise<readonly string[]>;
 	/** Where the sandbox is placed now, if anywhere. */
@@ -74,16 +91,15 @@ export function createBackendCalls({
 	const call = <T>(sandboxId: string, method: string, params: object = {}, options: BackendCallOptions = {}) =>
 		hosts.sandboxes.call<T>(sandboxId, method, params, options);
 
-	async function tierOf(sandboxId: string, signal?: AbortSignal): Promise<{ tier: SandboxTier; hostId: string }> {
+	async function tierOf(sandboxId: string, signal?: AbortSignal): Promise<SandboxRead> {
 		if (signal?.aborted) throw new KantelError("aborted", "The call was aborted");
 		const placement = await beforeSend(hosts.sandboxes.placement(sandboxId), signal).catch((error: unknown) => {
 			if (signal?.aborted) throw new KantelError("aborted", "The call was aborted");
 			throw error;
 		});
 		if (placement === undefined) throw new KantelError("not_found", "No such sandbox on any host");
-		// Nor is it on one that said it has nothing of it: what is then sent to the host named here goes unchecked again.
-		if (placement.state === "lost") throw goneFromHost();
-		return { tier: placement.tier, hostId: placement.hostId };
+		requirePlaced(placement, placement);
+		return { tier: placement.tier, hostId: placement.hostId, placed: placement };
 	}
 
 	/** What the host reports doing beyond protocol 1 (`HOST_FEATURES`). */

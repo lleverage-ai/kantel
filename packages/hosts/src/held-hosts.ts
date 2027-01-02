@@ -330,6 +330,8 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 				return hooks.signing?.(hostId, first);
 			case "bucketSource":
 				return hooks.bucketSource?.(hostId, first, second);
+			case "placedOn":
+				return hooks.placedOn?.(hostId, first);
 			case "diskLocate":
 				return hooks.diskLocate?.(hostId, params[0] as HostDiskLocateParams);
 		}

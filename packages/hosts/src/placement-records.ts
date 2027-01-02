@@ -2,6 +2,7 @@
  * The registry's records as they are read for a call (`not_found` without one), and a placement as its host reports it:
  * what a report changes of one, and nothing else, is decided here.
  */
+import { type BackendPlaced, goneFromHost } from "@kantel/compute";
 import { type Clock, KantelError } from "@kantel/contracts";
 import type { HostSandbox } from "./protocol.ts";
 import { hostSizeNamed } from "./scheduler.ts";
@@ -48,8 +49,45 @@ export const madeFor = (placement: PlacementRecord, sandbox: { readonly admissio
 	sandbox.admission === placement.admission;
 
 /** Whether a placement is still the one read as `read`: on that host, by the name it was admitted with, and then. */
-export const samePlacement = (latest: PlacementRecord, read: PlacementRecord): boolean =>
+export const samePlacement = (latest: PlacementRecord, read: BackendPlaced): boolean =>
 	latest.hostId === read.hostId && latest.createdAt === read.createdAt && latest.admission === read.admission;
+
+/**
+ * What a call to a sandbox's host is made for: its placement as the caller read it, or, from one that has read no more,
+ * the host alone. `waited`: the caller has waited for something since (the rest of a file, its reader), so its host may
+ * have said hello.
+ */
+export interface SandboxAt {
+	readonly hostId?: string;
+	readonly placed?: BackendPlaced;
+	readonly waited?: boolean;
+}
+
+/**
+ * Refuses what is to be sent of a sandbox to the host `at` names, unless its placement as it is now (`latest`) is the one
+ * it is sent for: there, by that admission, neither lost there nor held by a lost host's fence. `asks`: one that only asks
+ * whether the host has it, which a lost one's is asked too. The one rule for whatever is sent of a placed sandbox.
+ */
+export function requirePlaced(
+	latest: PlacementRecord | undefined,
+	at: Pick<BackendPlaced, "hostId"> & Partial<BackendPlaced>,
+	asks = false,
+): asserts latest is PlacementRecord {
+	if (latest === undefined) throw new KantelError("not_found", "No such sandbox");
+	if (latest.hostId !== at.hostId) {
+		throw new KantelError("unavailable", "The sandbox moved to another host meanwhile; try again");
+	}
+	if (at.createdAt !== undefined && !samePlacement(latest, { ...at, createdAt: at.createdAt })) {
+		throw new KantelError("unavailable", "The sandbox was made again meanwhile; try again");
+	}
+	if (!asks && !isPlaced(latest, latest)) throw goneFromHost();
+}
+
+/** Whether a placement is on a host that has the sandbox, as far as is known: neither lost there nor held by a fence. */
+export const isPlaced = (
+	placement: Pick<PlacementRecord, "hostId" | "state" | "fenced">,
+	{ hostId }: { readonly hostId: string },
+): boolean => placement.hostId === hostId && placement.state !== "lost" && placement.fenced === undefined;
 
 /** The connection a host is on as it is asked, for its answer to be said on. `known` is its record, just read. */
 export type SpokenOn = (hostId: string, known?: HostRecord) => Promise<SaidOn>;
@@ -57,11 +95,30 @@ export type SpokenOn = (hostId: string, known?: HostRecord) => Promise<SaidOn>;
 export interface PlacementRecordsOptions {
 	readonly store: HostStore;
 	readonly clock: Clock;
+	/** Whether a host is connected to this replica, which then hears each hello it is welcomed for (`hostWelcomed`). */
+	readonly connectedHere: (hostId: string) => boolean;
 }
 
 export interface PlacementRecords {
 	hostOf(hostId: string): Promise<HostRecord>;
 	placementOf(sandboxId: string): Promise<PlacementRecord>;
+	/** A sandbox's placement, as `sendsBy` takes it: what its host says in a hello from then on is known to be newer. */
+	placement(sandboxId: string): Promise<PlacementRecord | undefined>;
+	/** A moment among the hellos hosts are welcomed for here, for `sendsBy`. */
+	moment(): number;
+	/** When `read` was read (`placement`): never, of a record read any other way. */
+	readAt(read: object): number | undefined;
+	hostWelcomed(hostId: string): void;
+	/**
+	 * `HostCallOptions.onSend` for what is sent of a sandbox to a host: has `stands` refuse it by the placement as it is
+	 * then, read right before the send. That is read only once the host may have said hello since its caller read it, or
+	 * decided on it: where the call waited for it to be back, or it was welcomed here `since`. One connected to another
+	 * replica may have been welcomed there, so its is read wherever the caller `waited`.
+	 */
+	sendsBy(
+		sent: { readonly sandboxId: string; readonly hostId: string; readonly since: number; readonly waited?: boolean },
+		stands: (latest: PlacementRecord | undefined) => void,
+	): (waited: boolean) => Promise<void>;
 	/**
 	 * Applies a host's report of a sandbox, said `on` that connection, to `read`, its placement as read for it, as that is
 	 * now: false where it may change nothing any more. With `heeded` false, its caller doesn't go by that, and the
@@ -88,7 +145,7 @@ export interface PlacementRecords {
 }
 
 export function createPlacementRecords(options: PlacementRecordsOptions): PlacementRecords {
-	const { store, clock } = options;
+	const { store, clock, connectedHere } = options;
 
 	const hostOf = async (hostId: string): Promise<HostRecord> => {
 		const host = await store.getHost(hostId);
@@ -96,10 +153,33 @@ export function createPlacementRecords(options: PlacementRecordsOptions): Placem
 		return host;
 	};
 
+	/** How many times a host here was welcomed, and which of those was each host's last. */
+	let welcomes = 0;
+	const welcomed = new Map<string, number>();
+	const reads = new WeakMap<object, number>();
+
+	const placement = async (sandboxId: string): Promise<PlacementRecord | undefined> => {
+		const at = welcomes;
+		const read = await store.getPlacement(sandboxId);
+		if (read !== undefined) reads.set(read, at);
+		return read;
+	};
+
 	const placementOf = async (sandboxId: string): Promise<PlacementRecord> => {
-		const placement = await store.getPlacement(sandboxId);
-		if (placement === undefined) throw new KantelError("not_found", "No such sandbox");
-		return placement;
+		const read = await placement(sandboxId);
+		if (read === undefined) throw new KantelError("not_found", "No such sandbox");
+		return read;
+	};
+
+	const sendsBy: PlacementRecords["sendsBy"] = (sent, stands) => async (waited) => {
+		const { sandboxId, hostId, since } = sent;
+		const heardSince = (at: number) => (welcomed.get(hostId) ?? 0) > at;
+		if (!waited && !heardSince(since) && (sent.waited !== true || connectedHere(hostId))) return;
+		// Again where the host says hello as it is read: what is sent then goes to a host that has said otherwise since.
+		for (let at = -1; at < 0 || heardSince(at); ) {
+			at = welcomes;
+			stands(await store.getPlacement(sandboxId));
+		}
 	};
 
 	/**
@@ -139,5 +219,18 @@ export function createPlacementRecords(options: PlacementRecordsOptions): Placem
 			return { ...asReported(placement, sandbox, host, clock.now()), updatedAt: clock.now() };
 		});
 
-	return { hostOf, placementOf, applyReport, settle };
+	return {
+		hostOf,
+		placement,
+		placementOf,
+		moment: () => welcomes,
+		readAt: (read) => reads.get(read),
+		hostWelcomed(hostId) {
+			welcomes += 1;
+			welcomed.set(hostId, welcomes);
+		},
+		sendsBy,
+		applyReport,
+		settle,
+	};
 }

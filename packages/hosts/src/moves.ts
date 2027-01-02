@@ -13,7 +13,14 @@ import type { HostRoom } from "./host-room.ts";
 import type { LeftCopies } from "./left-copies.ts";
 import { createMoveCopies } from "./move-copies.ts";
 import type { MoveMemoryWay } from "./move-memory.ts";
-import { createMoveRecords, type MoveId, moveLiveVersion, movingBy, switchedBy } from "./move-records.ts";
+import {
+	createMoveRecords,
+	type MoveId,
+	moveLiveVersion,
+	movingBy,
+	requireMoving,
+	switchedBy,
+} from "./move-records.ts";
 import { createMoveTargets, type MovePlanHost, type MovePlanInput, type MoveTarget } from "./move-targets.ts";
 import { asReported, type PlacementRecords } from "./placement-records.ts";
 import type { SandboxPlacement } from "./placing.ts";
@@ -85,7 +92,7 @@ export interface MovesOptions {
 	readonly store: HostStore;
 	readonly hub: Pick<ReliableHub, "connected" | "reached">;
 	readonly onHost: OnHost;
-	readonly records: Pick<PlacementRecords, "hostOf" | "placementOf">;
+	readonly records: Pick<PlacementRecords, "hostOf" | "placementOf" | "sendsBy" | "moment">;
 	readonly room: Pick<HostRoom, "reservedOn" | "reserve">;
 	readonly copies: Pick<LeftCopies, "cleanUpSource" | "oweCleanup">;
 	readonly compute: LinkedCompute;
@@ -153,7 +160,7 @@ function requireBoots(target: HostRecord, input: Pick<MoveSandboxInput, "start">
 
 export function createMoves(options: MovesOptions): Moves {
 	const { store, onHost, clock, log } = options;
-	const { placementOf } = options.records;
+	const { placementOf, sendsBy, moment } = options.records;
 	const { reserve } = options.room;
 	const { cleanUpSource, oweCleanup } = options.copies;
 	const { clearMove, moveOn, rollBack, movedTo, settleMove } = createMoveRecords(options);
@@ -338,15 +345,17 @@ export function createMoves(options: MovesOptions): Moves {
 			},
 			target,
 		);
+		const since = moment();
 		await moveOn(chosen, (move) => ({ ...move, phase: "start" }));
 		input.onStarting?.(target.id);
 		const boot = input.start(target.facts?.features ?? []);
 		// With its memory, resumed from it (a start boots on the disk, its memory dropped).
+		const sent = { sandboxId, hostId: target.id, since };
 		const started = await onHost<HostSandbox>(
 			target.id,
 			intended.memory === true ? HostMethods.resume : HostMethods.start,
 			{ sandboxId, ...boot.params },
-			undefined,
+			{ onSend: sendsBy(sent, (latest) => requireMoving(latest, operationId)) },
 			target,
 		);
 		return { started, mounts: boot.mounts?.(started) };

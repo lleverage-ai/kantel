@@ -5,7 +5,7 @@
 import { KantelError } from "@kantel/contracts";
 import { DISK_COPY_TIMEOUT_MS } from "./checked-calls.ts";
 import { hostWasAway } from "./host-errors.ts";
-import { type MoveId, moveLiveVersion, movingBy } from "./move-records.ts";
+import { type MoveId, moveLiveVersion, requireMoving } from "./move-records.ts";
 import type { MovesOptions } from "./moves.ts";
 import {
 	HOST_FEATURES,
@@ -76,10 +76,20 @@ function copyMoved(
 export function createMoveCopies(
 	options: Pick<
 		MovesOptions,
-		"store" | "hub" | "onHost" | "compute" | "moveReconnectWaitMs" | "closing" | "pauseUnlessClosed" | "clock" | "log"
+		| "store"
+		| "hub"
+		| "onHost"
+		| "records"
+		| "compute"
+		| "moveReconnectWaitMs"
+		| "closing"
+		| "pauseUnlessClosed"
+		| "clock"
+		| "log"
 	>,
 ) {
 	const { store, hub, onHost, compute, closing, pauseUnlessClosed, clock, log } = options;
+	const { sendsBy, moment } = options.records;
 	const moveReconnectWaitMs = options.moveReconnectWaitMs ?? MOVE_RECONNECT_WAIT_MS;
 
 	/**
@@ -184,8 +194,8 @@ export function createMoveCopies(
 	 * renewed), when its host's connection goes as it waits (`hostWasAway`). The host carries the copy on past its
 	 * connection, and the same call again answers it: an export the version it made, an import its fetch under way
 	 * or done, a stop fenced on the first copy the sandbox stopped. Only while the host is back within
-	 * `moveReconnectWaitMs`, within the call's own time from its first send, and the move is still this one with no
-	 * rollback begun (`moveOn`'s test), and never once the service closes; any other failure is the call's own.
+	 * `moveReconnectWaitMs`, within the call's own time from its first send, and never once the service closes; any other
+	 * failure is the call's own. Each send is refused once the move isn't under way (`requireMoving`).
 	 * The call's time is `DISK_COPY_TIMEOUT_MS`, but an import on a host that reports its fetches' bytes
 	 * (`HOST_FEATURES.fetchBytes`), which goes on while its fetch moves (`watchCopy`), within
 	 * `MOVE_COPY_CEILING_MS`.
@@ -198,6 +208,10 @@ export function createMoveCopies(
 		known?: HostRecord,
 	): Promise<T> => {
 		const first = clock.now();
+		// Its caller has just written how far the move is, or waited (to stop it, for its host) since: this copy's own sends may
+		// be far apart.
+		const since = moment();
+		const stands = (latest: PlacementRecord | undefined) => requireMoving(latest, operationId);
 		// An import on a host that reports its fetches' bytes is waited for while its fetch moves.
 		const watched =
 			method === HostMethods.sandboxImport && known?.facts?.features?.includes(HOST_FEATURES.fetchBytes) === true;
@@ -214,6 +228,7 @@ export function createMoveCopies(
 						await params(),
 						{
 							timeoutMs: Math.max(1, until - clock.now()),
+							onSend: sendsBy({ sandboxId, hostId, since, waited: true }, stands),
 							...(stall === undefined ? {} : { signal: stall.signal }),
 						},
 						known,
@@ -231,14 +246,6 @@ export function createMoveCopies(
 						if (clock.now() >= back || closing.signal.aborted || stalled()) throw error;
 						await pauseUnlessClosed(MOVE_RECONNECT_POLL_MS);
 					} while (!hub.connected(hostId));
-					const latest = await store.getPlacement(sandboxId);
-					if (
-						!movingBy(latest, operationId) ||
-						latest?.move?.rollingBack === true ||
-						latest?.move?.settling !== undefined
-					) {
-						throw new KantelError("conflict", "The move was undone meanwhile");
-					}
 					log(`[hosts] the move of ${sandboxId}'s ${method} on host ${hostId} lost its answer; sent again`);
 				}
 			}

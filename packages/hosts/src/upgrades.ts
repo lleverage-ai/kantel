@@ -10,7 +10,7 @@ import type { ReliableHub } from "./host-calls.ts";
 import { unanswered } from "./host-errors.ts";
 import type { HostRoom } from "./host-room.ts";
 import type { LeftCopies } from "./left-copies.ts";
-import type { PlacementRecords } from "./placement-records.ts";
+import { type PlacementRecords, requirePlaced } from "./placement-records.ts";
 import type { CreateSandboxInput, SandboxPlacement } from "./placing.ts";
 import { shapeIn } from "./placing-choice.ts";
 import { HostMethods, type HostSandbox, needsEgressPolicy } from "./protocol.ts";
@@ -18,7 +18,7 @@ import { enforcesPolicy, sane, supportsGitSigning } from "./reported-host.ts";
 import { type Candidate, isRefusal, type Placement, place } from "./scheduler.ts";
 import type { HostRecord, HostStore } from "./store.ts";
 import { createParams, createUpgradeCopies } from "./upgrade-copies.ts";
-import { mayMoveInstead, messageOf, moveTarget, nameOf, ownHost } from "./upgrade-outcomes.ts";
+import { mayMoveInstead, messageOf, moveTarget, nameOf, ownHost, requireUpgrading } from "./upgrade-outcomes.ts";
 import { createUpgradeRecords, type Upgrading, unsure } from "./upgrade-records.ts";
 
 /**
@@ -38,7 +38,7 @@ export interface UpgradesOptions {
 	readonly store: HostStore;
 	readonly hub: Pick<ReliableHub, "connected">;
 	readonly onHost: OnHost;
-	readonly records: Pick<PlacementRecords, "placementOf" | "settle">;
+	readonly records: Pick<PlacementRecords, "placementOf" | "settle" | "sendsBy" | "moment">;
 	readonly room: Pick<HostRoom, "reservedOn" | "reserve">;
 	readonly copies: Pick<LeftCopies, "cleanUpSource" | "oweCleanup">;
 	/** How long a gateway's claim on rolling one back lasts. */
@@ -73,7 +73,7 @@ export interface Upgrades {
 
 export function createUpgrades(options: UpgradesOptions): Upgrades {
 	const { store, hub, onHost, log } = options;
-	const { placementOf } = options.records;
+	const { placementOf, sendsBy, moment } = options.records;
 	const { reservedOn, reserve } = options.room;
 	const upgradeTimeoutMs = options.upgradeTimeoutMs ?? DISK_COPY_TIMEOUT_MS;
 	// What its placement keeps of an upgrade (`upgrade-records.ts`), and one whose files move (`upgrade-copies.ts`).
@@ -101,6 +101,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		const { sandboxId, input, snapshot } = upgrading;
 		const { operationId } = input;
 		const own = here.host;
+		const since = moment();
 		const intent = await intend(upgrading, here, "host");
 		reserve(own.id, here.size.memoryMiB, here.size.diskGiB);
 		let made: HostSandbox;
@@ -109,7 +110,13 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 				own.id,
 				HostMethods.upgrade,
 				{ ...createParams(upgrading, here, nameOf(intent, upgrading.source)), operationId },
-				{ timeoutMs: upgradeTimeoutMs },
+				{
+					timeoutMs: upgradeTimeoutMs,
+					onSend: sendsBy({ sandboxId, hostId: own.id, since }, (latest) => {
+						requireUpgrading(latest, operationId);
+						requirePlaced(latest, upgrading.source);
+					}),
+				},
 				own,
 			);
 		} catch (error) {

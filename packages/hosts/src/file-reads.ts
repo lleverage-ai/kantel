@@ -3,6 +3,7 @@ import type { FileStream } from "@kantel/compute";
 import { type ErrorCode, KantelError } from "@kantel/contracts";
 import { HOST_DISCONNECTED } from "./hub-connections.ts";
 import type { FileStreamHandle, PortSink } from "./hub-streams.ts";
+import type { SandboxAt } from "./placement-records.ts";
 import {
 	FILE_STREAM_ACK_BYTES,
 	FILE_STREAM_FRAME_MAX_BYTES,
@@ -41,7 +42,7 @@ export function fileStreamEnd(reason: string): { readonly size: number } | Kante
 }
 
 /**
- * Opens the file on `hostId`. What arrives waits in one queue until the reader takes it, and the reader's takings go
+ * Opens the file where the sandbox was found (`at`), and nowhere else. What arrives waits in one queue until the reader takes it, and the reader's takings go
  * back to the host (`stream.ack`), which sends no more than FILE_STREAM_WINDOW_BYTES past them: a slow client holds the
  * host back, not the gateway's memory. That isn't left to the host, an account's own machine: a frame it sends once the
  * window is full, one larger than FILE_STREAM_FRAME_MAX_BYTES, or one more than FILE_STREAM_FRAMES_MAX waiting ends the
@@ -51,7 +52,7 @@ export async function openFileRead(
 	sandboxes: Pick<HostsService["sandboxes"], "openFile">,
 	sandboxId: string,
 	path: string,
-	hostId: string,
+	at: SandboxAt,
 ): Promise<FileStream> {
 	const chunks: Uint8Array[] = [];
 	let end: { readonly error?: Error } | undefined;
@@ -138,7 +139,8 @@ export async function openFileRead(
 		chunks.length = 0;
 		received = 0;
 		reopening = true;
-		const again = await sandboxes.openFile(sandboxId, { path, op: "read" }, sink).catch(() => undefined);
+		const waited = { ...at, waited: true };
+		const again = await sandboxes.openFile(sandboxId, { path, op: "read" }, sink, waited).catch(() => undefined);
 		reopening = false;
 		if (!dropped && again?.size === size) handle = again?.stream;
 		else again?.stream.close();
@@ -147,7 +149,7 @@ export async function openFileRead(
 		wake();
 	};
 
-	const { stream, size } = await sandboxes.openFile(sandboxId, { path, op: "read" }, sink, hostId);
+	const { stream, size } = await sandboxes.openFile(sandboxId, { path, op: "read" }, sink, at);
 	handle = stream;
 	if (dropped) stream.close();
 	return { ...(size === undefined ? {} : { size }), body };
