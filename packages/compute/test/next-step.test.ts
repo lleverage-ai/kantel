@@ -32,9 +32,9 @@ describe("a sandbox's next step", () => {
 			"resume",
 		],
 		[
-			"one its host hasn't any more is resumed, as it can be once the host has it again",
+			"one its host hasn't any more waits for the host to have it again",
 			{ state: "error", hostId: "h1", ...inErrorFor("gone_from_host") },
-			"resume",
+			"wait",
 		],
 		[
 			"one on a revoked host is deleted, by its cause",
@@ -49,6 +49,11 @@ describe("a sandbox's next step", () => {
 		[
 			"one whose delete isn't finished is deleted",
 			{ state: "error", hostId: "h1", deleteOwed: { at: 1, previousState: "running" } },
+			"delete",
+		],
+		[
+			"and so is that one where its host hasn't it either",
+			{ state: "error", hostId: "h1", deleteOwed: { at: 1, previousState: "error" }, ...inErrorFor("gone_from_host") },
 			"delete",
 		],
 		["one whose agent doesn't answer is recovered", { state: "running", health: "unresponsive" }, "recover"],
@@ -169,7 +174,7 @@ describe("a sandbox's next step", () => {
 		const refused = sandboxNotRunning(sandbox, "/v1");
 		expect(refused.message).toBe(`The sandbox is in error (${GONE_FROM_HOST_REASON})`);
 		expect(refused.details).toMatchObject({
-			nextStep: "resume",
+			nextStep: "wait",
 			hint: expect.stringMatching(/^Once its host has it again, resume it with kantel resume sbx_1 /),
 		});
 		expect(portNotRunningText(sandbox, "/v1")).toContain("/v1/sandboxes/sbx_1/resume) once its host has it again.");

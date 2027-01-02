@@ -105,7 +105,7 @@ export interface Sandbox {
 	 */
 	readonly unresponsive?: string;
 	/** What Kantel says to do first about one that isn't working; absent from an older Kantel, or with nothing wrong. */
-	readonly nextStep?: "resume" | "recover" | "delete";
+	readonly nextStep?: "resume" | "recover" | "delete" | "wait";
 	/** How many processes its kernel has killed for memory since it booted, where its host says. */
 	readonly oomKills?: number;
 	/** It can be paused, its memory kept, while it runs. */
@@ -331,11 +331,33 @@ export function whyNoMove(sandbox: Pick<Sandbox, "state" | "hostId" | "hostUnrea
 	return sandbox.hostId === undefined ? "Shared host" : undefined;
 }
 
-/** "6h 10m", "9m", "45s" in its last minute, "Now", "Always on", or a dash when it isn't running. */
-export function stopsInText(sandbox: Pick<Sandbox, "state" | "stopsAt">, now: number): string {
-	if (sandbox.state !== "running" && sandbox.state !== "starting") return "–";
-	if (sandbox.stopsAt === undefined) return "Always on";
-	const left = sandbox.stopsAt - now;
+/** What of a sandbox says when it stops by itself. */
+type StopsBy = Pick<Sandbox, "state" | "stopsAt" | "autoStopMinutes" | "idleStopMinutes">;
+
+/** Whether it runs, or is about to: nothing stops any other by itself. */
+const counts = ({ state }: Pick<Sandbox, "state">): boolean => state === "running" || state === "starting";
+
+/** How long it may go unused, in the list's few words: "30m idle"; undefined with no idle stop. */
+export const idleLimitText = ({ idleStopMinutes }: StopsBy): string | undefined =>
+	idleStopMinutes === undefined ? undefined : `${duration(idleStopMinutes * MINUTE)} idle`;
+
+/**
+ * When it stops by itself, in the list's few words. By its auto-stop: "6h 10m", "9m", "45s" in its last minute, "Now", and
+ * while it starts, when the API has no time for it yet, how long it will run ("1h"). By its idle stop alone: "30m idle".
+ * By neither: "Always on". A dash where it isn't running, or nothing says yet.
+ */
+export function stopsInText(sandbox: StopsBy, now: number): string {
+	if (!counts(sandbox)) return "–";
+	const { stopsAt, autoStopMinutes } = sandbox;
+	if (stopsAt === undefined) {
+		const starting = sandbox.state === "starting";
+		if (typeof autoStopMinutes === "number") return starting ? duration(autoStopMinutes * MINUTE) : "–";
+		const idle = idleLimitText(sandbox);
+		if (idle !== undefined) return idle;
+		// An older gateway doesn't say its auto-stop: one running with no stop ahead has none.
+		return starting && autoStopMinutes === undefined ? "–" : "Always on";
+	}
+	const left = stopsAt - now;
 	if (left <= 0) return "Now";
 	// Whole minutes until the last, the only one whose seconds matter: they would change the row every second.
 	const step = left > MINUTE ? MINUTE : 1000;
@@ -343,14 +365,26 @@ export function stopsInText(sandbox: Pick<Sandbox, "state" | "stopsAt">, now: nu
 }
 
 /**
- * Its idle stop, for its page: "Idle stop in 28m" while it runs, "Idle stop now" once due; undefined without one or
- * when it isn't running.
+ * The same as a sentence, for its page: "Stops in 52m", "Stops 1h after it starts", "Stopping now", "Always on".
+ * Undefined where there's nothing to say, or its idle stop says it all (`idleStopText`).
+ */
+export function autoStopText(sandbox: StopsBy, now: number): string | undefined {
+	const text = stopsInText(sandbox, now);
+	if (text === "–" || text === idleLimitText(sandbox)) return undefined;
+	if (text === "Always on") return text;
+	if (text === "Now") return "Stopping now";
+	return sandbox.stopsAt === undefined ? `Stops ${text} after it starts` : `Stops in ${text}`;
+}
+
+/**
+ * Its idle stop, for its page: "Idle stop in 28m" while it runs, "Idle stop now" once due, "Idle stop after 30m" before
+ * its time counts; undefined without one or when it isn't running.
  */
 export function idleStopText(
 	sandbox: Pick<Sandbox, "state" | "idleStopMinutes" | "idleStopsAt">,
 	now: number,
 ): string | undefined {
-	if (sandbox.idleStopMinutes === undefined || sandbox.state !== "running") return undefined;
+	if (sandbox.idleStopMinutes === undefined || !counts(sandbox)) return undefined;
 	if (sandbox.idleStopsAt === undefined) return `Idle stop after ${duration(sandbox.idleStopMinutes * MINUTE)}`;
 	const left = sandbox.idleStopsAt - now;
 	if (left <= 0) return "Idle stop now";
@@ -402,6 +436,13 @@ export function sandboxActions(
 }
 
 /**
+ * Whether one that failed may start again, by the step Kantel names: a resume or a recovery, and not one only to delete,
+ * one its host no longer has (`wait`), or a step this console doesn't know. An older Kantel names none. Any other may.
+ */
+export const mayStart = ({ state, nextStep }: Pick<Sandbox, "state" | "nextStep">): boolean =>
+	state !== "error" || nextStep === undefined || nextStep === "resume" || nextStep === "recover";
+
+/**
  * The one button that gets a sandbox running again, Resume or Recover; undefined where neither would. It is the step
  * Kantel names, or from an older one that names none, Resume wherever it can be. `recover` is whether Recover goes in its
  * menu beside a Resume, for one a resume can't bring back.
@@ -412,7 +453,7 @@ export function sandboxStep(sandbox: Pick<Sandbox, "state" | "unresponsive" | "h
 } {
 	const can = sandboxActions(sandbox.state, sandbox.unresponsive !== undefined, sandbox.hostUnreachable === true);
 	const { nextStep } = sandbox;
-	if (sandbox.state === "error" && nextStep === "delete") return { first: undefined, recover: false };
+	if (!mayStart(sandbox)) return { first: undefined, recover: false };
 	const named = (nextStep === "resume" || nextStep === "recover") && can[nextStep] ? nextStep : undefined;
 	const first = named ?? (can.resume ? "resume" : can.recover ? "recover" : undefined);
 	return { first, recover: can.recover && first !== "recover" };

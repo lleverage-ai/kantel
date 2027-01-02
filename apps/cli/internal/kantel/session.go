@@ -166,10 +166,14 @@ func Hint(e *api.Error) string {
 		case "sandbox_stopping":
 			return "Once it has stopped, resume it with: " + resume
 		case "sandbox_error":
-			if step, _ := e.Details["nextStep"].(string); step == string(api.SandboxNextStepDelete) {
+			switch refusalStep(e.Details) {
+			case api.SandboxNextStepDelete:
 				return "It can't be started again. Delete it with: kantel delete " + id + " --yes"
+			case api.SandboxNextStepWait:
+				return "It can't start until its host has it again. If it has a snapshot, a new one starts from that with: kantel fork " + id
+			case api.SandboxNextStepResume:
+				return "Resume it with: " + resume + "\nIf that fails too, start it from its disk, without any memory it kept: kantel recover " + id
 			}
-			return "Resume it with: " + resume + "\nIf that fails too, start it from its disk, without any memory it kept: kantel recover " + id
 		case "sandbox_stopped", "sandbox_paused":
 			return "Resume it with: " + resume
 		}

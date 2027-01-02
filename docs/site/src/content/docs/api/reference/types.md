@@ -2232,9 +2232,9 @@ A move's dry run (`GET /sandboxes/{sandboxId}/move`): where a move may take it, 
 
 ### SandboxNextStep
 
-What to do first about a sandbox that isn't working. `resume`: it is in `error`, and a resume keeps the most: its disk, any memory it was paused with, and its machine where that still runs. If the resume fails too, `recover` it, which boots it from its disk without its memory. `recover`: it is running, but its guest agent doesn't answer. `delete`: nothing can start it again, or a delete of it failed partway. Later versions may add others.
+What to do first about a sandbox that isn't working. `resume`: it is in `error`, and a resume keeps the most: its disk, any memory it was paused with, and its machine where that still runs. If the resume fails too, `recover` it, which boots it from its disk without its memory. `recover`: it is running, but its guest agent doesn't answer. `delete`: nothing can start it again, or a delete of it failed partway. `wait`: its host no longer has it, so a resume or a recovery fails until whoever runs the host puts that right; a fork of its newest snapshot, if it has one, starts without it. Later versions may add others.
 
-One of: `"resume"` or `"recover"` or `"delete"`.
+One of: `"resume"` or `"recover"` or `"delete"` or `"wait"`.
 
 ### SandboxNotRunning
 

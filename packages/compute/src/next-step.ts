@@ -7,8 +7,9 @@
  * memory a paused one still has there, and a machine its host has running after all. Only a sandbox running with an
  * agent that doesn't answer is recovered first: a resume answers a running one as it is.
  *
- * One its host no longer has (`error-causes.ts`) is resumed as well: that works once its host has it again, and until then
- * says so. One on a revoked host is only deleted.
+ * One its host no longer has (`error-causes.ts`) waits for that host: a resume or a recovery would fail until the host has
+ * it again, and then it is resumed (`reportBack`). `wait` is said rather than nothing, as clients from before it take an
+ * `error` with no step for one to resume. One on a revoked host is only deleted.
  *
  * One whose delete failed and is owed (`deleteOwed`) is deleted again: its machine may have gone already, and Kantel
  * finishes that delete itself once it can, unless the sandbox is started first.
@@ -89,9 +90,9 @@ export function nextStepOf(sandbox: Said): computeSchema.SandboxNextStep | undef
 				neverPlaced(sandbox) &&
 				sandbox.source !== undefined &&
 				(sandbox.source.snapshotId === undefined || sandbox.sourceGone === true);
-			const onlyDelete =
-				sandbox.deleteOwed !== undefined || nothingToMakeIt || errorCauseOf(sandbox) === "host_revoked";
-			return onlyDelete ? "delete" : "resume";
+			const cause = errorCauseOf(sandbox);
+			if (sandbox.deleteOwed !== undefined || nothingToMakeIt || cause === "host_revoked") return "delete";
+			return cause === "gone_from_host" ? "wait" : "resume";
 		}
 		default:
 			return undefined;

@@ -197,7 +197,7 @@ export const SandboxRow = memo(function SandboxRow({
 						text={failure}
 						step={step.first}
 						act={(what) => void act(what)}
-						onLike={calls.onLike}
+						calls={calls}
 						busy={busy}
 					/>
 				</td>

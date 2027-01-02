@@ -2899,13 +2899,14 @@ type SandboxMoved struct {
 	RestartReason *string `json:"restartReason,omitempty"`
 }
 
-// What to do first about a sandbox that isn't working. `resume`: it is in `error`, and a resume keeps the most: its disk, any memory it was paused with, and its machine where that still runs. If the resume fails too, `recover` it, which boots it from its disk without its memory. `recover`: it is running, but its guest agent doesn't answer. `delete`: nothing can start it again, or a delete of it failed partway. Later versions may add others.
+// What to do first about a sandbox that isn't working. `resume`: it is in `error`, and a resume keeps the most: its disk, any memory it was paused with, and its machine where that still runs. If the resume fails too, `recover` it, which boots it from its disk without its memory. `recover`: it is running, but its guest agent doesn't answer. `delete`: nothing can start it again, or a delete of it failed partway. `wait`: its host no longer has it, so a resume or a recovery fails until whoever runs the host puts that right; a fork of its newest snapshot, if it has one, starts without it. Later versions may add others.
 type SandboxNextStep string
 
 const (
 	SandboxNextStepResume  SandboxNextStep = "resume"
 	SandboxNextStepRecover SandboxNextStep = "recover"
 	SandboxNextStepDelete  SandboxNextStep = "delete"
+	SandboxNextStepWait    SandboxNextStep = "wait"
 )
 
 // The `details` of the `conflict` (409) a call that needs a running sandbox (commands, files, ports, file URLs, archives) answers when the sandbox isn't running. A call made while it is starting waits for it, up to 60 seconds, before it answers `sandbox_starting`. Kantel never resumes a stopped sandbox for such a call.
