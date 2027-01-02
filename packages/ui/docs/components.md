@@ -577,6 +577,18 @@ it, and the page shows there; otherwise it says they aren't.
 
 **States:** opening, and not in the account; both in its stories.
 
+### ListSearch
+
+The search over a list (`src/compute/list-search.tsx`): Sandboxes' and the saved snapshots'. It narrows the list as
+someone types, and Enter goes on to what it found. Its page binds `/` to it with `useShortcuts`, and the field shows the
+key while it is empty. The page says when nothing matches, and "so far" while the rest of the list is still being read.
+
+**Don't use it for** a log, whose search Kantel answers (`EgressLog`), or a few rows that all fit on screen.
+
+**States:** empty, found, nothing found, nothing so far, and a phone; in the Snapshots page's stories.
+
+**Cost:** none: it looks through what the page has read. The saved snapshots' page reads every part of its list.
+
 ### HostPeers
 
 A host's mesh peers (`src/compute/hosts/host-peers.tsx`), under its disk when its row on the Hosts page is opened: each other

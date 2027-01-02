@@ -5,16 +5,15 @@
 
 import { type ReactNode, type RefObject, useMemo, useState } from "react";
 import { Button, buttonClass, buttonLabelClass } from "../../primitives/button.tsx";
-import { SelectField, TextField } from "../../primitives/controls.tsx";
+import { SelectField } from "../../primitives/controls.tsx";
 import { Dialog } from "../../primitives/dialog.tsx";
 import { keepingFocus } from "../../primitives/focus.ts";
 import { plural } from "../../primitives/format.ts";
 import { ChevronDownIcon } from "../../primitives/icons.tsx";
 import { CloseIcon, FilterIcon } from "../../primitives/lucide.tsx";
 import { Menu } from "../../primitives/menu.tsx";
-import { useShortcutsOn } from "../../primitives/shortcuts.ts";
-import { Kbd } from "../../primitives/spinner.tsx";
 import type { Sandbox } from "../compute-model.ts";
+import { ListSearch } from "../list-search.tsx";
 import {
 	allFilterCounts,
 	creatorCount,
@@ -327,7 +326,6 @@ export function SandboxToolbar({
 	onChange: (filters: SandboxFilters) => void;
 }) {
 	const [choosing, setChoosing] = useState(false);
-	const shortcutsOn = useShortcutsOn();
 	const { state, snapshot, type, creator, pool, host, label, search: searchText } = filters;
 	// Which filters to offer and their options don't depend on the search or the clock, so typing and 30 s ticks skip them.
 	const offered = useMemo(() => {
@@ -361,29 +359,15 @@ export function SandboxToolbar({
 	const set = (key: FilterKey, value: string) => onChange({ ...filters, [key]: value });
 	const clear = () => onChange({ ...NO_FILTERS, search: filters.search });
 	const search = (
-		<span className="relative block">
-			<TextField
-				ref={searchRef}
-				label="Search sandboxes"
-				hideLabel
-				type="search"
-				placeholder={narrow ? "Search" : "Search name, address or ID"}
-				{...(shortcutsOn ? { "aria-keyshortcuts": "/" } : {})}
-				value={filters.search}
-				onChange={(event) => onChange({ ...filters, search: event.currentTarget.value })}
-				onKeyDown={(event) => {
-					if (event.key === "Enter" && !event.nativeEvent.isComposing) onEnter();
-				}}
-			/>
-			{filters.search !== "" || !shortcutsOn || narrow ? null : (
-				<span
-					className="pointer-events-none absolute inset-y-0 right-2 flex items-center pointer-coarse:hidden"
-					aria-hidden="true"
-				>
-					<Kbd>/</Kbd>
-				</span>
-			)}
-		</span>
+		<ListSearch
+			ref={searchRef}
+			label="Search sandboxes"
+			over="name, address or ID"
+			value={filters.search}
+			onChange={(text) => onChange({ ...filters, search: text })}
+			onEnter={onEnter}
+			narrow={narrow}
+		/>
 	);
 	if (narrow) {
 		return (

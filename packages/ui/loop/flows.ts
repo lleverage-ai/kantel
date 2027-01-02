@@ -352,6 +352,30 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "the saved snapshots are searched by label, and the search outlasts a look at one's files",
+		story: "compute--snapshots-page--searched",
+		run: async (page) => {
+			const search = page.getByRole("searchbox", { name: "Search saved snapshots" });
+			const rows = page.locator("[data-snapshot]");
+			await settles("those with its commit", () => rows.count(), 1);
+			await page.getByRole("status").filter({ hasText: "1 saved snapshot found" }).waitFor({ state: "attached" });
+			await search.press("Enter");
+			await page.keyboard.press("Tab");
+			await page.keyboard.press("Enter");
+			await page.getByRole("menuitem", { name: "Browse files" }).click();
+			await page.getByRole("button", { name: "Back to saved snapshots" }).click();
+			is("the search", await search.inputValue(), "commit=c0ffee2a");
+			await search.fill("no such snapshot");
+			await page.getByText("No saved snapshots match.").waitFor();
+			await page.getByRole("button", { name: "Clear search" }).click();
+			is("focus", await search.evaluate((element) => element === document.activeElement), true);
+			await settles("all of them", async () => (await rows.count()) > 200, true);
+			await search.blur();
+			await page.keyboard.press("/");
+			is("focus by its key", await search.evaluate((element) => element === document.activeElement), true);
+		},
+	},
+	{
 		name: "Hosts on a phone has Add beside its title, and the rest in a menu",
 		story: "compute--hosts-page--mobile",
 		page: phone,
