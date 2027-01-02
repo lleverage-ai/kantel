@@ -136,16 +136,22 @@ export function createCommandHandlers(
 					// Only what the isolate's runtime says: an inferred one is text the command may have printed.
 					if (result.needsMicrovm === undefined || result.needsMicrovm.inferred === true) return undefined;
 					if (command.autoUpgrade !== true) return undefined;
+					// Nothing more is done for a caller who may no longer run commands there, which an upgrade gives time for: the
+					// first command then ends as it did.
+					const refuseUnlessStill = () => sandboxStillFor(principal, sandbox, "exec");
 					// Another command's upgrade under way (on another gateway, whose queue this one doesn't see): its outcome is
 					// waited for as a command's is, start hold after start hold, for up to half the time a reader holds this
 					// command's end for it (`RERUN_CLAIM_MS`), by the clock, then read again.
 					const waitOutUpgrade = async () => {
 						let latest = await store.sandboxes.get(sandbox.id);
+						const waited = latest?.upgrading !== undefined;
 						const until = Date.now() + RERUN_CLAIM_MS / 2;
 						while (latest?.upgrading !== undefined && Date.now() < until) {
-							await requireRunning(principal, latest).catch(() => delay(startPollMs).done);
+							await requireRunning(principal, latest, "exec").catch(() => delay(startPollMs).done);
 							latest = await store.sandboxes.get(sandbox.id);
 						}
+						// Whatever the waits above were refused for.
+						if (waited) await refuseUnlessStill();
 						return latest;
 					};
 					const latest = await waitOutUpgrade();
@@ -163,6 +169,7 @@ export function createCommandHandlers(
 							role,
 							sandbox.id,
 							latest.autoUpgradeFrom === undefined ? {} : { from: latest.autoUpgradeFrom },
+							"exec",
 						);
 					} catch (error) {
 						// Another command's upgrade began between the read above and this one's (`conflict` while it starts): its
@@ -174,6 +181,7 @@ export function createCommandHandlers(
 							return { note: `kantel: the isolate couldn't be upgraded to a microVM: ${messageOf(error)}\n` };
 						}
 					}
+					await refuseUnlessStill();
 					// Run again only if it wasn't killed while its sandbox upgraded (the upgrade stands either way): its run
 					// again's ID is written first, while it still runs, so a kill from then on reaches that run too.
 					const rerunId = randomId("cmd");
@@ -288,7 +296,7 @@ export function createCommandHandlers(
 			const read = sandbox.type === "isolate" ? undefined : backend.keptCommands?.output;
 			const kept = async (): Promise<CommandOutputPart | undefined> => {
 				if (read === undefined) return undefined;
-				await requireRunning(principal, sandbox);
+				await requireRunning(principal, sandbox, "exec");
 				try {
 					return await partOf((part) => read(sandbox.id, head.id, stream, part));
 				} catch (error) {

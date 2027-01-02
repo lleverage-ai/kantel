@@ -1,6 +1,11 @@
 /**
  * Who may reach a sandbox, and in what state it takes a call: every call on one starts from `sandboxFor`, and one that
  * needs its machine from `requireRunning`.
+ *
+ * A call that waited for a sandbox (its start, or the work queued on it) goes on only if its caller may still make it
+ * once the wait ends: their credentials live, their place in its account, their sight of it and the call's scope as they
+ * are by then. Both of the waits here ask (`requireRunning`, `settledFor`), and only where they waited. A token's wait
+ * doesn't (`requireRunningByToken`).
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
@@ -9,6 +14,7 @@ import {
 	type Acting,
 	activePerson,
 	decodeGrantee,
+	isDeployments,
 	liveKey,
 	liveKeyIn,
 	liveKeyPrincipal,
@@ -115,10 +121,27 @@ export interface SandboxAccess {
 		scope: computeSchema.ApiKeyScope,
 		acting?: Acting,
 	): Promise<Map<string, SeenSandbox>>;
-	settledFor(principal: Principal, sandboxId: string): Promise<StoredSandbox>;
+	/**
+	 * The caller of a call that waited, as they are now, with their role in `accountId`, for a wait of the call's own:
+	 * refused as `sandboxStillFor` refuses them, a place they have no more as there being no such `what`. The
+	 * deployment's own work isn't asked about (`isDeployments`): undefined.
+	 */
+	callerStillIn(
+		principal: Principal,
+		accountId: string,
+		what: string,
+	): Promise<{ readonly principal: Principal; readonly role: MemberRole } | undefined>;
+	/** `scope`: what the call was let in with (`sandboxFor`), asked again once it has waited. */
+	settledFor(principal: Principal, sandboxId: string, scope: computeSchema.ApiKeyScope): Promise<StoredSandbox>;
 	/** `settledFor` of a sandbox `sandboxFor` has just answered: read again only where something is, or was, under way on it. */
-	settledFrom(principal: Principal, read: StoredSandbox): Promise<StoredSandbox>;
-	requireRunning(principal: Principal, read: StoredSandbox, checked?: StoredSandbox): Promise<StoredSandbox>;
+	settledFrom(principal: Principal, read: StoredSandbox, scope: computeSchema.ApiKeyScope): Promise<StoredSandbox>;
+	/** `scope`: as `settledFor`'s. */
+	requireRunning(
+		principal: Principal,
+		read: StoredSandbox,
+		scope: computeSchema.ApiKeyScope,
+		checked?: StoredSandbox,
+	): Promise<StoredSandbox>;
 	requireRunningByToken(sandboxId: string, read?: StoredSandbox): Promise<StoredSandbox>;
 	/** Whether someone given access to a sandbox may still open it (`ComputeService.stillAllowed`). */
 	stillAllowed(text: string | undefined, sandboxId: string): Promise<boolean>;
@@ -311,20 +334,46 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		held: Pick<StoredSandbox, "id" | "accountId">,
 		scope: computeSchema.ApiKeyScope,
 	): Promise<{ principal: Principal; sandbox: StoredSandbox; role: MemberRole }> {
-		const [watcher, sandbox] = await Promise.all([
-			watcherInAccount(principal, held.accountId),
+		const [caller, sandbox] = await Promise.all([
+			callerNow(principal, held.accountId, "sandbox"),
 			store.sandboxes.get(held.id),
 		]);
-		if (watcher === undefined && (await watcherNow(principal)) === undefined) {
+		// Gone, or another account's.
+		if (sandbox?.accountId !== held.accountId || sandbox.state === "deleted") throw notFound("sandbox");
+		const role = await mayReach(caller.principal, sandbox, scope, caller.role);
+		refuseLost(sandbox, scope);
+		return { principal: caller.principal, sandbox, role };
+	}
+
+	/**
+	 * A caller as they are now, with their role in `accountId`. Refused as signed out once their credentials have ended,
+	 * and, signed in still with no place in the account any more, as there being no such `what`.
+	 */
+	async function callerNow(
+		principal: Principal,
+		accountId: string,
+		what: string,
+	): Promise<{ readonly principal: Principal; readonly role: MemberRole }> {
+		const caller = await watcherInAccount(principal, accountId);
+		if (caller !== undefined) return caller;
+		if ((await watcherNow(principal)) === undefined) {
 			throw new UnauthenticatedError("The credentials are no longer valid");
 		}
-		// Signed in still, with no place in the account any more; or the sandbox is gone, or another account's.
-		if (watcher === undefined || sandbox?.accountId !== held.accountId || sandbox.state === "deleted") {
-			throw notFound("sandbox");
-		}
-		const role = await mayReach(watcher.principal, sandbox, scope, watcher.role);
-		refuseLost(sandbox, scope);
-		return { principal: watcher.principal, sandbox, role };
+		throw notFound(what);
+	}
+
+	const callerStillIn = async (principal: Principal, accountId: string, what: string) =>
+		isDeployments(principal) ? undefined : callerNow(principal, accountId, what);
+
+	/** Refuses a call that waited, on `sandbox` as read since, unless its caller may still make it. */
+	async function refuseUnlessStill(
+		principal: Principal,
+		sandbox: StoredSandbox,
+		scope: computeSchema.ApiKeyScope,
+	): Promise<void> {
+		const caller = await callerStillIn(principal, sandbox.accountId, "sandbox");
+		if (caller === undefined) return refuseShared(principal, sandbox);
+		await mayReach(caller.principal, sandbox, scope, caller.role);
 	}
 
 	/** The caller's `role` in a sandbox's account, once it is checked that it lets them reach the sandbox with `scope`. */
@@ -421,17 +470,29 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		hostChecked.set(sandbox, principal);
 	}
 
-	/** The sandbox once its queued operations end (a placement among them), checked again with `refuseShared`. */
-	async function settledFor(principal: Principal, sandboxId: string): Promise<StoredSandbox> {
+	/**
+	 * The sandbox once its queued operations end (a placement among them), checked again: for its caller as they are now
+	 * where there were any, else with `refuseShared` alone.
+	 */
+	async function settledFor(
+		principal: Principal,
+		sandboxId: string,
+		scope: computeSchema.ApiKeyScope,
+	): Promise<StoredSandbox> {
+		const waits = pending.has(sandboxId);
 		await settledOn(sandboxId);
 		const sandbox = await mustGetSandbox(sandboxId);
-		await refuseShared(principal, sandbox);
+		await (waits ? refuseUnlessStill(principal, sandbox, scope) : refuseShared(principal, sandbox));
 		return sandbox;
 	}
 
-	const settledFrom = async (principal: Principal, read: StoredSandbox): Promise<StoredSandbox> =>
+	const settledFrom = async (
+		principal: Principal,
+		read: StoredSandbox,
+		scope: computeSchema.ApiKeyScope,
+	): Promise<StoredSandbox> =>
 		pending.has(read.id) || read.state === "stopping" || read.state === "starting"
-			? settledFor(principal, read.id)
+			? settledFor(principal, read.id, scope)
 			: read;
 
 	/**
@@ -444,76 +505,94 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	 * answered is read here, after all that was waited for. `checked`: what this answered for the caller just before
 	 * `read` was read, whose host needn't be read again where `read` is on it too.
 	 */
-	function requireRunning(principal: Principal, read: StoredSandbox, checked?: StoredSandbox): Promise<StoredSandbox> {
+	function requireRunning(
+		principal: Principal,
+		read: StoredSandbox,
+		scope: computeSchema.ApiKeyScope,
+		checked?: StoredSandbox,
+	): Promise<StoredSandbox> {
 		if (checked !== undefined && checked.hostId === read.hostId && hostChecked.get(checked) === principal) {
 			hostChecked.set(read, principal);
 		}
-		return runningOnce(
-			read,
-			(id) => settledFor(principal, id),
-			(sandbox) => refuseShared(principal, sandbox),
-		);
+		return runningOnce(read, {
+			hosted: (sandbox) => refuseShared(principal, sandbox),
+			waited: (sandbox) => refuseUnlessStill(principal, sandbox, scope),
+		});
 	}
 
 	/**
 	 * `requireRunning` for a call a token authorises rather than a principal (a signed file URL): the same wait and the
-	 * same refusals, with no check of who may use the sandbox, which the token already made. Answers `read` itself, the
-	 * sandbox as just read, where nothing was queued on it and it hadn't to start.
+	 * same refusals, with no check of who may use the sandbox, which is its caller's to make, again once this has waited
+	 * (`serveFileUrl`, of whoever made the URL). Answers `read` itself, the sandbox as just read, where nothing was queued
+	 * on it and it hadn't to start.
 	 */
 	async function requireRunningByToken(sandboxId: string, read?: StoredSandbox): Promise<StoredSandbox> {
-		return runningOnce(read ?? (await mustGetSandbox(sandboxId)), async (id) => {
-			await settledOn(id);
-			return mustGetSandbox(id);
-		});
+		return runningOnce(read ?? (await mustGetSandbox(sandboxId)));
 	}
 
-	/** The wait behind `requireRunning`: `settled` reads the sandbox once its queued work ends. */
+	/**
+	 * The wait behind `requireRunning`. `may` refuses who may not use the sandbox: `hosted` by the host it is on, each time
+	 * it is read, and `waited` by all else, once, where anything was waited for. That comes before the call is told
+	 * anything, a refusal included: what became of the sandbox isn't for someone who may no longer see it.
+	 */
 	async function runningOnce(
 		read: StoredSandbox,
-		settled: (sandboxId: string) => Promise<StoredSandbox>,
-		authorise: (sandbox: StoredSandbox) => Promise<void> = async () => undefined,
+		may?: Readonly<Record<"hosted" | "waited", (sandbox: StoredSandbox) => Promise<void>>>,
 	): Promise<StoredSandbox> {
 		// With work queued on it here, it may have changed since: read again, as what is queued may be a move to go on under.
 		let latest = pending.has(read.id) ? await mustGetSandbox(read.id) : read;
 		const until = Date.now() + startHoldMs;
 		const start = startWaits.begin(latest);
-		try {
+		let waited = false;
+
+		/** Waits until `latest` can take the call, or refuses it. */
+		const untilUsable = async (): Promise<void> => {
 			for (;;) {
 				// Its host isn't connected: refused at once, before waiting for its start (a placed sandbox starting again on a
 				// host that went), behind what's queued on it (a stop waits up to minutes for the host), or on anything its guest
 				// said, which can't be known now. One not yet placed has no host to ask, and waits for its start as before.
 				if (latest.state !== "deleted") {
-					await authorise(latest);
+					await may?.hosted(latest);
 					await requireHostReachable(latest);
 				}
-				if (latest.state !== "starting") {
-					latest = await usableOnceSettled(latest, settled);
-					if (latest.state === "running") return latest;
-				} else {
+				if (latest.state === "starting") {
+					waited = true;
 					const next = await start.next(latest, until);
 					if (next === "held") throw sandboxNotRunning(latest, apiBasePath, startHoldMs);
 					latest = next;
+					continue;
 				}
+				// Whatever is queued on it here (a stop, a fork of it) ends first, however long that takes. A running sandbox's
+				// move, whose first copy is made as it runs on, is used as it is until its move stops it.
+				const moving = latest.state === "running" && latest.moving?.from === "running";
+				const queued = pending.has(latest.id) && !moving;
+				if (queued) {
+					waited = true;
+					await settledOn(latest.id);
+					latest = await mustGetSandbox(latest.id);
+					// By what was queued (a start behind a stop): waited for as any start.
+					if (latest.state === "starting") continue;
+				}
+				return refuseUnusable(latest, queued);
 			}
+		};
+
+		try {
+			await untilUsable();
+		} catch (error) {
+			if (waited) await may?.waited(latest);
+			throw error;
 		} finally {
 			start.end();
 		}
+		if (waited) await may?.waited(latest);
+		// A call that needs it running (a command, its files, a port, SSH, the desktop) is a use of it.
+		noteActivity(latest.id);
+		return latest;
 	}
 
-	/**
-	 * `latest`, a sandbox that isn't starting, once whatever is queued on it here (a stop, a fork of it) ends, however long
-	 * that takes: running and fit for a call, or starting, by what was queued (a start behind a stop), to be waited for as
-	 * any start. Anything else is refused. With nothing queued on it, it is `latest` itself, which its caller has checked.
-	 */
-	async function usableOnceSettled(
-		latest: StoredSandbox,
-		settled: (sandboxId: string) => Promise<StoredSandbox>,
-	): Promise<StoredSandbox> {
-		// A running sandbox's move, whose first copy is made as it runs on, is used as it is until its move stops it.
-		const moving = latest.state === "running" && latest.moving?.from === "running";
-		const waits = pending.has(latest.id) && !moving;
-		const sandbox = waits ? await settled(latest.id) : latest;
-		if (sandbox.state === "starting") return sandbox;
+	/** Refuses a call on `sandbox` unless it runs and can take it. `queued`: its host is to be asked after again. */
+	async function refuseUnusable(sandbox: StoredSandbox, queued: boolean): Promise<void> {
 		if (sandbox.state === "deleted") throw notFound("sandbox");
 		if (sandbox.state !== "running") {
 			const [told = sandbox] = await withSources(store.snapshots, [sandbox]);
@@ -521,7 +600,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		}
 		// Its host went while the call waited: nothing reaches the machine (an SSH or desktop grant would only fail when
 		// used).
-		if (waits) await requireHostReachable(sandbox);
+		if (queued) await requireHostReachable(sandbox);
 		// Its guest agent doesn't answer its host: the call would only hang.
 		if (sandbox.health === "unresponsive") throw sandboxUnresponsive(sandbox, apiBasePath);
 		// Owed a stop (`enforceStop`: its egress as stored isn't what its host enforces) that didn't reach its host: running
@@ -529,9 +608,6 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		if (sandbox.stopFor !== undefined) {
 			throw new KantelError("conflict", `The sandbox is being stopped: ${sandbox.stopFor}`);
 		}
-		// A call that needs it running (a command, its files, a port, SSH, the desktop) is a use of it.
-		noteActivity(sandbox.id);
-		return sandbox;
 	}
 
 	return {
@@ -543,6 +619,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		sandboxFor,
 		recordedFor,
 		sandboxStillFor,
+		callerStillIn,
 		readableOf,
 		readableIn,
 		settledFor,

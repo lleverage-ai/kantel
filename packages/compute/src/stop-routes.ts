@@ -56,7 +56,7 @@ export function createStopRoutes(options: StopRoutesOptions): StopRoutes {
 	async function deleteSandbox(principal: Principal, sandboxId: string, idempotencyKey?: string): Promise<Sandbox> {
 		return once(principal, "deleteSandbox", { params: { sandboxId }, idempotencyKey }, async () => {
 			const { sandbox } = await sandboxFor(principal, sandboxId, "sandboxes:delete");
-			let current = await aheadOf(sandbox.id, () => settledFor(principal, sandbox.id));
+			let current = await aheadOf(sandbox.id, () => settledFor(principal, sandbox.id, "sandboxes:delete"));
 			if (current.state === "deleted") return sandboxView(current, principal);
 			// A move under way is settled first, so a delete never leaves one unsettled (its copy on another host unknown):
 			// one another gateway is at is waited for by the caller; one gone quiet is settled here, and one that can't be
@@ -130,7 +130,7 @@ export function createStopRoutes(options: StopRoutesOptions): StopRoutes {
 		stopSandbox: async (principal, { params, body }) => {
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
 			const keepMemory = body.keepMemory === true;
-			const settled = () => settledFor(principal, sandbox.id);
+			const settled = () => settledFor(principal, sandbox.id, "sandboxes:write");
 			// An isolate's pause is refused below, unless it is becoming a microVM: it cuts nothing off.
 			const current = await (keepMemory && !sandbox.capabilities.pause ? settled() : aheadOf(sandbox.id, settled));
 			if (keepMemory && !current.capabilities.pause) {

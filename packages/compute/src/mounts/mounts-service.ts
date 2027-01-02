@@ -51,7 +51,7 @@ export interface MountsDeps {
 	/** `sandboxFor` again, for its caller as they are now (`SandboxAccess`). */
 	readonly sandboxStillFor: SandboxAccess["sandboxStillFor"];
 	/** The sandbox, as just read, once its queued work ends, refused (`conflict`) unless it is running. */
-	readonly requireRunning: (principal: Principal, read: StoredSandbox) => Promise<StoredSandbox>;
+	readonly requireRunning: SandboxAccess["requireRunning"];
 	/**
 	 * Whether an account still takes new records: it exists, and no account deletion holds it (`holdAccount` in the
 	 * service). An upload asks once its bundle is published, so one that overlaps a deletion is found or refused.
@@ -105,7 +105,7 @@ export function createMounts(deps: MountsDeps) {
 			);
 			if (buckets.length === 0) return { items: [] };
 			const refresh = offered(backend.refreshMounts, "This deployment's sandboxes can't refresh their mounts");
-			const running = await deps.requireRunning(principal, sandbox);
+			const running = await deps.requireRunning(principal, sandbox, "sandboxes:write");
 			const answered = new Map((await refresh(running.id, path)).map((status) => [status.path, status]));
 			// Every mount asked about must come back refreshed: never a stored status standing in for one the backend
 			// didn't answer (a mount its host never had, say, from before it could mount buckets).

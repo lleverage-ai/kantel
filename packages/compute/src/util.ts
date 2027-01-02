@@ -70,12 +70,15 @@ export function resolvePath(path: string, base = HOME): string {
 }
 
 /**
- * A file's octal permissions as asked for, such as `0755`; undefined where none are. `0000` is refused: it would read as
- * none given, and the file would be 0644.
+ * A file's octal permissions as asked for, such as `0755`; undefined where none are. However a file is written, this is
+ * what reads them. `0000` is refused: every host takes it for none given, and the file would be 0644.
+ *
+ * A digit for set-user-ID, set-group-ID and sticky (`4755`) is taken and left out: a file write always took one, which
+ * never reached the file in a microVM.
  */
 export function fileMode(asked: string | undefined): number | undefined {
 	if (asked === undefined) return undefined;
-	const mode = /^0?[0-7]{3}$/.test(asked) ? Number.parseInt(asked, 8) : 0;
+	const mode = /^0?[0-7]{3,4}$/.test(asked) ? Number.parseInt(asked, 8) & 0o777 : 0;
 	if (mode === 0) throw new KantelError("invalid", "mode must be octal permissions, such as 0755, not 0000");
 	return mode;
 }

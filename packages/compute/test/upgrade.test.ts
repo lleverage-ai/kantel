@@ -601,6 +601,61 @@ describe("commands that need a microVM, at once", () => {
 		expect((await fast).rerunOf).toBeDefined();
 	});
 
+	it.each(["another gateway's", "its own"])(
+		"runs none again once its caller lost their access during %s upgrade",
+		async (whose) => {
+			const store = createMemoryStore();
+			let release: () => void = () => undefined;
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			// What it says in the isolate comes once the upgrade it waits for is under way.
+			let answer: () => void = () => undefined;
+			const answered = new Promise<void>((resolve) => {
+				answer = resolve;
+			});
+			const ran: string[] = [];
+			const exec = async (_id: string, request: ExecRequest): Promise<ExecResult | undefined> => {
+				if (!request.command.startsWith("tar ")) return undefined;
+				ran.push(request.command);
+				await answered;
+				return { ...NEEDS_TAR, timedOut: false };
+			};
+			const a = setup({
+				store,
+				exec,
+				upgrade: async (sandboxId, spec, operationId) => {
+					await gate;
+					return a.stub.upgrade(sandboxId, spec, operationId) as Promise<UpgradedPlacement>;
+				},
+			});
+			const b = setup({ store, stub: a.stub, startHoldMs: 30, exec });
+			const sandbox = await a.tom.createSandbox({ autoUpgrade: true, wait: true });
+			const until = async (is: () => Promise<boolean>) => {
+				for (let tries = 0; tries < 200 && !(await is()); tries++)
+					await new Promise((resolve) => setTimeout(resolve, 5));
+			};
+			const upgrading = async () => (await store.sandboxes.get(sandbox.id))?.upgrading !== undefined;
+			const { key, secret } = await a.tom.createApiKey({ name: "runner", scopes: ["exec"] });
+			const own = whose === "its own";
+			const command = (own ? a : b).client(secret).runCommand(sandbox.id, { command: "tar mine" });
+			await until(async () => ran.length > 0);
+			const other = own ? undefined : a.tom.upgradeSandbox(sandbox.id, { wait: true });
+			if (!own) await until(upgrading);
+			answer();
+			await until(upgrading);
+			await a.tom.revokeApiKey(key.id);
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			release();
+			await other;
+			// It ends as it did in the isolate.
+			expect(await command).toMatchObject({ state: "exited", exitCode: NEEDS_TAR.exitCode });
+			expect((await command).rerunOf).toBeUndefined();
+			expect(ran).toEqual(["tar mine"]);
+			expect((await store.sandboxes.get(sandbox.id))?.type).toBe("microvm");
+		},
+	);
+
 	it("runs one again when its gateway read the isolate just before another's upgrade began", async () => {
 		const store = createMemoryStore();
 		let upgraded = false;

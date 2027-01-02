@@ -208,7 +208,7 @@ export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoute
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
 			// `extendMinutes` and `autoStopMinutes` count from now: a retry with the key keeps the first call's stop time.
 			return once(principal, "updateSandbox", { params, body, idempotencyKey }, async () => {
-				const current = await settledFor(principal, sandbox.id);
+				const current = await settledFor(principal, sandbox.id, "sandboxes:write");
 				if (body.visibility === "organisation") {
 					const account = await store.accounts.get(current.accountId);
 					if (account?.kind === "personal") {
