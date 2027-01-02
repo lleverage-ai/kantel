@@ -6,9 +6,9 @@
 import { KantelError } from "@kantel/contracts";
 import type { SandboxBackend } from "../backend.ts";
 import { unresponsiveReason } from "../boots.ts";
+import { ENDED_SETTLES_MS } from "../commands/command-ends.ts";
 import type { Commands } from "../commands/commands.ts";
 import type { DiskHolders } from "../disks/disk-holders.ts";
-import { ENDED_SETTLES_MS } from "../due.ts";
 import { BACK_ON_HOST_REASON, inErrorFor, mayChangeCause } from "../error-causes.ts";
 import type { Events } from "../events.ts";
 import type { LiveFeed } from "../live.ts";

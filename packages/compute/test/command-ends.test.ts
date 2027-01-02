@@ -3,7 +3,7 @@
 import { KantelError } from "@kantel/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { DetachedWaitEnded, type ExecResult, type SandboxBackend } from "../src/backend.ts";
-import { ENDED_SETTLES_MS } from "../src/due.ts";
+import { ENDED_SETTLES_MS } from "../src/commands/command-ends.ts";
 import { createMemoryStore, type StoredCommand } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { opened, setup } from "./service-fixture.ts";

@@ -9,6 +9,12 @@ import { type CommandHead, noted, recordOutput } from "./command-output.ts";
 /** How long a command's end that needs a microVM waits for its owner to record it with its run again. */
 export const RERUN_CLAIM_MS = 10 * 60_000;
 
+/**
+ * How long after a machine ended its host may still be asked how the commands on it did (`memoryDropped.settlesAt`):
+ * longer than the gateway that recorded the end takes to ask (`RECONCILE_MS`), and to write what it was told.
+ */
+export const ENDED_SETTLES_MS = 10_000;
+
 /** How long an end that the store wouldn't take is written again, and how far apart: from the first, doubling. */
 const STORE_FOR_MS = 2 * 60_000;
 const STORE_AGAIN_MIN_MS = 250;
