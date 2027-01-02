@@ -174,7 +174,8 @@ export interface SandboxBackend {
 	 * `grantee` (in this and the `open*` calls) names who asked, as `encodeGrantee` writes it, so a relay can end the
 	 * access once theirs ends (`ComputeService.stillAllowed`). `ifAbsent`: only when the port isn't exposed already; one
 	 * that is stays as it is (its access, token and grantee) and the call is refused (`conflict`), as a fork copying its
-	 * source's ports asks, so it never replaces one exposed by hand meanwhile.
+	 * source's ports asks, so it never replaces one exposed by hand meanwhile. `createdAt` is when the exposure it answers
+	 * was made, where it keeps that: another for each new one, which is how a sandbox's record says which it lists.
 	 */
 	exposePort(
 		sandboxId: string,
@@ -185,7 +186,7 @@ export interface SandboxBackend {
 			readonly grantee?: string;
 			readonly ifAbsent?: boolean;
 		},
-	): Promise<{ readonly url: string }>;
+	): Promise<{ readonly url: string; readonly createdAt?: number }>;
 	hidePort(sandboxId: string, port: number): Promise<void>;
 	openSsh(
 		sandboxId: string,

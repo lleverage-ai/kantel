@@ -224,6 +224,21 @@ describe("revoking access across gateway replicas", { timeout: 30_000 }, () => {
 		expect((await httpPort())?.status).toBe(403);
 	});
 
+	it("cuts a public port's session once the other replica hid the port, though it is public again, and no other port's", async () => {
+		const { a, b } = await cluster();
+		const sandbox = await a.client("tom").createSandbox({ wait: true });
+		const expose = async (replica: typeof a, port: number) => {
+			await replica.hosts.ports?.expose(sandbox.id, port, { public: true, subdomain: "brave-otter-ab12cd" });
+			return () => open(`${b.address}/hmr`, { host: `${port}-brave-otter-ab12cd.kantel-ports.test` });
+		};
+		const first = await (await expose(b, 5173))();
+		const other = await (await expose(b, 8080))();
+		await a.hosts.ports?.hide(sandbox.id, 5173);
+		const second = await (await expose(a, 5173))();
+		await expectAllCut({ first });
+		await expect(within(Promise.race([other.closed, second.closed]), 500)).rejects.toThrow("still open");
+	});
+
 	it("cuts a person's sessions when they sign out, and not another person's", async () => {
 		const { a, b, live } = await cluster();
 		const org = await a.client("tom").createOrganisation({ name: "Acme" });

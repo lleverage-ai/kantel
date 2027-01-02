@@ -497,8 +497,9 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 	};
 
 	/**
-	 * Fills each of `pieces` from the isolate's host and writes it to `stage`. Once one call fails the others aren't
-	 * waited for: what a host still does of them is to a microVM its rollback deletes.
+	 * Fills each of `pieces` from the isolate's host and writes it to `stage`. Once one call fails no other begins, those
+	 * under way are given up on (`signal`), and it rejects with that failure as soon as each has let go: none is under way
+	 * here, or holds its `place`, after. A host may still be at one: it is to a microVM the rollback deletes.
 	 */
 	const sendPieces = async (
 		sandboxId: string,
@@ -509,7 +510,7 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 	): Promise<void> => {
 		const over = new AbortController();
 		const { signal } = over;
-		/** Does `work` on each of `items`, `most` at once, until one fails: rejects with that once none is under way. */
+		/** Does `work` on each of `items`, `most` at once, until one fails: rejects with that once the others have ended. */
 		const eachOf = async <T>(items: readonly T[], most: number, work: (item: T, index: number) => Promise<void>) => {
 			let next = 0;
 			const worker = async () => {

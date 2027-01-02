@@ -2,6 +2,8 @@ package microvm
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -166,6 +168,23 @@ func (m *Manager) get(id string) (*sandbox, error) {
 		return nil, notFound(id)
 	}
 	return s, nil
+}
+
+// readRecord is the record of the sandbox whose directory is dir: fs.ErrNotExist where it has none, and any other error one
+// that is there and can't be read, or isn't that sandbox's.
+func readRecord(dir string) (meta, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	if err != nil {
+		return meta{}, err
+	}
+	var rec meta
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return meta{}, err
+	}
+	if rec.ID != filepath.Base(dir) {
+		return meta{}, fmt.Errorf("it is the record of %q", rec.ID)
+	}
+	return rec, nil
 }
 
 func (m *Manager) writeMeta(s *sandbox) error {

@@ -170,6 +170,9 @@ export function sqlSandboxes(driver: SqlDriver): SandboxesStore {
 		: `SELECT ${fieldsObject(false, SET_UP_SANDBOX_FIELDS)} AS data FROM compute_api_records WHERE ${toSetUp}`;
 	const undeletedRunsSql = undeletedSql(SANDBOX_RUNS_FIELDS);
 	const seenSandboxesSql = undeletedSql(SEEN_SANDBOX_FIELDS);
+	const sandboxPortsSql = `SELECT ${
+		postgres ? "(compute_api_jsonb(data) -> 'ports')::text" : "json_extract(data, '$.ports')"
+	} AS ports FROM compute_api_records WHERE kind = 'sandboxes' AND id = ?`;
 	const usingSql = { template: undeletedSql(["template"]), mounts: undeletedSql(["mounts"]) };
 	// By the index's own order, so a page is a seek and a walk, with nothing sorted.
 	const deletedRunsSql = postgres
@@ -284,6 +287,10 @@ export function sqlSandboxes(driver: SqlDriver): SandboxesStore {
 		async sandboxesSetUp(ids) {
 			const rows = await driver.query(sandboxesSetUpSql, [JSON.stringify(ids)]);
 			return rows.map((row) => withoutNulls(parse<SetUpSandbox>(row)));
+		},
+		async sandboxPorts(id) {
+			const [row] = await driver.query(sandboxPortsSql, [id]);
+			return typeof row?.ports === "string" ? (JSON.parse(row.ports) as StoredSandbox["ports"]) : [];
 		},
 		async sandboxesSeen(accountId) {
 			return (await driver.query(seenSandboxesSql, [accountId])).map((row) => withoutNulls(parse<SeenSandbox>(row)));
