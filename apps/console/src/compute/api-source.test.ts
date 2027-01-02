@@ -541,7 +541,7 @@ describe("sandboxes", () => {
 	it("opens only the screen asked for, and says why not where the gateway refuses it", async () => {
 		const { api, fetchApi } = setup();
 		const asked: string[] = [];
-		const source = await open(async (input, init) => {
+		const source = await open((input, init) => {
 			asked.push(new URL(input instanceof Request ? input.url : String(input), ORIGIN).pathname);
 			return fetchApi(input, init);
 		});
@@ -1075,12 +1075,13 @@ describe("a file put in a running sandbox", () => {
 			},
 		};
 	};
-	async function running(backend: SandboxBackend) {
+	/** `told`: an answer as the console is given it. */
+	async function running(backend: SandboxBackend, told = async (answer: Response) => answer) {
 		const { api, fetchApi } = setup({ backend, publicUrl: "https://elsewhere.test" });
 		const asked: string[] = [];
-		const source = await open((input, init) => {
+		const source = await open(async (input, init) => {
 			asked.push(String(input instanceof Request ? input.url : input));
-			return fetchApi(input, init);
+			return told(await fetchApi(input, init));
 		});
 		const { id } = await source.sandboxes.create({ accountId: await personalAccount(source), kind: "microvm" });
 		await api.service.idle();
@@ -1144,6 +1145,22 @@ describe("a file put in a running sandbox", () => {
 		expect(lists()).toBe(1);
 		await put("home/user/many/z", new Blob(["y"]));
 		expect(lists()).toBe(3);
+	});
+
+	it("finds one of its name past another whose name isn't text, and is told with something else in its place", async () => {
+		// A file called by the byte 0x80 is listed after every ASCII name and before é, and told as U+FFFD, which is after it.
+		const { put, read, sdk, id } = await running(createStubBackend(), async (answer) =>
+			answer.headers.get("content-type")?.includes("json") === true
+				? new Response((await answer.text()).replaceAll("\u0080", "\uFFFD"), answer)
+				: answer,
+		);
+		await sdk.runCommand(id, { command: "mkdir many; for i in $(seq 1001 1499); do echo x > many/f$i; done" });
+		await sdk.writeFile(id, { path: "/home/user/many/\u0080", content: "x" });
+		await sdk.writeFile(id, { path: "/home/user/many/é.txt", content: "kept" });
+		await expect(put("home/user/many/é.txt", new Blob(["y"]))).rejects.toBeInstanceOf(FileThereError);
+		expect((await read("home/user/many/é.txt")).start).toBe("kept");
+		await put("home/user/many/ü.txt", new Blob(["new"]));
+		expect((await read("home/user/many/ü.txt")).start).toBe("new");
 	});
 
 	it("is left to the CLI where it is large and its host, or a proxy on the way, takes no such file", async () => {
@@ -2065,7 +2082,7 @@ describe("egress", () => {
 		const { api, fetchApi } = setup();
 		const asked: string[] = [];
 		const urls: URL[] = [];
-		const source = await open((input, init) => {
+		const source = await open(async (input, init) => {
 			const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, ORIGIN);
 			asked.push(url.pathname);
 			urls.push(url);

@@ -12,6 +12,12 @@ export const WRITE_MAX_BYTES = 1024 * 1024;
 const bytesOf = (name: string): string => String.fromCharCode(...new TextEncoder().encode(name));
 
 /**
+ * Whether a folder's listing has gone past where `name` would be, once it has come to `last`. Not known by one whose bytes
+ * aren't text: it was listed by those, and is told with others in their place (U+FFFD), so the next page is read.
+ */
+const isPast = (last: string, name: string): boolean => !last.includes("\uFFFD") && bytesOf(last) >= bytesOf(name);
+
+/**
  * The API has no write that leaves what is there, so whether something is is asked just before: another's file made since
  * is replaced, as by any write. Its folder says, and not a read of it, which goes through a link and finds nothing where
  * that leads nowhere. Read only as far as its name would be.
@@ -31,7 +37,7 @@ async function nothingThere(api: KantelClient, id: string, path: string, signal:
 		if (there?.kind === "directory") throw new Error(`There's a folder called ${name} there.`);
 		if (there !== undefined) throw new FileThereError();
 		const last = page?.items.at(-1)?.name;
-		cursor = last !== undefined && bytesOf(last) < bytesOf(name) ? page?.nextCursor : undefined;
+		cursor = last !== undefined && isPast(last, name) ? undefined : page?.nextCursor;
 	} while (cursor !== undefined);
 }
 
