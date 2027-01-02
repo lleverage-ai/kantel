@@ -491,8 +491,9 @@ The wait reads the hosts every 3 seconds.
 
 What Sandboxes shows until the account has one (`src/compute/first-run.tsx`). Someone who adds the hosts has two steps,
 adding one and then creating a sandbox; anyone else has only the second, without numbers. Creating one is a New sandbox
-button, there once a host can run it, and the CLI's commands to copy. Until the address hosts use is known, the command
-that signs the CLI in is left out.
+button, there once a host can run it, and the CLI's commands to copy: installing it, signing it in, `kantel new`, and
+`kantel agent setup` for a project's coding agents. Until the address hosts use is known, the command that signs the CLI
+in is left out. All but `kantel new` are on a sandbox's Overview later too, under Set up the Kantel CLI (`CliSetup`).
 
 **Don't use it for** a list that filters leave empty, or someone with no host who can't add one (`EmptyState`).
 
