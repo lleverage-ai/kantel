@@ -217,7 +217,7 @@ func (f *follower) ask(once func(ctx context.Context, retry bool) error, final f
 		if outageFrom.IsZero() {
 			outageFrom = lookFrom
 			if !c.JSON {
-				c.Note("kantel: " + why + "; trying again")
+				noteRetry(c, why)
 			}
 		}
 		// A Kantel that says when to come back isn't asked sooner.

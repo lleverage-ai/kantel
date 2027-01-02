@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"path"
 	"strings"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -77,11 +76,12 @@ func (m *Manager) WriteFile(_ context.Context, p proto.FileParams, data []byte) 
 		if mode == 0 {
 			mode = 0o644
 		}
+		if err := man.takesFile(key); err != nil {
+			return err
+		}
 		man[key] = Entry{Kind: "file", SHA: sha, Size: int64(len(data)), Mode: mode}
-		for dir := path.Dir(key); dir != "." && dir != "/"; dir = path.Dir(dir) {
-			if _, ok := man[dir]; !ok {
-				man[dir] = Entry{Kind: "dir"}
-			}
+		for dir := parentOf(key); dir != ""; dir = parentOf(dir) {
+			man[dir] = Entry{Kind: "dir"}
 		}
 		return nil
 	})
@@ -112,9 +112,12 @@ func (m *Manager) DeleteFile(_ context.Context, p proto.FileParams) error {
 			}
 		}
 		delete(man, key)
-		for k := range man {
-			if strings.HasPrefix(k, key+"/") {
-				delete(man, k)
+		// Only as asked: what an older host let be written under a file or a link isn't that file's to take along.
+		if p.Recursive {
+			for k := range man {
+				if strings.HasPrefix(k, key+"/") {
+					delete(man, k)
+				}
 			}
 		}
 		return nil

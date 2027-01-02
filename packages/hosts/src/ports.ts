@@ -35,13 +35,15 @@
  *
  * Which ports a sandbox has is its record's to say, in the compute API's store: an exposure here is written apart from
  * it, so either write may be made without the other. A port is served only while that record lists it, and without a
- * token only where it is listed as public (`PortRouterOptions.listed`).
+ * token only where it is listed as public (`PortRouterOptions.listed`): asked of each request, and of each WebSocket as
+ * it opens and for as long as it stays open (`stillExposed`). Exposing a port again makes both writes again where
+ * either is wanting, so it is served whatever an earlier call left.
  */
 import { KantelError } from "@kantel/contracts";
 import { consoleCookieName, setConsoleCookie } from "@kantel/identity/cookies";
 import type { PortSink, PortStream } from "./hub-streams.ts";
 import { PortHttpError, proxyHttp } from "./port-http.ts";
-import type { PortExposure } from "./relay-access.ts";
+import { exposureKey, type PortExposure } from "./relay-access.ts";
 import type { ExposureRecord, RelayStore } from "./relay-store.ts";
 import { closeReason } from "./socket-close.ts";
 import { sameSecret, sha256Hex } from "./tunnel.ts";
@@ -82,7 +84,8 @@ export interface PortRouterOptions {
 	stillAllowed?(grantee: string | undefined, sandboxId: string): Promise<boolean>;
 	/**
 	 * Whether the sandbox's record lists the port, and as public where `isPublic` (`ComputeService.portListed`). Asked on
-	 * every request and upgrade with a good token; absent, every exposure is taken to be listed.
+	 * every request and upgrade with a good token, and again while a WebSocket stays open (`PortRouter.stillExposed`);
+	 * absent, every exposure is taken to be listed.
 	 */
 	listed?(sandboxId: string, port: number, isPublic: boolean): Promise<boolean>;
 	/**
@@ -131,8 +134,10 @@ export interface PortClient {
 export interface PortRouter {
 	readonly domain: string;
 	/**
-	 * The URL, with its token unless public: the only time the token is shown. `ifAbsent`: only when the port isn't
-	 * exposed already, which is then left as it is and refused (`conflict`), so its token and grantee survive.
+	 * The URL, with its token unless public: the only time the token is shown, and when the exposure was made. A port exposed already gets a new exposure,
+	 * which ends the sessions of the one before; but one that is public, and asked for as public, is left as it is while
+	 * whoever exposed it has access. `ifAbsent`: only when the port isn't exposed already, which is then left as it is and
+	 * refused (`conflict`), so its token and grantee survive.
 	 */
 	expose(
 		sandboxId: string,
@@ -143,7 +148,7 @@ export interface PortRouter {
 			readonly grantee?: string;
 			readonly ifAbsent?: boolean;
 		},
-	): Promise<{ url: string }>;
+	): Promise<{ url: string; createdAt: number }>;
 	hide(sandboxId: string, port: number): Promise<void>;
 	/**
 	 * Ends a sandbox's ports (deleted, booted again): every one, or every one but those in `keep`, which stay as they
@@ -171,7 +176,10 @@ export interface PortRouter {
 		cookie: string | undefined,
 		from: UpgradeSource,
 	): Promise<PortUpgrade | undefined>;
-	/** Whether a port is exposed as it was when it let an upgrade in: neither hidden nor given another token since. */
+	/**
+	 * Whether the exposure an upgrade came in by would let it in now: there still, neither hidden nor replaced since, and
+	 * its port listed.
+	 */
 	stillExposed(exposure: PortExposure): Promise<boolean>;
 }
 
@@ -418,21 +426,30 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 		async expose(sandboxId, port, { public: isPublic, subdomain, grantee, ifAbsent }) {
 			const label = `${port}-${subdomain.toLowerCase()}`;
 			if (!/^[a-z0-9-]+$/.test(subdomain)) throw new Error("A sandbox's subdomain is letters, digits and dashes");
+			const url = `${scheme}://${label}.${domain}/`;
+			if (isPublic && ifAbsent !== true) {
+				// Its URL holds no secret, so one that is served already is answered as it is, and nobody on it is cut off.
+				const there = await store.getExposure(label);
+				if (there !== undefined && there.tokenHash === undefined) {
+					if ((await options.stillAllowed?.(there.grantee, sandboxId)) ?? true)
+						return { url, createdAt: there.createdAt };
+				}
+			}
 			const token = isPublic ? undefined : base64url(crypto.getRandomValues(new Uint8Array(32)));
+			const createdAt = now();
 			const written = await store.putExposure(
 				{
 					label,
 					sandboxId,
 					port,
-					createdAt: now(),
+					createdAt,
 					...(token === undefined ? {} : { tokenHash: await sha256Hex(token) }),
 					...(grantee === undefined ? {} : { grantee }),
 				},
 				{ ifAbsent: ifAbsent === true },
 			);
 			if (!written) throw new KantelError("conflict", `Port ${port} is exposed already`);
-			const url = `${scheme}://${label}.${domain}/`;
-			return { url: token === undefined ? url : `${url}?${PORT_TOKEN_PARAM}=${token}` };
+			return { url: token === undefined ? url : `${url}?${PORT_TOKEN_PARAM}=${token}`, createdAt };
 		},
 		hide(sandboxId, port) {
 			return store.removeExposures(sandboxId, port);
@@ -491,13 +508,17 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 				...(exposure.grantee === undefined ? {} : { grantee: exposure.grantee }),
 				exposure: {
 					label: exposure.label,
+					createdAt: exposure.createdAt,
 					...(exposure.tokenHash === undefined ? {} : { tokenHash: exposure.tokenHash }),
 				},
 			};
 		},
-		async stillExposed({ label, tokenHash }) {
-			const exposure = await store.getExposure(label);
-			return exposure !== undefined && exposure.tokenHash === tokenHash;
+		async stillExposed(was) {
+			const exposure = await store.getExposure(was.label);
+			if (exposure === undefined) return false;
+			// One let in by an older gateway doesn't say when its exposure was made.
+			if (exposureKey({ createdAt: exposure.createdAt, ...was }) !== exposureKey(exposure)) return false;
+			return isListed(exposure);
 		},
 	};
 }

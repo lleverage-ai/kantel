@@ -4,7 +4,7 @@
 //! Only this command can change it, so a commit is `committed`, or `fenced` if it names a base other than this
 //! manifest.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -57,19 +57,20 @@ impl ManifestProvider {
 
 impl FilesystemProvider for ManifestProvider {
     fn open(&self, _sandbox_id: &str, request: &Value) -> Result<Arc<dyn Workspace>> {
-        let entries = parse_manifest(request.get("manifest").unwrap_or(&Value::Null));
+        let raw = request.get("manifest").unwrap_or(&Value::Null);
+        let (entries, unparsed) = parse_manifest_entries(raw);
         let mut workspace = ManifestWorkspace::new(self.store.clone(), entries);
-        workspace.raw = request.get("manifest").cloned().unwrap_or(Value::Null);
+        workspace.has_raw_object = raw.is_object();
+        workspace.unparsed = unparsed;
         Ok(Arc::new(workspace))
     }
 }
 
-/// A manifest's entries. Lenient, as the guest is: an entry it can't read (a file without a valid SHA-256, an unknown
-/// kind) isn't in the view, so its body can't be read through the workspace.
-pub fn parse_manifest(manifest: &Value) -> BTreeMap<String, Node> {
+fn parse_manifest_entries(manifest: &Value) -> (BTreeMap<String, Node>, Vec<(String, Value)>) {
     let mut entries = BTreeMap::new();
+    let mut unparsed = Vec::new();
     let Some(obj) = manifest.as_object() else {
-        return entries;
+        return (entries, unparsed);
     };
     for (path, entry) in obj {
         let node = match entry.get("kind").and_then(Value::as_str) {
@@ -83,20 +84,35 @@ pub fn parse_manifest(manifest: &Value) -> BTreeMap<String, Node> {
                         .map(|m| m as u32 & 0o7777)
                         .unwrap_or(0o644),
                 ),
-                _ => continue,
+                _ => {
+                    unparsed.push((path.clone(), entry.clone()));
+                    continue;
+                }
             },
             Some("dir") => Node::Dir,
             Some("symlink") => match entry.get("target").and_then(Value::as_str) {
                 Some(target) => Node::Symlink {
                     target: target.to_string(),
                 },
-                None => continue,
+                None => {
+                    unparsed.push((path.clone(), entry.clone()));
+                    continue;
+                }
             },
-            _ => continue,
+            _ => {
+                unparsed.push((path.clone(), entry.clone()));
+                continue;
+            }
         };
         entries.insert(path.clone(), node);
     }
-    entries
+    (entries, unparsed)
+}
+
+/// A manifest's entries. Lenient, as the guest is: an entry it can't read (a file without a valid SHA-256, an unknown
+/// kind) isn't in the view, so its body can't be read through the workspace.
+pub fn parse_manifest(manifest: &Value) -> BTreeMap<String, Node> {
+    parse_manifest_entries(manifest).0
 }
 
 /// A node as a manifest entry.
@@ -150,17 +166,57 @@ pub fn apply_catch_up(
 
 /// The generation of a manifest: a digest of its entries, so the same files are the same version.
 fn generation(entries: &BTreeMap<String, Node>) -> String {
-    let canonical = serde_json::to_vec(entries).unwrap_or_default();
-    format!("m-{}", hex::encode(sha2::Sha256::digest(&canonical)))
+    let mut hasher = sha2::Sha256::new();
+    for (path, node) in entries {
+        hasher.update((path.len() as u64).to_le_bytes());
+        hasher.update(path.as_bytes());
+        match node {
+            Node::File {
+                file,
+                size,
+                mode,
+                mtime_ms,
+                hash,
+            } => {
+                hasher.update([0u8]);
+                hasher.update((file.len() as u64).to_le_bytes());
+                hasher.update(file.as_bytes());
+                hasher.update(size.to_le_bytes());
+                hasher.update(mode.to_le_bytes());
+                match mtime_ms {
+                    Some(t) => {
+                        hasher.update([1u8]);
+                        hasher.update(t.to_le_bytes());
+                    }
+                    None => hasher.update([0u8]),
+                }
+                match hash {
+                    Some(v) => {
+                        hasher.update([1u8]);
+                        hasher.update((v.len() as u64).to_le_bytes());
+                        hasher.update(v.as_bytes());
+                    }
+                    None => hasher.update([0u8]),
+                }
+            }
+            Node::Dir => {
+                hasher.update([1u8]);
+            }
+            Node::Symlink { target } => {
+                hasher.update([2u8]);
+                hasher.update((target.len() as u64).to_le_bytes());
+                hasher.update(target.as_bytes());
+            }
+        }
+    }
+    format!("m-{}", hex::encode(hasher.finalize()))
 }
 
 struct State {
     /// The versions this workspace gave, oldest first, each with its entries.
     versions: Vec<(String, BTreeMap<String, Node>)>,
-    /// Blobs the command may read: its manifest's, every later version's and ones it staged.
-    readable: HashSet<String>,
-    /// Sizes of blobs staged here.
-    staged: HashMap<String, u64>,
+    /// Blobs the command may read (its manifest's, every later version's and ones it staged), and each one's size.
+    readable: HashMap<String, u64>,
     /// Set for good once a commit named a base this workspace never gave.
     fenced: Option<String>,
 }
@@ -184,8 +240,11 @@ impl State {
 pub struct ManifestWorkspace {
     store: Arc<dyn BlobStore>,
     state: Mutex<State>,
-    /// The request's manifest as sent, entries it couldn't read included.
-    raw: Value,
+    /// True when opened from a request whose `manifest` was a JSON object (so `/exec` can pass it straight through).
+    has_raw_object: bool,
+    /// Entries `parse_manifest` skipped (invalid SHA, unknown kind, …), kept only so a direct `manifest()` call on
+    /// the initial version still preserves them without cloning the whole request manifest.
+    unparsed: Vec<(String, Value)>,
 }
 
 fn file_ids(entries: &BTreeMap<String, Node>) -> impl Iterator<Item = (&String, u64)> {
@@ -197,30 +256,31 @@ fn file_ids(entries: &BTreeMap<String, Node>) -> impl Iterator<Item = (&String, 
 
 impl ManifestWorkspace {
     pub fn new(store: Arc<dyn BlobStore>, entries: BTreeMap<String, Node>) -> ManifestWorkspace {
-        let readable = file_ids(&entries).map(|(f, _)| f.clone()).collect();
+        let mut readable = HashMap::with_capacity(entries.len());
+        for (file, size) in file_ids(&entries) {
+            readable.entry(file.clone()).or_insert(size);
+        }
         ManifestWorkspace {
             store,
-            raw: Value::Null,
+            has_raw_object: false,
+            unparsed: Vec::new(),
             state: Mutex::new(State {
                 versions: vec![(generation(&entries), entries)],
                 readable,
-                staged: HashMap::new(),
                 fenced: None,
             }),
         }
     }
 
-    /// The size this workspace knows a readable blob has.
-    fn known_size(state: &State, file: &str) -> Option<u64> {
-        if let Some(size) = state.staged.get(file) {
-            return Some(*size);
+    fn with_unparsed(&self, mut value: Value) -> Value {
+        if !self.unparsed.is_empty()
+            && let Some(obj) = value.as_object_mut()
+        {
+            for (path, entry) in &self.unparsed {
+                obj.entry(path.clone()).or_insert_with(|| entry.clone());
+            }
         }
-        state
-            .versions
-            .iter()
-            .flat_map(|(_, entries)| file_ids(entries))
-            .find(|(f, _)| f.as_str() == file)
-            .map(|(_, size)| size)
+        value
     }
 }
 
@@ -233,14 +293,34 @@ impl Workspace for ManifestWorkspace {
         }
     }
 
-    /// The request's manifest as kantel-host sent it, for the version it is (the first); a later version's entries.
+    /// The initial version's entries (with any unparsed entries kept); a later version's entries.
     fn manifest(&self, view: &View) -> Value {
-        let first = self.state.lock().unwrap().versions[0].0.clone();
-        if view.generation == first && self.raw.is_object() {
-            self.raw.clone()
+        let is_first = self.state.lock().unwrap().versions[0].0 == view.generation;
+        let value = manifest_of(&view.entries);
+        if is_first {
+            self.with_unparsed(value)
         } else {
-            manifest_of(&view.entries)
+            value
         }
+    }
+
+    /// Avoids cloning every entry into a [`View`] and re-cloning the JSON manifest on `/exec`: when opened from a
+    /// JSON object manifest and still at its initial version, `/exec` uses the request's own `manifest` object.
+    fn start_manifest(&self) -> BoxFuture<'_, Result<(String, Option<Value>)>> {
+        let state = self.state.lock().unwrap();
+        let (generation, entries) = state.current();
+        let generation = generation.clone();
+        let manifest = if self.has_raw_object && state.versions.len() == 1 {
+            None
+        } else {
+            let value = manifest_of(entries);
+            Some(if state.versions.len() == 1 {
+                self.with_unparsed(value)
+            } else {
+                value
+            })
+        };
+        Box::pin(async move { Ok((generation, manifest)) })
     }
 
     fn view(&self) -> BoxFuture<'_, Result<View>> {
@@ -262,12 +342,12 @@ impl Workspace for ManifestWorkspace {
         Box::pin(async move {
             let size = {
                 let state = self.state.lock().unwrap();
-                if !state.readable.contains(file) {
-                    return Err(ReadError::NotFound);
+                match state.readable.get(file) {
+                    Some(&size) => size,
+                    None => return Err(ReadError::NotFound),
                 }
-                Self::known_size(&state, file)
             };
-            if let Some(size) = size.filter(|s| *s > cap as u64) {
+            if size > cap as u64 {
                 return Err(ReadError::TooLarge {
                     size,
                     cap: cap as u64,
@@ -285,8 +365,7 @@ impl Workspace for ManifestWorkspace {
             let size = bytes.len() as u64;
             let sha = self.store.put(bytes).await?;
             let mut state = self.state.lock().unwrap();
-            state.readable.insert(sha.clone());
-            state.staged.insert(sha.clone(), size);
+            state.readable.insert(sha.clone(), size);
             Ok(Staged {
                 blob: sha.clone(),
                 size,
@@ -303,7 +382,7 @@ impl Workspace for ManifestWorkspace {
                     error: error.clone(),
                 });
             }
-            let (current, entries) = state.current().clone();
+            let current = state.current().0.clone();
             if commit.base != current {
                 let error = format!(
                     "the command's changes are from {}, not this sandbox's manifest",
@@ -314,23 +393,28 @@ impl Workspace for ManifestWorkspace {
             }
             let failed = |error: String| CommitReply::Failed {
                 error,
-                catch_up: diff(&current, &entries, &current, &entries),
+                catch_up: CatchUp {
+                    from: current.clone(),
+                    generation: current.clone(),
+                    changed: BTreeMap::new(),
+                    removed: Vec::new(),
+                },
                 quota_exceeded: None,
             };
             if let Err(e) = check_paths(&commit) {
                 return Ok(failed(e));
             }
             // A put names a blob this command staged, or one of its manifest's (content-addressed, so the same bytes).
-            let mut sizes = HashMap::new();
+            let mut sizes = HashMap::with_capacity(commit.puts.len());
             for put in &commit.puts {
-                match Self::known_size(&state, &put.blob) {
-                    Some(size) => {
+                match state.readable.get(&put.blob) {
+                    Some(&size) => {
                         sizes.insert(put.blob.clone(), size);
                     }
                     None => return Ok(failed(format!("{}: no such staged blob", put.path))),
                 }
             }
-            let next = apply(&entries, &commit, |put| {
+            let next = apply(&state.current().1, &commit, |put| {
                 Node::file(
                     put.blob.clone(),
                     sizes.get(&put.blob).copied().unwrap_or(0),
@@ -338,7 +422,7 @@ impl Workspace for ManifestWorkspace {
                 )
             });
             let next_generation = generation(&next);
-            let catch_up = diff(&current, &entries, &next_generation, &next);
+            let catch_up = diff(&current, &state.current().1, &next_generation, &next);
             if next_generation != current {
                 state.versions.push((next_generation, next));
             }
@@ -355,5 +439,129 @@ impl Workspace for ManifestWorkspace {
             let (current, entries) = state.current();
             Ok(diff(base, from, current, entries))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct NoopStore;
+    impl BlobStore for NoopStore {
+        fn get<'a>(
+            &'a self,
+            _sha: &'a str,
+            _cap: usize,
+            _charge: Option<&'a mut Charge>,
+        ) -> BoxFuture<'a, Result<Vec<u8>>> {
+            Box::pin(async { anyhow::bail!("store should not be called") })
+        }
+        fn put(&self, bytes: Vec<u8>) -> BoxFuture<'_, Result<String>> {
+            Box::pin(async move { Ok(hex::encode(sha2::Sha256::digest(&bytes))) })
+        }
+    }
+
+    #[test]
+    fn generation_distinguishes_every_entry_field_without_json_serialisation() {
+        let sha = "a".repeat(64);
+        let base = BTreeMap::from([("a".into(), Node::file(&sha, 10, 0o644))]);
+        assert_eq!(generation(&base), generation(&base.clone()));
+        assert!(generation(&base).starts_with("m-"));
+
+        let diff_path = BTreeMap::from([("b".into(), Node::file(&sha, 10, 0o644))]);
+        let diff_size = BTreeMap::from([("a".into(), Node::file(&sha, 11, 0o644))]);
+        let diff_mode = BTreeMap::from([("a".into(), Node::file(&sha, 10, 0o755))]);
+        let with_mtime = BTreeMap::from([(
+            "a".into(),
+            Node::File {
+                file: sha.clone(),
+                size: 10,
+                mode: 0o644,
+                mtime_ms: Some(1234),
+                hash: None,
+            },
+        )]);
+        let with_hash = BTreeMap::from([(
+            "a".into(),
+            Node::File {
+                file: sha.clone(),
+                size: 10,
+                mode: 0o644,
+                mtime_ms: None,
+                hash: Some("h".into()),
+            },
+        )]);
+        let dir = BTreeMap::from([("a".into(), Node::Dir)]);
+        let link = BTreeMap::from([(
+            "a".into(),
+            Node::Symlink {
+                target: sha.clone(),
+            },
+        )]);
+        // Path/file boundary collision check: ("ab", "c") vs ("a", "bc").
+        let ab_c = BTreeMap::from([("ab".into(), Node::Symlink { target: "c".into() })]);
+        let a_bc = BTreeMap::from([(
+            "a".into(),
+            Node::Symlink {
+                target: "bc".into(),
+            },
+        )]);
+
+        for other in [
+            diff_path, diff_size, diff_mode, with_mtime, with_hash, dir, link,
+        ] {
+            assert_ne!(generation(&base), generation(&other));
+        }
+        assert_ne!(generation(&ab_c), generation(&a_bc));
+    }
+
+    #[tokio::test]
+    async fn readable_map_enforces_sizes_and_start_manifest_avoids_cloning() {
+        let store: Arc<dyn BlobStore> = Arc::new(NoopStore);
+        let provider = ManifestProvider::new(store);
+        let sha = "b".repeat(64);
+        let req = json!({
+            "manifest": {
+                "big.bin": { "kind": "file", "sha": sha, "size": 500, "mode": 420 },
+                "weird": { "kind": "unknown", "extra": 1 },
+            }
+        });
+        let ws = provider.open("s", &req).unwrap();
+        // Object request manifest -> start_manifest tells /exec to reuse the request's manifest directly.
+        let (generation, start) = ws.start_manifest().await.unwrap();
+        assert!(generation.starts_with("m-"));
+        assert!(start.is_none());
+
+        // Direct manifest(&view) still preserves unparsed entries.
+        let view = ws.view().await.unwrap();
+        let rebuilt = ws.manifest(&view);
+        assert_eq!(rebuilt["weird"], json!({ "kind": "unknown", "extra": 1 }));
+        assert_eq!(rebuilt["big.bin"]["sha"], sha);
+
+        // Size cap is enforced from `state.readable` before calling the store.
+        assert_eq!(
+            ws.read(&sha, 100, None).await,
+            Err(ReadError::TooLarge {
+                size: 500,
+                cap: 100
+            })
+        );
+        assert_eq!(
+            ws.read(&"c".repeat(64), 100, None).await,
+            Err(ReadError::NotFound)
+        );
+
+        // Staging records the real byte size in `readable`.
+        let staged = ws.stage("new.txt", vec![1u8; 42]).await.unwrap();
+        assert_eq!(
+            ws.read(&staged.blob, 10, None).await,
+            Err(ReadError::TooLarge { size: 42, cap: 10 })
+        );
+
+        // Non-object request manifest -> start_manifest returns an empty object.
+        let empty_ws = provider.open("s", &json!({})).unwrap();
+        let (_, empty_start) = empty_ws.start_manifest().await.unwrap();
+        assert_eq!(empty_start, Some(json!({})));
     }
 }

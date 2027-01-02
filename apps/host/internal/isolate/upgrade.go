@@ -25,7 +25,8 @@ func beingUpgraded(id string) error {
 // Freeze holds the sandbox still for upgrade opID: it waits up to wait for a command or file write under way to end
 // (refusing the freeze, conflict, if one doesn't), then refuses every later command and file write until Thaw or
 // Dispose, so the files an upgrade copies are one version and none written after it is lost. Reads go on. Kept on
-// disk. Freezing again for the same opID is a no-op; for another, or one that is over (Thaw), conflict.
+// disk. Freezing again for the same opID is a no-op; for another, or one that is over (Thaw), conflict, as for files that
+// no microVM can hold (movable).
 func (m *Manager) Freeze(id, opID string, wait time.Duration) error {
 	s, err := m.get(id)
 	if err != nil {
@@ -50,6 +51,13 @@ func (m *Manager) Freeze(id, opID string, wait time.Duration) error {
 	}
 	if slices.Contains(s.meta.UpgradesOver, opID) {
 		return conflict("upgrade %s of sandbox %s is over", opID, id)
+	}
+	man, err := s.manifest()
+	if err == nil {
+		err = man.movable()
+	}
+	if err != nil {
+		return err
 	}
 	s.freeze(opID)
 	if err := s.saveMeta(); err != nil {

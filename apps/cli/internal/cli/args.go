@@ -41,6 +41,8 @@ type Parsed struct {
 	Rest     []string
 	HasRest  bool
 	Explicit map[string]bool
+	// LetterAt is how many arguments came before the one-letter flag last given for a flag that takes a value.
+	LetterAt map[string]int
 }
 
 // Str is a string flag's last value, and whether it was given.
@@ -73,12 +75,24 @@ func findFlag(specs []Flag, name string) *Flag {
 	return nil
 }
 
+// longFlags are the flags a one-letter one that isn't there may be short for, such as --env for -e.
+func longFlags(specs []Flag, short string) []string {
+	letter, _, _ := strings.Cut(short[1:], "=")
+	var long []string
+	for _, f := range specs {
+		if len(letter) == 1 && !f.Hidden && strings.HasPrefix(f.Name, letter) {
+			long = append(long, "--"+f.Name)
+		}
+	}
+	return long
+}
+
 // Parse reads argv against specs: `--flag value`, `--flag=value`, repeats, booleans (`--flag`, `--flag=false`,
 // `--no-flag`), one-letter aliases, and `--`, after which everything is left as it is. An unknown flag or a missing
 // value is a usage error: the first is answered, with what the rest of argv says, as what a mistake exits with can turn on
 // the flags around it (Command.PassesCode).
 func Parse(argv []string, specs []Flag) (*Parsed, error) {
-	p := &Parsed{strings: map[string][]string{}, bools: map[string]bool{}, Explicit: map[string]bool{}}
+	p := &Parsed{strings: map[string][]string{}, bools: map[string]bool{}, Explicit: map[string]bool{}, LetterAt: map[string]int{}}
 	var mistake error
 	wrong := func(err error) {
 		if mistake == nil {
@@ -162,7 +176,11 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 				}
 			}
 			if f == nil {
-				wrong(Usage("unknown flag " + token))
+				msg := "unknown flag " + token
+				if hint := DidYouMean(longFlags(specs, token)); hint != "" {
+					msg += "." + hint
+				}
+				wrong(Usage(msg))
 				continue
 			}
 			if f.Type == Bool {
@@ -170,6 +188,7 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 				p.Explicit[f.Name] = true
 				continue
 			}
+			p.LetterAt[f.Name] = len(p.Args)
 			v, err := valueAfter(i, token)
 			if err != nil {
 				wrong(err)

@@ -122,8 +122,10 @@ type IO struct {
 	OpenURL              func(url string)
 	// Self is this program's own path, for the agent setups and the self-update.
 	Self string
-	// notes keeps lines written at once, as when Ctrl+C is said to have been heard, from mixing.
-	notes sync.Mutex
+	// notes keeps lines written at once, as when Ctrl+C is said to have been heard, from mixing, and guards spinning:
+	// whether a spinner is on stderr's last line.
+	notes    sync.Mutex
+	spinning bool
 }
 
 // Context is what a command's Run gets.
@@ -183,10 +185,13 @@ func (c *Context) List(name string) []string { return c.Parsed.List(name) }
 // Out writes a line to stdout.
 func (c *Context) Out(text string) { fmt.Fprintln(c.IO.Stdout, text) }
 
-// Note writes a line to stderr.
+// Note writes a line to stderr, over a spinner there, which is drawn again under it.
 func (c *Context) Note(text string) {
 	c.IO.notes.Lock()
 	defer c.IO.notes.Unlock()
+	if c.IO.spinning {
+		text = clearLine + text
+	}
 	fmt.Fprintln(c.IO.Stderr, text)
 }
 
@@ -228,6 +233,13 @@ func Marshal(value any, indent string) []byte {
 
 // Spin runs work behind a spinner on stderr, at a terminal only.
 func (c *Context) Spin(text string, work func() error) error {
+	spins := func(on bool) {
+		c.IO.notes.Lock()
+		defer c.IO.notes.Unlock()
+		c.IO.spinning = on
+	}
+	spins(c.ErrStyle.On)
+	defer spins(false)
 	_, err := Spin(c.IO.Stderr, c.ErrStyle.On, text, func() (struct{}, error) { return struct{}{}, work() })
 	return err
 }

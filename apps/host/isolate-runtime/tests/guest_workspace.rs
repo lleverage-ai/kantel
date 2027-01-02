@@ -197,7 +197,6 @@ async fn run_for(
     shell
         .exec(
             &request,
-            manifest,
             workspace,
             Command::new(Duration::from_secs(20), wall),
         )
@@ -468,7 +467,6 @@ fn the_guest_shell_commits_to_a_persistent_workspace_and_reports_unsaved_changes
         let reply = io
             .block_on(shell.exec(
                 &prepared.request,
-                prepared.manifest,
                 prepared.workspace,
                 Command::new(Duration::from_secs(20), Duration::from_secs(20)),
             ))

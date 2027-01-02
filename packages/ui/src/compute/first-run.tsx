@@ -97,8 +97,8 @@ export function FirstRun({ addHost, onNew, ownHostHref, cliLogin, now }: FirstRu
 					Get started
 				</h2>
 				<p className="m-0 text-muted">
-					A sandbox is a Linux machine for an agent: an isolate that starts in milliseconds, or a microVM with root,
-					Docker and its own kernel.
+					A sandbox is where an agent runs code. A microVM is a whole Linux machine, with root and Docker; an isolate is
+					a quick shell with Node and Python.
 				</p>
 			</div>
 			{addHost === undefined ? (

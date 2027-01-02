@@ -129,7 +129,6 @@ fn main() -> Result<()> {
     let command = Command::new(Duration::from_secs(5), Duration::from_secs(5));
     let reply = io.block_on(shell.exec(
         &serde_json::json!({ "command": "hello", "file": file, "size": size }),
-        serde_json::json!({}),
         workspace,
         command,
     ))?;

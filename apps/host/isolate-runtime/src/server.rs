@@ -322,14 +322,13 @@ async fn exec(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response 
     let Prepared {
         workspace,
         mut request,
-        manifest,
-    } = match prepare(&id, &body).await {
+    } = match prepare_owned(&id, body).await {
         Ok(p) => p,
         Err((status, e)) => return err(status, e),
     };
     request["maxAnswerBytes"] = json!(MAX_ANSWER_OUTPUT);
     let command = Command::new(engine().cfg.cpu, wall);
-    match handle.exec(&request, manifest, workspace, command).await {
+    match handle.exec(&request, workspace, command).await {
         Ok(mut value) => {
             if value.get("error").is_some() {
                 // A command refused because the sandbox's last commit is still running: kantel-host may retry.
@@ -348,12 +347,55 @@ async fn exec(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response 
     }
 }
 
-/// One /exec's command for the shell: its workspace (the filesystem provider's), what the guest's `exec` gets, and
-/// the files it starts from.
+/// One /exec's command for the shell: its workspace (the filesystem provider's) and what the guest's `exec` gets.
 pub struct Prepared {
     pub workspace: Arc<dyn crate::workspace::Workspace>,
     pub request: Value,
-    pub manifest: Value,
+}
+
+/// Open the command's workspace for an owned /exec `body` and make the guest's request without cloning the manifest
+/// when the provider takes it from `body`.
+async fn prepare_owned(id: &str, mut body: Value) -> Result<Prepared, (StatusCode, String)> {
+    let workspace = engine()
+        .filesystem
+        .open(id, &body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    let (base, start_manifest) = workspace
+        .start_manifest()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let manifest = match start_manifest {
+        Some(m) => m,
+        None => body
+            .get_mut("manifest")
+            .map(Value::take)
+            .filter(Value::is_object)
+            .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
+    };
+    let mut request = serde_json::Map::with_capacity(6);
+    request.insert(
+        "command".into(),
+        Value::String(
+            body.get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        ),
+    );
+    request.insert(
+        "cwd".into(),
+        body.get_mut("cwd").map(Value::take).unwrap_or(Value::Null),
+    );
+    request.insert(
+        "env".into(),
+        body.get_mut("env").map(Value::take).unwrap_or(Value::Null),
+    );
+    request.insert("manifest".into(), manifest);
+    request.insert("base".into(), Value::String(base));
+    Ok(Prepared {
+        workspace,
+        request: Value::Object(request),
+    })
 }
 
 /// Open the command's workspace for an /exec `body` and make the guest's request: the files the shell starts from
@@ -363,22 +405,30 @@ pub async fn prepare(id: &str, body: &Value) -> Result<Prepared, (StatusCode, St
         .filesystem
         .open(id, body)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))?;
-    let view = workspace
-        .view()
+    let (base, start_manifest) = workspace
+        .start_manifest()
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
-    let manifest = workspace.manifest(&view);
-    let request = json!({
-        "command": body["command"].as_str().unwrap_or(""),
-        "cwd": body["cwd"],
-        "env": body["env"],
-        "manifest": manifest,
-        "base": view.generation,
-    });
+    let manifest = match start_manifest {
+        Some(m) => m,
+        None => body
+            .get("manifest")
+            .filter(|v| v.is_object())
+            .cloned()
+            .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
+    };
+    let mut request = serde_json::Map::with_capacity(6);
+    request.insert(
+        "command".into(),
+        Value::String(body["command"].as_str().unwrap_or("").to_string()),
+    );
+    request.insert("cwd".into(), body["cwd"].clone());
+    request.insert("env".into(), body["env"].clone());
+    request.insert("manifest".into(), manifest);
+    request.insert("base".into(), Value::String(base));
     Ok(Prepared {
         workspace,
-        request,
-        manifest,
+        request: Value::Object(request),
     })
 }
 

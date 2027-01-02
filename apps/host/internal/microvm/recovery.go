@@ -31,14 +31,11 @@ func (m *Manager) adopt() error {
 	var adopted []running
 	for _, e := range entries {
 		dir := filepath.Join(m.cfg.Root, "sandboxes", e.Name())
-		raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
-		if err != nil {
+		rec, err := readRecord(dir)
+		if err != nil || rec.State == proto.StateStarting {
 			continue
 		}
-		s := &sandbox{dir: dir}
-		if err := json.Unmarshal(raw, &s.meta); err != nil || s.meta.State == proto.StateStarting {
-			continue
-		}
+		s := &sandbox{dir: dir, meta: rec}
 		// Its last machine's stamp: a stopped sandbox's exit keeps it, and a later machine's stamps start above it.
 		s.healthAt = s.meta.HealthAt
 		if s.meta.State == proto.StateRunning {
@@ -302,12 +299,8 @@ func (m *Manager) reapInterruptedCreates() {
 	entries, _ := os.ReadDir(filepath.Join(m.cfg.Root, "sandboxes"))
 	for _, e := range entries {
 		dir := filepath.Join(m.cfg.Root, "sandboxes", e.Name())
-		raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
-		if err != nil {
-			continue
-		}
-		var started meta
-		if err := json.Unmarshal(raw, &started); err != nil || started.State != proto.StateStarting {
+		started, err := readRecord(dir)
+		if err != nil || started.State != proto.StateStarting {
 			continue
 		}
 		fc.KillLeftover(filepath.Join(dir, "vm"))
@@ -324,8 +317,9 @@ func (m *Manager) reapInterruptedCreates() {
 // published: one with no meta.json. A snapshot's meta.json is written last (liveSnapshot, saveSnapshot), and a
 // create's first after its disk is copied (startMachine, restoreParallel), so a crash or a full disk in between leaves
 // a disk copy that adopt, reapInterruptedCreates and every listing pass over, which nothing would ever delete. One
-// whose meta.json is there but doesn't decode is left, with a warning: records are written durably now, but an older
-// host's could be torn, and that directory may hold a sandbox's only disk. Only at startup, when no create or snapshot
+// whose meta.json is there but can't be read is left, with a warning: records are written durably now, but an older
+// host's could be torn, and that directory may hold a sandbox's only disk. Nothing there knows the slot and the memory of
+// a VM it left running, so that is ended (endUnread). Only at startup, when no create or snapshot
 // is under way, and only directories directly under sandboxes/ and snapshots/: their contents are removed without
 // following links (a sandbox's root filesystem and bundle drives, a snapshot's spooled memory), and a sandbox's
 // Firecracker, if one was launched, is ended first. Its network link, made before its record, is the one thing left:
@@ -340,21 +334,22 @@ func (m *Manager) reapUnpublished() {
 				continue
 			}
 			dir := filepath.Join(root, e.Name())
-			raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+			// As adopt and readSnapshot read it.
+			_, err := readRecord(dir)
+			if kind == "snapshots" {
+				var raw []byte
+				if raw, err = os.ReadFile(filepath.Join(dir, "meta.json")); err == nil {
+					err = json.Unmarshal(raw, &snapshotMeta{})
+				}
+			}
 			if err == nil {
-				// Decoded as adopt and readSnapshot decode it.
-				var record any = &meta{}
-				if kind == "snapshots" {
-					record = &snapshotMeta{}
-				}
-				if json.Unmarshal(raw, record) != nil {
-					m.log.Warn("a record that doesn't decode; leaving its directory for an operator", "dir", dir, "bytes", dirUsage(dir))
-				}
 				continue
 			}
 			if !errors.Is(err, os.ErrNotExist) {
-				// Unreadable for another reason (an I/O error): it may be whole.
-				m.log.Warn("couldn't read a record; leaving its directory", "dir", dir, "error", err)
+				m.log.Warn("a record that can't be read; leaving its directory for an operator", "dir", dir, "bytes", dirUsage(dir), "error", err)
+				if kind == "sandboxes" {
+					endUnread(filepath.Join(dir, "vm"))
+				}
 				continue
 			}
 			if kind == "sandboxes" {
@@ -368,6 +363,17 @@ func (m *Manager) reapUnpublished() {
 			m.log.Info("deleted an unpublished directory the host's previous run left", "dir", dir, "bytes", size)
 		}
 	}
+}
+
+// endUnread ends a VM the previous run left running in dir whose record can't be read, as a cold stop does: its guest's
+// writes on its disk first, where it answers.
+func endUnread(dir string) {
+	guest := guest.NewClient(filepath.Join(dir, fc.VsockSocket))
+	defer guest.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), stopSyncTimeout)
+	defer cancel()
+	_ = guest.Sync(ctx)
+	fc.KillLeftover(dir)
 }
 
 // reapTransientSnapshots deletes the live forks' snapshots (snapshotMeta.Transient) a previous run left: one whose fork

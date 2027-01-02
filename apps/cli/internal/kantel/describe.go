@@ -103,6 +103,27 @@ func SandboxTable(c *cli.Context, sandboxes []api.Sandbox) string {
 	return cli.Table(c.Style, header, rows)
 }
 
+// stopsIn is how long a sandbox has until its auto-stop, to the minute, by what Kantel answered of it: all of its time for
+// one still starting, and 0 where it has no auto-stop or doesn't run.
+func stopsIn(s api.Sandbox, at time.Time) time.Duration {
+	if s.StopsAt != nil {
+		return max(time.UnixMilli(*s.StopsAt).Sub(at).Round(time.Minute), time.Minute)
+	}
+	if m, ok := s.AutoStopMinutes.Get(); ok && s.State == api.SandboxStateStarting {
+		return time.Duration(m) * time.Minute
+	}
+	return 0
+}
+
+// stopsText is stopsIn in words: "in 1h 30m", or "1h after it starts".
+func stopsText(s api.Sandbox, at time.Time) string {
+	left := cli.Duration(stopsIn(s, at).Seconds())
+	if s.StopsAt == nil {
+		return left + " after it starts"
+	}
+	return "in " + left
+}
+
 // idleStopText is "after 30m unused (stops in 28m unless used)", or "" with no idle stop.
 func idleStopText(c *cli.Context, s api.Sandbox) string {
 	minutes, ok := s.IdleStopMinutes.Get()

@@ -1,7 +1,14 @@
 /** The egress log in SQL (`store/egress.ts`). */
 import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { NewestCursor } from "./collection.ts";
-import type { EgressReads, EgressStore, EgressWrites, StoredEgressEntry } from "./egress.ts";
+import type {
+	AccountEgressRow,
+	EgressEntryFilter,
+	EgressReads,
+	EgressStore,
+	EgressWrites,
+	StoredEgressEntry,
+} from "./egress.ts";
 import { ACCOUNT_OPEN, chunksOf, parse, sqlCollection, textField } from "./sql.ts";
 
 /** Batched egress log inserts, SQL-side per-sandbox trimming, and bounded cursor pruning for deleted sandboxes. */
@@ -9,15 +16,21 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 	const postgres = driver.dialect === "postgres";
 	// One batch of an account's at a time on Postgres, whichever gateway's, held until it is committed: so its entries get
 	// their places in the order they can be read, and a reader of what arrives (`EgressReads.arrived`) passes none that
-	// turns up behind it. In one statement, as each would wait for the last. (A gateway from before this takes no turn,
-	// until it is upgraded.)
-	const takingTurns = "SELECT pg_advisory_xact_lock(731610202, hashtext(?))";
-	// One statement per batch on both dialects: Postgres uses the shared sequence, SQLite reads `MAX(seq)` once and
-	// numbers each entry by its array index so order is preserved without N statements or N MAX lookups. Gated on
-	// `ACCOUNT_OPEN` so nothing lands once the account has closed.
+	// turns up behind it. Folded into the insert as a `MATERIALIZED` CTE (`turn`) that `nextval` depends on, so the
+	// statement runs in one round trip while still acquiring the lock before any sequence number is drawn (and holding it
+	// for the implicit transaction). On SQLite, `ORDER BY seq DESC LIMIT 1` seeks `compute_api_records_order` in O(log N)
+	// rather than scanning `egress_by_account` as `COALESCE(MAX(seq), 0)` inside a CTE does. Gated on `ACCOUNT_OPEN` so
+	// nothing lands once the account has closed.
 	const insertAllSql = postgres
-		? `INSERT INTO compute_api_records (kind, id, seq, version, data)
-			SELECT 'egress', entry.id, nextval('compute_api_records_seq'), 1, entry.data FROM (
+		? `WITH turn AS MATERIALIZED (
+				SELECT pg_advisory_xact_lock(731610202, hashtext(?)) AS held
+			)
+			INSERT INTO compute_api_records (kind, id, seq, version, data)
+			SELECT 'egress', entry.id,
+				CASE WHEN turn.held IS NOT NULL THEN nextval('compute_api_records_seq') END,
+				1, entry.data
+			FROM turn
+			CROSS JOIN (
 				SELECT made ->> 0 AS id, made ->> 1 AS data
 				FROM jsonb_array_elements(CAST(? AS jsonb)) WITH ORDINALITY AS each (made, nth) ORDER BY nth
 			) AS entry
@@ -25,7 +38,7 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 			ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1
 			RETURNING id`
 		: `WITH base AS (
-				SELECT COALESCE(MAX(seq), 0) AS seq FROM compute_api_records WHERE kind = 'egress'
+				SELECT COALESCE((SELECT seq FROM compute_api_records WHERE kind = 'egress' ORDER BY seq DESC LIMIT 1), 0) AS seq
 			)
 			INSERT INTO compute_api_records (kind, id, seq, version, data)
 			SELECT 'egress', json_extract(each.value, '$[0]'), base.seq + each.key + 1, 1, json_extract(each.value, '$[1]')
@@ -75,16 +88,10 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 			const [first] = entries;
 			if (first === undefined) return false;
 			const payload = JSON.stringify(entries.map((entry) => [entry.id, JSON.stringify(entry)]));
-			if (postgres) {
-				if (driver.batchQuery === undefined)
-					throw new Error("The compute store needs a Postgres driver with batchQuery");
-				const results = await driver.batchQuery([
-					{ sql: takingTurns, params: [first.accountId] },
-					{ sql: insertAllSql, params: [payload, first.accountId] },
-				]);
-				return (results[1]?.length ?? 0) > 0;
-			}
-			const rows = await driver.query(insertAllSql, [payload, first.accountId]);
+			const rows = await driver.query(
+				insertAllSql,
+				postgres ? [first.accountId, payload, first.accountId] : [payload, first.accountId],
+			);
 			return rows.length > 0;
 		},
 		async trim(sandboxId, maxEntries) {
@@ -121,14 +128,34 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 
 /**
  * `EgressReads`. A log's places come from `egress_by_sandbox_at` alone, however many logs in one statement, each seeking
- * to its own; what arrived in an account, from `egress_by_account` alone, which has them in the order they did. What
- * arrived in one sandbox is looked for among its own places, as many as its log is kept to, and only that is read.
+ * to its own; an account's newest-first pages from `egress_by_account_at`; what arrived in an account, from
+ * `egress_by_account` alone, which has them in the order they did. What arrived in one sandbox is looked for among its
+ * own places, as many as its log is kept to, and only that is read.
  */
 function sqlEgressReads(driver: SqlDriver): EgressReads {
 	const postgres = driver.dialect === "postgres";
 	const sandboxId = textField(postgres, "sandboxId");
 	const accountId = textField(postgres, "accountId");
 	const at = postgres ? "((compute_api_jsonb(data) ->> 'at')::double precision)" : "json_extract(data, '$.at')";
+	const filterPredicate = (
+		filter: Pick<EgressEntryFilter, "decision" | "swapped"> | undefined,
+		data: string,
+	): { readonly clause?: string; readonly params: SqlValue[] } => {
+		if (filter === undefined) return { params: [] };
+		const clauses: string[] = [];
+		const params: SqlValue[] = [];
+		if (filter.decision !== undefined) {
+			clauses.push(`${textField(postgres, "decision", data)} = ?`);
+			params.push(filter.decision);
+		}
+		if (filter.swapped !== undefined) {
+			const hasSwapped = postgres
+				? `(jsonb_typeof(compute_api_jsonb(${data}) -> 'swapped') = 'array' AND jsonb_array_length(compute_api_jsonb(${data}) -> 'swapped') > 0)`
+				: `COALESCE(json_array_length(${data}, '$.swapped'), 0) > 0`;
+			clauses.push(filter.swapped ? hasSwapped : `NOT (${hasSwapped})`);
+		}
+		return clauses.length === 0 ? { params: [] } : { clause: clauses.join(" AND "), params };
+	};
 	/** The places in one log, asked for as `[sandboxId, at, seq]`: those strictly past that place. */
 	const placesOf = (asked: (index: number) => string) => `SELECT ${at} AS at, seq FROM compute_api_records
 			WHERE kind = 'egress' AND ${sandboxId} = ${asked(0)} AND ${at} <= ${asked(1)}
@@ -184,29 +211,50 @@ function sqlEgressReads(driver: SqlDriver): EgressReads {
 		},
 		async at(seqs, filter) {
 			if (seqs.length === 0) return new Map();
-			const clauses: string[] = [];
-			const params: SqlValue[] = [JSON.stringify(seqs)];
 			const data = postgres ? "entry.data" : "data";
-			if (filter?.decision !== undefined) {
-				clauses.push(`${textField(postgres, "decision", data)} = ?`);
-				params.push(filter.decision);
-			}
-			if (filter?.swapped !== undefined) {
-				const hasSwapped = postgres
-					? `(jsonb_typeof(compute_api_jsonb(${data}) -> 'swapped') = 'array' AND jsonb_array_length(compute_api_jsonb(${data}) -> 'swapped') > 0)`
-					: `COALESCE(json_array_length(${data}, '$.swapped'), 0) > 0`;
-				clauses.push(filter.swapped ? hasSwapped : `NOT (${hasSwapped})`);
-			}
+			const { clause, params: filterParams } = filterPredicate(filter, data);
+			const params: SqlValue[] = [JSON.stringify(seqs), ...filterParams];
 			let sql = atSql;
-			if (clauses.length > 0) {
-				const matched = clauses.join(" AND ");
-				const kept =
-					filter?.keepSeq === undefined ? matched : `((${matched}) OR ${postgres ? "entry.seq" : "seq"} = ?)`;
+			if (clause !== undefined) {
+				const kept = filter?.keepSeq === undefined ? clause : `((${clause}) OR ${postgres ? "entry.seq" : "seq"} = ?)`;
 				if (filter?.keepSeq !== undefined) params.push(filter.keepSeq);
 				sql = postgres ? `${atSql} WHERE ${kept}` : `${atSql} AND ${kept}`;
 			}
 			const rows = await driver.query(sql, params);
 			return new Map(rows.map((row) => [sqlNumber(row.seq), parse<StoredEgressEntry>(row)]));
+		},
+		async accountEntries(account, { after, limit, filter }) {
+			const take = Math.max(0, limit);
+			if (take === 0) return [];
+			const { clause, params: filterParams } = filterPredicate(filter, "data");
+			const cursorClause = after === undefined ? "" : ` AND ${at} <= ? AND (${at} < ? OR seq < ?)`;
+			const cursorParams: SqlValue[] = after === undefined ? [] : [after.at, after.at, after.seq];
+			const sql =
+				clause === undefined
+					? `SELECT seq, data FROM compute_api_records
+						WHERE kind = 'egress' AND ${accountId} = ?${cursorClause}
+						ORDER BY ${at} DESC, seq DESC
+						LIMIT ?`
+					: `SELECT seq, id, ${at} AS at, ${sandboxId} AS sandbox_id,
+							CASE WHEN ${clause} THEN data ELSE NULL END AS data
+						FROM compute_api_records
+						WHERE kind = 'egress' AND ${accountId} = ?${cursorClause}
+						ORDER BY ${at} DESC, seq DESC
+						LIMIT ?`;
+			const rows = await driver.query(sql, [...filterParams, account, ...cursorParams, take]);
+			return rows.map((row): AccountEgressRow => {
+				const seq = sqlNumber(row.seq);
+				if (row.data !== null && row.data !== undefined) {
+					const entry = parse<StoredEgressEntry>(row);
+					return { seq, id: entry.id, at: entry.at, sandboxId: entry.sandboxId, entry };
+				}
+				return {
+					seq,
+					id: String(row.id),
+					at: Number(row.at),
+					sandboxId: String(row.sandbox_id),
+				};
+			});
 		},
 		async arrivals({ accountId, sandboxId }) {
 			const [row] = await (sandboxId === undefined

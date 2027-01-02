@@ -707,11 +707,19 @@ pub enum ShellCmd {
         sandbox_id: Arc<str>,
         body: String,
         base: String,
-        manifest: Value,
         workspace: Arc<dyn Workspace>,
         command: Arc<Command>,
         reply: oneshot::Sender<Value>,
     },
+}
+
+/// Rebuild a command's starting manifest from the JSON request sent to the guest. Used only in the rare
+/// terminated-command branches so the normal path carries no second copy of the manifest.
+fn starting_manifest(body: &str) -> Value {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|mut v| v.get_mut("manifest").map(Value::take))
+        .unwrap_or_else(|| json!({}))
 }
 
 /// A sandbox's shell isolate, on its own thread for as long as the handle is kept (the thread ends when the last
@@ -724,13 +732,12 @@ pub struct ShellHandle {
 
 impl ShellHandle {
     /// Run one command in the sandbox's shell: `request` is what the guest's `exec` entry gets (as JSON), and the
-    /// answer is its reply, or the runtime's own when it stopped the command (`terminated`, with `manifest` as the
-    /// files, unchanged). `workspace` is the command's files ([`FilesystemProvider::open`]), which the shell's ops
-    /// read, stage and commit. `command` holds the CPU budget and wall-clock deadline.
+    /// answer is its reply, or the runtime's own when it stopped the command (`terminated`, with `request["manifest"]`
+    /// as the files, unchanged). `workspace` is the command's files ([`FilesystemProvider::open`]), which the shell's
+    /// ops read, stage and commit. `command` holds the CPU budget and wall-clock deadline.
     pub async fn exec(
         &self,
         request: &Value,
-        manifest: Value,
         workspace: Arc<dyn Workspace>,
         command: Arc<Command>,
     ) -> Result<Value> {
@@ -741,7 +748,6 @@ impl ShellHandle {
                 sandbox_id: self.sandbox_id.clone(),
                 body: request.to_string(),
                 base,
-                manifest,
                 workspace,
                 command,
                 reply,
@@ -818,7 +824,6 @@ pub fn spawn_shell(sandbox_id: Arc<str>, mem_mib: usize, warmup: bool) -> ShellH
                             sandbox_id,
                             body,
                             base,
-                            manifest,
                             workspace,
                             command,
                             reply,
@@ -885,7 +890,7 @@ pub fn spawn_shell(sandbox_id: Arc<str>, mem_mib: usize, warmup: bool) -> ShellH
                                 live = new_live(Kind::Shell, mem);
                                 let files = stopped_files(
                                     &sandbox,
-                                    manifest,
+                                    starting_manifest(&body),
                                     &base,
                                     &workspace,
                                     &commit_slot,
@@ -919,7 +924,7 @@ pub fn spawn_shell(sandbox_id: Arc<str>, mem_mib: usize, warmup: bool) -> ShellH
                                     ));
                                     let files = stopped_files(
                                         &sandbox,
-                                        manifest,
+                                        starting_manifest(&body),
                                         &base,
                                         &workspace,
                                         &commit_slot,
@@ -1078,43 +1083,170 @@ fn parse_index(parsed: &Value) -> HashMap<String, FileRef> {
     index
 }
 
-// node pool -------------------------------------------------------------------------------------------------------
+// node/python warm pools ------------------------------------------------------------------------------------------
 
 type Ready = std::sync::mpsc::Sender<Job>;
-static NODE_POOL: Mutex<VecDeque<Ready>> = Mutex::new(VecDeque::new());
-static NODE_BOOTING: AtomicUsize = AtomicUsize::new(0);
 
-pub fn node_refill() {
-    let want = engine().cfg.node_pool;
-    let have = NODE_POOL.lock().unwrap().len() + NODE_BOOTING.load(Ordering::SeqCst);
-    for _ in have..want {
-        NODE_BOOTING.fetch_add(1, Ordering::SeqCst);
+struct PoolState {
+    ready: VecDeque<Ready>,
+    /// Workers currently booting for `generation` (not yet in `ready`).
+    booting: usize,
+    /// Bumped by `renew` so workers started before `/reseed` discard themselves instead of entering the new pool.
+    generation: u64,
+}
+
+/// A warm pool of pre-booted single-use isolate workers. `booting` and `ready` live under the same mutex, so refills
+/// never double-count or miss a worker transitioning from booting to ready, and `ready_count` (when set, `PY_READY`)
+/// stays in lockstep with `ready.len()`.
+struct WarmPool {
+    state: Mutex<PoolState>,
+    ready_count: Option<&'static AtomicUsize>,
+}
+
+impl WarmPool {
+    const fn new(ready_count: Option<&'static AtomicUsize>) -> WarmPool {
+        WarmPool {
+            state: Mutex::new(PoolState {
+                ready: VecDeque::new(),
+                booting: 0,
+                generation: 0,
+            }),
+            ready_count,
+        }
+    }
+
+    fn sync_ready(&self, s: &PoolState) {
+        if let Some(count) = self.ready_count {
+            count.store(s.ready.len(), Ordering::Relaxed);
+        }
+    }
+
+    /// Reserve up to `want - (ready + booting)` boot slots atomically under the pool mutex.
+    fn reserve(&self, want: usize) -> Vec<BootTicket<'_>> {
+        let mut s = self.state.lock().unwrap();
+        let have = s.ready.len() + s.booting;
+        let need = want.saturating_sub(have);
+        s.booting += need;
+        let generation = s.generation;
+        (0..need)
+            .map(|_| BootTicket {
+                pool: self,
+                generation,
+                armed: true,
+            })
+            .collect()
+    }
+
+    /// Take one ready worker (if any) and reserve replacement boot slots to stay at `want`, in one lock.
+    fn pop_and_reserve(&self, want: usize) -> (Option<Ready>, Vec<BootTicket<'_>>) {
+        let mut s = self.state.lock().unwrap();
+        let ready = s.ready.pop_front();
+        self.sync_ready(&s);
+        let have = s.ready.len() + s.booting;
+        let need = want.saturating_sub(have);
+        s.booting += need;
+        let generation = s.generation;
+        let tickets = (0..need)
+            .map(|_| BootTicket {
+                pool: self,
+                generation,
+                armed: true,
+            })
+            .collect();
+        (ready, tickets)
+    }
+
+    /// Drop every ready worker, invalidate any worker still booting for the old generation, and reserve `want` fresh
+    /// workers for the new generation.
+    fn renew(&self, want: usize) -> Vec<BootTicket<'_>> {
+        let (dropped, tickets) = {
+            let mut s = self.state.lock().unwrap();
+            s.generation += 1;
+            let dropped = std::mem::take(&mut s.ready);
+            s.booting = want;
+            self.sync_ready(&s);
+            let generation = s.generation;
+            let tickets = (0..want)
+                .map(|_| BootTicket {
+                    pool: self,
+                    generation,
+                    armed: true,
+                })
+                .collect();
+            (dropped, tickets)
+        };
+        drop(dropped);
+        tickets
+    }
+}
+
+/// Counts one booting warm-pool worker until it publishes into `ready` or exits/panics.
+struct BootTicket<'a> {
+    pool: &'a WarmPool,
+    generation: u64,
+    armed: bool,
+}
+
+impl BootTicket<'_> {
+    /// Atomically move this worker from `booting` into `ready` under the pool mutex. Returns false if the pool was
+    /// renewed while this worker was booting (its isolate predates `/reseed` and must be discarded).
+    fn publish(mut self, tx: Ready) -> bool {
+        let mut s = self.pool.state.lock().unwrap();
+        self.armed = false;
+        if s.generation != self.generation {
+            return false;
+        }
+        s.booting = s.booting.saturating_sub(1);
+        s.ready.push_back(tx);
+        self.pool.sync_ready(&s);
+        true
+    }
+}
+
+impl Drop for BootTicket<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut s = self.pool.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.generation == self.generation {
+            s.booting = s.booting.saturating_sub(1);
+        }
+    }
+}
+
+// node pool -------------------------------------------------------------------------------------------------------
+
+static NODE_POOL: WarmPool = WarmPool::new(None);
+
+fn spawn_node_warm(tickets: Vec<BootTicket<'static>>) {
+    for ticket in tickets {
         std::thread::Builder::new()
             .name("kt-node".into())
             .stack_size(8 * MIB)
-            .spawn(|| node_thread(None))
+            .spawn(move || node_thread(None, Some(ticket)))
             .expect("node thread");
     }
 }
 
+pub fn node_refill() {
+    spawn_node_warm(NODE_POOL.reserve(engine().cfg.node_pool));
+}
+
 /// Drops every ready node and python isolate and starts fresh ones (/reseed, after a VM restore): those in the pools
 /// were made before the template snapshot, so every VM restored from it would give the same Math.random sequence in its
-/// first runs. Dropping a pool entry's sender ends its waiting thread.
+/// first runs. Dropping a pool entry's sender ends its waiting thread; any worker still booting from before the renew
+/// sees its generation changed and exits instead of entering the pool.
 pub fn renew_ready_pools() {
-    NODE_POOL.lock().unwrap().clear();
-    let dropped = PY_POOL.lock().unwrap().drain(..).count();
-    PY_READY.fetch_sub(
-        dropped.min(PY_READY.load(Ordering::Relaxed)),
-        Ordering::Relaxed,
-    );
-    node_refill();
-    python_refill();
+    let cfg = &engine().cfg;
+    spawn_node_warm(NODE_POOL.renew(cfg.node_pool));
+    spawn_python_warm(PY_POOL.renew(cfg.python_pool));
 }
 
 fn node_dispatch(job: Job) {
     if job.budget_mem == DEFAULT_MEMORY_MIB {
-        let ready = NODE_POOL.lock().unwrap().pop_front();
-        node_refill();
+        let (ready, tickets) = NODE_POOL.pop_and_reserve(engine().cfg.node_pool);
+        spawn_node_warm(tickets);
         if let Some(tx) = ready {
             if let Err(e) = tx.send(job) {
                 return node_dispatch(e.0);
@@ -1125,65 +1257,58 @@ fn node_dispatch(job: Job) {
     std::thread::Builder::new()
         .name("kt-node".into())
         .stack_size(8 * MIB)
-        .spawn(move || node_thread(Some(job)))
+        .spawn(move || node_thread(Some(job), None))
         .expect("node thread");
 }
 
-fn node_thread(job: Option<Job>) {
-    run_thread(Kind::Node, job, &NODE_POOL, &NODE_BOOTING);
+fn node_thread(job: Option<Job>, ticket: Option<BootTicket<'static>>) {
+    run_thread(Kind::Node, job, ticket);
 }
 
 // python pool -----------------------------------------------------------------------------------------------------
 
-static PY_POOL: Mutex<VecDeque<Ready>> = Mutex::new(VecDeque::new());
-static PY_BOOTING: AtomicUsize = AtomicUsize::new(0);
+static PY_POOL: WarmPool = WarmPool::new(Some(&PY_READY));
 pub static PY_READY: AtomicUsize = AtomicUsize::new(0);
 
-pub fn python_refill() {
-    let want = engine().cfg.python_pool;
-    let have = PY_POOL.lock().unwrap().len() + PY_BOOTING.load(Ordering::SeqCst);
-    for _ in have..want {
-        PY_BOOTING.fetch_add(1, Ordering::SeqCst);
+fn spawn_python_warm(tickets: Vec<BootTicket<'static>>) {
+    for ticket in tickets {
         std::thread::Builder::new()
             .name("kt-python".into())
             .stack_size(8 * MIB)
-            .spawn(|| python_thread(None))
+            .spawn(move || python_thread(None, Some(ticket)))
             .expect("python thread");
     }
 }
 
+pub fn python_refill() {
+    spawn_python_warm(PY_POOL.reserve(engine().cfg.python_pool));
+}
+
 fn python_dispatch(job: Job) {
     if job.budget_mem == DEFAULT_MEMORY_MIB {
-        let ready = PY_POOL.lock().unwrap().pop_front();
+        let (ready, tickets) = PY_POOL.pop_and_reserve(engine().cfg.python_pool);
+        spawn_python_warm(tickets);
         if let Some(tx) = ready {
-            PY_READY.fetch_sub(1, Ordering::Relaxed);
-            python_refill();
             if let Err(e) = tx.send(job) {
                 return python_dispatch(e.0);
             }
             return;
         }
-        python_refill();
     }
     std::thread::Builder::new()
         .name("kt-python".into())
         .stack_size(8 * MIB)
-        .spawn(move || python_thread(Some(job)))
+        .spawn(move || python_thread(Some(job), None))
         .expect("python thread");
 }
 
-fn python_thread(job: Option<Job>) {
-    run_thread(Kind::Python, job, &PY_POOL, &PY_BOOTING);
+fn python_thread(job: Option<Job>, ticket: Option<BootTicket<'static>>) {
+    run_thread(Kind::Python, job, ticket);
 }
 
 /// Shared body for a node/python worker thread: make an isolate, prepare it (python boots Pyodide), then run one job
 /// (from the pool or the one passed), and reply. The isolate is dropped at the end: one run per isolate.
-fn run_thread(
-    kind: Kind,
-    mut job: Option<Job>,
-    pool: &'static Mutex<VecDeque<Ready>>,
-    booting: &'static AtomicUsize,
-) {
+fn run_thread(kind: Kind, mut job: Option<Job>, ticket: Option<BootTicket<'static>>) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1199,17 +1324,15 @@ fn run_thread(
     } else {
         Ok(())
     };
-    let pooled = job.is_none();
-    if pooled {
-        booting.fetch_sub(1, Ordering::SeqCst);
+    if let Some(ticket) = ticket {
         if let Err(e) = prepared {
+            drop(ticket);
             tracing::warn!("{} pool worker failed to start: {e:#}", kind.init_arg());
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        pool.lock().unwrap().push_back(tx);
-        if kind == Kind::Python {
-            PY_READY.fetch_add(1, Ordering::Relaxed);
+        if !ticket.publish(tx) {
+            return;
         }
         job = match rx.recv() {
             Ok(j) => Some(j),
@@ -1790,5 +1913,95 @@ mod tests {
         );
         slot.finish(committed());
         assert_eq!(slot.committed_removes(), vec!["a", "c"]);
+    }
+
+    #[test]
+    fn starting_manifest_rebuilds_only_from_the_request_body() {
+        let body = json!({
+            "command": "echo hi",
+            "manifest": { "a.txt": { "kind": "file", "sha": "x", "size": 1, "mode": 420 } },
+        })
+        .to_string();
+        assert_eq!(
+            starting_manifest(&body),
+            json!({ "a.txt": { "kind": "file", "sha": "x", "size": 1, "mode": 420 } })
+        );
+        assert_eq!(starting_manifest(r#"{"command":"hi"}"#), json!({}));
+    }
+
+    #[test]
+    fn warm_pool_never_over_spawns_and_keeps_ready_count_in_lockstep() {
+        static READY: AtomicUsize = AtomicUsize::new(0);
+        static POOL: WarmPool = WarmPool::new(Some(&READY));
+        const WANT: usize = 3;
+
+        // Many threads racing to refill at once reserve exactly WANT slots in total.
+        let total_reserved = AtomicUsize::new(0);
+        let tickets = Mutex::new(Vec::new());
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    barrier.wait();
+                    let got = POOL.reserve(WANT);
+                    total_reserved.fetch_add(got.len(), Ordering::SeqCst);
+                    tickets.lock().unwrap().extend(got);
+                });
+            }
+        });
+        assert_eq!(total_reserved.load(Ordering::SeqCst), WANT);
+        assert_eq!(READY.load(Ordering::Relaxed), 0);
+
+        // Publishing workers while concurrent refills run never creates a dip where ready + booting < WANT.
+        let mut rxs = Vec::new();
+        for ticket in tickets.into_inner().unwrap() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            assert!(ticket.publish(tx));
+            rxs.push(rx);
+            assert!(POOL.reserve(WANT).is_empty());
+        }
+        assert_eq!(READY.load(Ordering::Relaxed), WANT);
+
+        // Failed boot (dropped ticket) releases its booting slot so the next refill replaces it.
+        let (popped, repl) = POOL.pop_and_reserve(WANT);
+        assert!(popped.is_some());
+        assert_eq!(repl.len(), 1);
+        assert_eq!(READY.load(Ordering::Relaxed), WANT - 1);
+        drop(repl);
+        let retry = POOL.reserve(WANT);
+        assert_eq!(retry.len(), 1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(retry.into_iter().next().unwrap().publish(tx));
+        rxs.push(rx);
+        assert_eq!(READY.load(Ordering::Relaxed), WANT);
+
+        // Renew bumps generation, drops ready workers, zeroes READY, and discards stale booting workers.
+        let (popped2, stale) = POOL.pop_and_reserve(WANT);
+        assert!(popped2.is_some());
+        assert_eq!(stale.len(), 1);
+        let fresh = POOL.renew(WANT);
+        assert_eq!(fresh.len(), WANT);
+        assert_eq!(READY.load(Ordering::Relaxed), 0);
+
+        // The worker that started before renew cannot enter the renewed pool or decrement its booting count.
+        let (stale_tx, _stale_rx) = std::sync::mpsc::channel();
+        assert!(!stale.into_iter().next().unwrap().publish(stale_tx));
+        assert_eq!(READY.load(Ordering::Relaxed), 0);
+        assert!(POOL.reserve(WANT).is_empty());
+
+        // Fresh workers publish cleanly and bring READY back to WANT.
+        let mut fresh_rxs = Vec::new();
+        for ticket in fresh {
+            let (tx, rx) = std::sync::mpsc::channel();
+            assert!(ticket.publish(tx));
+            fresh_rxs.push(rx);
+        }
+        assert_eq!(READY.load(Ordering::Relaxed), WANT);
+
+        // Clean up static pool for repeatability.
+        let _ = POOL.renew(0);
+        assert_eq!(READY.load(Ordering::Relaxed), 0);
+        drop(rxs);
+        drop(fresh_rxs);
     }
 }

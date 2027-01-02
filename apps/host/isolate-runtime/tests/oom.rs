@@ -106,7 +106,6 @@ async fn exec(shell: &ShellHandle, command: &str) -> Value {
     shell
         .exec(
             &prepared.request,
-            prepared.manifest,
             prepared.workspace,
             Command::new(Duration::from_secs(60), Duration::from_secs(60)),
         )
@@ -214,7 +213,6 @@ fn a_shell_isolate_survives_one_and_is_reused() -> Result<(), String> {
             .expect("workspace");
         io.block_on(shell.exec(
             &json!({ "command": command, "manifest": {} }),
-            json!({}),
             workspace,
             Command::new(Duration::from_secs(60), Duration::from_secs(60)),
         ))

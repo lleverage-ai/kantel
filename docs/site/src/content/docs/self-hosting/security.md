@@ -30,7 +30,7 @@ Every URL records who it was given to: the API key, the personal access token, o
 - the person signs out, or their sign-in ends
 - they are removed from the organisation, or can no longer see the sandbox
 - the sandbox is deleted
-- for an exposed port's WebSocket, the port is hidden or exposed again with a new token
+- for an exposed port's WebSocket, the port is hidden, or exposed again (a public port exposed again as public stays as it is)
 
 The check reads the shared database, so revoking on any gateway ends sessions on every gateway within about 2 seconds, with no message between them. If the check can't be answered (the database is unreachable), the relay refuses: access never outlives a revocation it couldn't check.
 

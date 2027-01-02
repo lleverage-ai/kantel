@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -177,64 +178,70 @@ func TestDeleteRemovesTheAutomaticSnapshots(t *testing.T) {
 	}
 }
 
+// linkSamples is testdata/links.json: a workspace's files and links, each link's target with the one an upgrade gives it,
+// and targets an upgrade leaves for the microVM's extractor to refuse, each with what that is given. An upgrade on the isolate's own host
+// makes them here (exportLink), and one to another host in packages/hosts/src/workspace-files.ts, whose test reads the
+// same file: a change to the rule starts there.
+type linkSamples struct {
+	Files   []string
+	Links   map[string][2]string
+	Refused map[string]string
+}
+
+func readLinkSamples(t *testing.T) linkSamples {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "links.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s linkSamples
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Files) == 0 || len(s.Links) == 0 || len(s.Refused) == 0 {
+		t.Fatalf("testdata/links.json has too little in it: %+v", s)
+	}
+	return s
+}
+
 // An isolate's links to absolute paths in its /workspace go into the microVM as links relative to where they are,
 // which the guest's extractor takes (it refuses an absolute link) and which point at the same files there, whether
 // reached through /workspace or /home/user/workspace. A link out of the workspace is still refused.
 func TestExportTarMakesWorkspaceLinksRelative(t *testing.T) {
-	links := map[string]string{
-		"abs":           "/workspace/src/a.txt",
-		"src/up":        "/workspace/top.txt",
-		"src/deep/root": "/workspace",
-		"src/dir":       "/workspace/src/deep/",
-		"dotdot":        "/workspace/src/../top.txt",
-		"missing":       "/workspace/nope.txt",
-		"double":        "/workspace//src/a.txt",
-		"rel":           "src/a.txt",
-		// Through a link, then up: out of the workspace as text, in it where the isolate resolves it.
-		"jump":        "/workspace/src/deep",
-		"to-file":     "/workspace/jump/../../top.txt",
-		"rel-through": "jump/../../top.txt",
-		"src/via":     "../jump/../x",
+	samples := readLinkSamples(t)
+	files, links := map[string]string{}, map[string]string{}
+	for _, name := range samples.Files {
+		files[name] = "in " + name
 	}
-	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"src/a.txt": "a\n", "top.txt": "top\n", "src/deep/x": "x", "src/x": "sx"}, nil, links)
-	var buf bytes.Buffer
-	if _, _, err := m.ExportTar("iso_1", &buf); err != nil {
+	for name, link := range samples.Links {
+		links[name] = link[0]
+	}
+	extract := func(links map[string]string) (string, error) {
+		t.Helper()
+		m, _ := upgradeManager(t, proto.StateRunning, files, nil, links)
+		var buf bytes.Buffer
+		if _, _, err := m.ExportTar("iso_1", &buf); err != nil {
+			t.Fatal(err)
+		}
+		archive := filepath.Join(t.TempDir(), "upgrade.tar")
+		if err := os.WriteFile(archive, buf.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(t.TempDir(), "home", "user", "workspace")
+		return target, guest.ExtractTar(archive, target, os.Getuid(), os.Getgid())
+	}
+	target, err := extract(links)
+	if err != nil {
 		t.Fatal(err)
 	}
-	archive := filepath.Join(t.TempDir(), "upgrade.tar")
-	if err := os.WriteFile(archive, buf.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(t.TempDir(), "home", "user", "workspace")
-	if err := guest.ExtractTar(archive, target, os.Getuid(), os.Getgid()); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]string{
-		"abs":           "src/a.txt",
-		"src/up":        "../top.txt",
-		"src/deep/root": "../..",
-		"src/dir":       "../src/deep/",
-		"dotdot":        "src/../top.txt",
-		"missing":       "nope.txt",
-		"double":        "src/a.txt",
-		"rel":           "src/a.txt",
-		"jump":          "src/deep",
-		"to-file":       "top.txt",
-		"rel-through":   "top.txt",
-		"src/via":       "../jump/../x",
-	}
-	for name, link := range want {
-		if got, err := os.Readlink(filepath.Join(target, name)); err != nil || got != link {
-			t.Errorf("%s -> %q (%v), want %q", name, got, err, link)
+	for name, link := range samples.Links {
+		if got, err := os.Readlink(filepath.Join(target, name)); err != nil || got != link[1] {
+			t.Errorf("%s -> %q (%v), want %q", name, got, err, link[1])
 		}
 	}
-	read := func(p string) string {
-		data, _ := os.ReadFile(filepath.Join(target, p))
-		return string(data)
-	}
-	for p, content := range map[string]string{"abs": "a\n", "src/up": "top\n", "src/deep/root/top.txt": "top\n", "src/dir/x": "x", "dotdot": "top\n", "double": "a\n", "to-file": "top\n", "rel-through": "top\n", "src/via": "sx", "jump/x": "x"} {
-		if got := read(p); got != content {
-			t.Errorf("%s reads %q, want %q", p, got, content)
+	for p, file := range map[string]string{"abs": "src/a.txt", "src/up": "top.txt", "src/deep/root/top.txt": "top.txt", "src/dir/x": "src/deep/x", "dotdot": "top.txt", "double": "src/a.txt", "to-file": "top.txt", "rel-through": "top.txt", "src/rel-through": "top.txt", "through-to-top/top.txt": "top.txt", "src/via": "src/x", "jump/x": "src/deep/x"} {
+		if got, err := os.ReadFile(filepath.Join(target, p)); err != nil || string(got) != "in "+file {
+			t.Errorf("%s reads %q (%v), want %s", p, got, err, file)
 		}
 	}
 	// A link that pointed nowhere still does, at the same name.
@@ -245,24 +252,70 @@ func TestExportTarMakesWorkspaceLinksRelative(t *testing.T) {
 	// One out of the workspace, absolute or climbing through it, is left as it was, and the extractor refuses it.
 	// So is one the isolate can't resolve, through a missing directory or a file, though it would land on a file there
 	// as text; and one too long to resolve.
-	for _, out := range []string{
-		"/etc/passwd", "/workspace/../etc/passwd", "/workspaces/x", "jump/../../../etc/passwd", "/workspace/jump/../../..",
-		"jump/../../missing/../top.txt", "jump/../../top.txt/../top.txt",
-		"jump/../../top.txt/.", "jump/../../top.txt/./.", "jump/../../top.txt/", "jump/../../missing/.",
-		strings.Repeat("./", 100_000) + "../top.txt", strings.Repeat("a/", 3000) + strings.Repeat("../", 3001) + "top.txt",
+	for _, long := range []string{strings.Repeat("./", 100_000) + "../top.txt", strings.Repeat("a/", 3000) + strings.Repeat("../", 3001) + "top.txt"} {
+		samples.Refused[long] = long
+	}
+	man := Manifest{"jump": {Kind: "symlink", Target: links["jump"]}, "src": {Kind: "dir"}, "src/deep": {Kind: "dir"}, "top.txt": {Kind: "file"}}
+	for out, left := range samples.Refused {
+		man["out"] = Entry{Kind: "symlink", Target: out}
+		if got := exportLink(man, "out", out); got != left {
+			t.Errorf("a link to %.80s became %.80q, want %.80q", out, got, left)
+		}
+		if _, err := extract(map[string]string{"out": out, "jump": links["jump"]}); err == nil {
+			t.Errorf("a link to %.80s was extracted", out)
+		}
+	}
+}
+
+// Files an older host let be written under a file or a link go into no microVM: the upgrade is refused before anything is
+// held or made, saying which, as the isolate's listing shows an upgrade to another host nothing of them. One whose
+// directory is only implied is listed like any.
+func TestAnUpgradeOfFilesNoMicrovmCanHoldIsRefused(t *testing.T) {
+	hold := func(man Manifest) (*Manager, error) {
+		t.Helper()
+		m, _ := upgradeManager(t, proto.StateRunning, nil, nil, nil)
+		if err := writeJSONFile(filepath.Join(m.sandboxes["iso_1"].dir, "manifest.json"), man); err != nil {
+			t.Fatal(err)
+		}
+		return m, m.Freeze("iso_1", "upg_1", time.Second)
+	}
+	file, dir := Entry{Kind: "file", SHA: "x"}, Entry{Kind: "dir"}
+	for name, c := range map[string]struct {
+		man  Manifest
+		says string
+	}{
+		"under a file":              {Manifest{"a": file, "a/b": file}, "/workspace/a/b is under /workspace/a, which is a file"},
+		"further under a file":      {Manifest{"d": dir, "d/a": file, "d/a/b/c": file}, "/workspace/d/a/b/c is under /workspace/d/a, which is a file"},
+		"a directory under a file":  {Manifest{"a": file, "a/b": dir}, "/workspace/a/b is under /workspace/a, which is a file"},
+		"under a link to somewhere": {Manifest{"d": dir, "l": {Kind: "symlink", Target: "d"}, "l/b": file}, "/workspace/l/b is under /workspace/l, which is a link"},
 	} {
-		m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"top.txt": "top\n", "src/deep/x": "x"}, nil, map[string]string{"out": out, "jump": "/workspace/src/deep"})
-		var buf bytes.Buffer
-		if _, _, err := m.ExportTar("iso_1", &buf); err != nil {
+		m, err := hold(c.man)
+		if codeOf(err) != proto.ErrConflict || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v, want %q", name, err, c.says)
+		}
+		if m.FrozenBy("iso_1") != "" {
+			t.Errorf("%s: held for an upgrade it was refused", name)
+		}
+	}
+	m, err := hold(Manifest{"a/b/c": file, "a-file": file, "d": dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for queue := []string{"/workspace"}; len(queue) > 0; queue = queue[1:] {
+		list, err := m.ListFiles(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: queue[0]})
+		if err != nil {
 			t.Fatal(err)
 		}
-		archive := filepath.Join(t.TempDir(), "upgrade.tar")
-		if err := os.WriteFile(archive, buf.Bytes(), 0o600); err != nil {
-			t.Fatal(err)
+		for _, e := range list.Entries {
+			found = append(found, e.Path)
+			if e.Type == "dir" {
+				queue = append(queue, e.Path)
+			}
 		}
-		if err := guest.ExtractTar(archive, filepath.Join(t.TempDir(), "w"), os.Getuid(), os.Getgid()); err == nil {
-			t.Errorf("a link to %s was extracted", out)
-		}
+	}
+	if want := []string{"/workspace/a", "/workspace/a-file", "/workspace/d", "/workspace/a/b", "/workspace/a/b/c"}; !slices.Equal(found, want) {
+		t.Errorf("a walk down found %v, want %v", found, want)
 	}
 }
 

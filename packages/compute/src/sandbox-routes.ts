@@ -267,8 +267,8 @@ export function createSandboxRoutes(options: SandboxRoutesOptions): SandboxRoute
 		getSandbox,
 
 		async portListed(sandboxId, port, isPublic) {
-			const sandbox = await store.sandboxes.get(sandboxId);
-			return sandbox?.ports.some((entry) => entry.port === port && (entry.public || !isPublic)) === true;
+			const ports = await store.sandboxPorts(sandboxId);
+			return ports.some((entry) => entry.port === port && (entry.public || !isPublic));
 		},
 
 		async portNotRunning(sandboxId) {
