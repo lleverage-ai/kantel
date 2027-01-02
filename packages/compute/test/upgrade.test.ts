@@ -904,7 +904,7 @@ describe("a command run again in the microVM, a gateway gone or its store failin
 	}
 
 	/** Gateways over one store and one host, on which `tar` needs a microVM, and there runs until it is killed. */
-	async function shared(store: ComputeStore = createMemoryStore()) {
+	async function shared(store: ComputeStore = createMemoryStore(), refuses: () => void = () => undefined) {
 		const stub = createStubBackend();
 		let clock = Date.now();
 		const sent = new Map<string, (result: ExecResult) => void>();
@@ -934,6 +934,7 @@ describe("a command run again in the microVM, a gateway gone or its store failin
 					return placed;
 				},
 				kill: (_id, commandId) => {
+					refuses();
 					told.push(commandId);
 					sent.get(commandId)?.({ exitCode: 137, stdout: "", stderr: "", timedOut: false });
 				},
@@ -1041,6 +1042,51 @@ describe("a command run again in the microVM, a gateway gone or its store failin
 			expect(sent.size).toBe(0);
 			const { items } = await next.tom.listCommands(id);
 			expect(items.map(({ id: command, rerunAs }) => [command, rerunAs])).toEqual([[answer.id, undefined]]);
+		},
+	);
+
+	it.each(["killed", "left as its gateway closes"] as const)(
+		"isn't sent where it is %s in the last check before that, and its host can't be told",
+		async (how) => {
+			const memory = createMemoryStore();
+			let rerunId = "";
+			let checking = false;
+			let checked: () => void = () => undefined;
+			const held = new Promise<void>((resolve) => (checked = resolve));
+			const { commands } = memory;
+			const store: ComputeStore = {
+				...memory,
+				commands: {
+					...commands,
+					put: async (record) => {
+						await commands.put(record);
+						if (record.rerunOf !== undefined) rerunId = record.id;
+					},
+					get: async (id) => {
+						// What it runs again is read just before it is sent: held until the test has done its part.
+						if (rerunId !== "" && id !== rerunId && !checking) {
+							checking = true;
+							const read = await commands.get(id);
+							await held;
+							return read;
+						}
+						return commands.get(id);
+					},
+				},
+			};
+			const { id, next, sent } = await shared(store, () => {
+				throw new KantelError("not_supported", "its host can't stop commands");
+			});
+			const answer = next.tom.runCommand(id, { command: "tar -xf a.tar" }).catch(() => undefined);
+			await vi.waitFor(() => expect(checking).toBe(true));
+			let closing: Promise<void> | undefined;
+			if (how === "killed") expect((await next.tom.killCommand(id, rerunId)).state).toBe("killed");
+			else closing = next.api.close();
+			checked();
+			await answer;
+			await closing;
+			expect(sent.size).toBe(0);
+			expect((await memory.commands.get(rerunId))?.state).toBe(how === "killed" ? "killed" : undefined);
 		},
 	);
 

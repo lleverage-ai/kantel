@@ -262,6 +262,23 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 	}
 
 	/**
+	 * A run again as it is, where it isn't to be sent: what it runs again was killed (`killedBeforeRerun`), or it was
+	 * itself, here, while that was asked. Its kill may not have reached its host, which then wouldn't refuse it.
+	 */
+	async function unsentRerun(
+		command: StoredCommand,
+		rerunOf: string,
+		signal: AbortSignal,
+	): Promise<StoredCommand | undefined> {
+		const killed = await killedBeforeRerun(command, rerunOf);
+		if (killed !== undefined || !signal.aborted) return killed;
+		const latest = await store.commands.get(command.id);
+		if (latest !== undefined && latest.state !== "running") return latest;
+		// No kill ended the wait for it, but this gateway closing.
+		throw new KantelError("unavailable", "Kantel was restarting before it could start the command: run it again");
+	}
+
+	/**
 	 * Counts a command as a use of its sandbox until the returned function is called. Someone waits on an attached
 	 * command for as long as it runs, so a long build isn't stopped under them. A detached one counts only while it is
 	 * followed (`getCommand`).
@@ -358,16 +375,20 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 		const command = newCommand(principal, current, body, how);
 		const admitted = await admit(principal, current, command);
 		if (!admitted.runs) return admitted.command;
+		const controller = new AbortController();
+		runningCommands.set(command.id, controller);
 		if (how.rerunOf !== undefined) {
-			const killed = await killedBeforeRerun(command, how.rerunOf).catch(async (error: unknown) => {
+			const unsent = await unsentRerun(command, how.rerunOf, controller.signal).catch(async (error: unknown) => {
+				// Nothing follows it here any more, or no read would ever find it lost.
+				runningCommands.delete(command.id);
 				await forgetUnsent(command);
 				throw error;
 			});
-			if (killed !== undefined) return killed;
+			if (unsent !== undefined) {
+				runningCommands.delete(command.id);
+				return unsent;
+			}
 		}
-		// Followed here only from now on, as it is sent: a read of one that is followed leaves its end to that.
-		const controller = new AbortController();
-		runningCommands.set(command.id, controller);
 		const detached = body.detached === true;
 		const run: CommandRun = {
 			command,
