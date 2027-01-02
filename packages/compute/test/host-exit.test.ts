@@ -5,7 +5,7 @@ import { KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import { DetachedWaitEnded, type SandboxBackend } from "../src/backend.ts";
-import { ENDED_SETTLES_MS } from "../src/commands/command-ends.ts";
+import { ENDED_SETTLES_MS } from "../src/due.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { hostExitReason } from "../src/service.ts";
 import { createMemoryStore } from "../src/store.ts";

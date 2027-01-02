@@ -2,7 +2,6 @@
  * What a sandbox running, or in `error`, is owed by a sweep, in the order it is given: its move settled, what its memory
  * held let go, its egress and signing sent, and last its stop. Each is its own part's to do; nothing is kept here.
  */
-import { DROPPED_SWEEP_MS } from "../commands/command-kills.ts";
 import type { Commands } from "../commands/commands.ts";
 import type { Stops } from "../stops.ts";
 import type { Wakes } from "../wakes.ts";
@@ -54,9 +53,9 @@ export function createLiveSandboxes(options: LiveSandboxesOptions): LiveSandboxe
 				const full = await load(summary.id);
 				if (full !== undefined) keepGoing(finishOwedDelete(full), "owed-delete");
 			}
-			// A boot that failed after its backend let go of its memory, lately: as for a running one below, in case the
-			// failure's own kill didn't finish.
-			if (summary.memoryDroppedAt !== undefined && at - summary.memoryDroppedAt < DROPPED_SWEEP_MS) {
+			// Its machine ended, or a boot of it failed after its backend let go of its memory, lately: as for a running one
+			// below.
+			if (due.endCommands <= at) {
 				const full = await load(summary.id);
 				if (full !== undefined) keepGoing(killDroppedOf(full), "dropped-commands");
 			}
@@ -82,9 +81,9 @@ export function createLiveSandboxes(options: LiveSandboxesOptions): LiveSandboxe
 				await settleMove(scan, summary.id);
 				continue;
 			}
-			// A boot let go of its memory lately: any of its commands still running from before are killed, saying why, in
-			// case the boot's own kill failed (a read of one does the same). Only lately, as each pass lists its commands.
-			if (summary.memoryDroppedAt !== undefined && at - summary.memoryDroppedAt < DROPPED_SWEEP_MS) {
+			// It let go of its memory lately: any of its commands still running from before are killed, saying why, in case
+			// whoever let go of it hasn't (a read of one does the same). Its record says once none is left.
+			if (due.endCommands <= at) {
 				const full = await load(summary.id);
 				if (full !== undefined) keepGoing(killDroppedOf(full), "dropped-commands");
 			}

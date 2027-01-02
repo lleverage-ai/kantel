@@ -72,7 +72,7 @@ export function sweepSummaryOf(sandbox: StoredSandbox): SweepSandboxSummary {
 		...(sandbox.signingAppliedState === undefined ? {} : { signingAppliedState: sandbox.signingAppliedState }),
 		...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
 		...(sandbox.environmentIds === undefined ? {} : { environmentIds: sandbox.environmentIds }),
-		...(sandbox.memoryDropped === undefined ? {} : { memoryDroppedAt: sandbox.memoryDropped.at }),
+		...(sandbox.memoryDropped?.at === undefined ? {} : { memoryDroppedAt: sandbox.memoryDropped.at }),
 		...(sandbox.moving === undefined ? {} : { movingHeartbeatAt: sandbox.moving.heartbeatAt }),
 		...(sandbox.upgrading === undefined ? {} : { upgradingHeartbeatAt: sandbox.upgrading.heartbeatAt }),
 		...(sandbox.booting === undefined ? {} : { bootingHeartbeatAt: sandbox.booting.heartbeatAt }),

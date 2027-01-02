@@ -17,12 +17,6 @@ export const ranInGoneMemory = (
 	{ memoryDropped }: Pick<StoredSandbox, "memoryDropped">,
 ): boolean => memoryGeneration < (memoryDropped?.generation ?? 0);
 
-/**
- * How long after a machine ended its host may still be asked how the commands on it did (`memoryDropped.settlesAt`):
- * longer than the gateway that recorded the end takes to ask (`RECONCILE_MS`), and to write what it was told.
- */
-export const ENDED_SETTLES_MS = 10_000;
-
 /** Whether a command's machine has just ended, and its host may still say that the command had succeeded by then. */
 export const mayHaveSucceeded = (
 	command: Pick<StoredCommand, "memoryGeneration">,
