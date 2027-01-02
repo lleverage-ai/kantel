@@ -1383,7 +1383,7 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 			expect(step).toContain("compute_api_records_commands_by_sandbox_state (kind=? AND <expr>=? AND <expr>=?)");
 		}
 
-		// Snapshots: all three filter shapes walk their partial indexes without sorting, both first page and cursor page.
+		// Snapshots: all four filter shapes walk their partial indexes without sorting, both first page and cursor page.
 		for (let i = 0; i < 5; i++) {
 			await store.snapshots.put({
 				id: `snap_${i}`,
@@ -1411,6 +1411,10 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 			{ where: { accountId: "acc_a" }, index: "compute_api_records_snapshots_by_account_created" },
 			{ where: { accountId: "acc_a", kind: "saved" }, index: "compute_api_records_snapshots_by_account_kind_created" },
 			{ where: { accountId: "acc_a", sandboxId: "sbx_1" }, index: "compute_api_records_snapshots_by_sandbox_created" },
+			{
+				where: { accountId: "acc_a", sandboxId: "sbx_1", kind: "saved" },
+				index: "compute_api_records_snapshots_by_sandbox_created",
+			},
 		];
 		for (const testCase of snapshotCases) {
 			queries.splice(0);
@@ -2148,11 +2152,15 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		expect(cmdPage.items.length).toBe(3);
 		await expectIndexed("listCommandsPage", captured[0]!, "compute_api_records_commands_by_sandbox_");
 
-		// 7. listSnapshotsPage (all 3 filter shapes + cursor)
+		// 7. listSnapshotsPage (all 4 filter shapes + cursor)
 		for (const [where, index] of [
 			[{ accountId: "acc_1" }, "compute_api_records_snapshots_by_account_created"],
 			[{ accountId: "acc_1", kind: "saved" as const }, "compute_api_records_snapshots_by_account_kind_created"],
 			[{ accountId: "acc_1", sandboxId: "sbx_1" }, "compute_api_records_snapshots_by_sandbox_created"],
+			[
+				{ accountId: "acc_1", sandboxId: "sbx_1", kind: "saved" as const },
+				"compute_api_records_snapshots_by_sandbox_created",
+			],
 		] as const) {
 			captured.splice(0);
 			const page = await tracedStore.listSnapshotsPage(where, { limit: 2 });

@@ -125,7 +125,7 @@ The settings are in the user's own `~/.docker/config.json`. `docker login` keeps
 
 ## Set the proxy settings
 
-Each account has one set of settings. Read them with `GET /v1/proxy`, which needs `account:read`, and replace them with `PUT /v1/proxy`, which needs `account:admin`. The console's **Egress** page edits the same settings, under **Rules** and **Settings**. From the command line, `kantel egress policy` shows them and that page's address, and `kantel egress policy allow <domain>` and `kantel egress policy deny <domain>` change the two lists (`--remove` takes a domain off one). The examples use `KANTEL_URL` and `KANTEL_API_KEY` as set in [Create and manage sandboxes](/sandboxes/lifecycle/#before-you-start).
+Each account has one set of settings. Read them with `GET /v1/proxy`, which needs `account:read`, and replace them with `PUT /v1/proxy`, which needs `account:admin`. The console's **Egress** page edits the same settings, under **Rules** and **Settings**. From the command line, `kantel egress policy` shows them and that page's address, `kantel egress policy set <anything|allowed|nothing>` chooses what sandboxes may reach (turning the proxy on for the last two), and `kantel egress policy allow <domain>` and `kantel egress policy deny <domain>` change the two lists (`--remove` takes a domain off one). The examples use `KANTEL_URL` and `KANTEL_API_KEY` as set in [Create and manage sandboxes](/sandboxes/lifecycle/#before-you-start).
 
 Refuse one site and allow the rest:
 

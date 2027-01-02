@@ -232,7 +232,7 @@ func hosts(sys System) cli.Section {
 		{
 			Name:    "host join",
 			Summary: "Run on a new Linux machine, as root: install kantel-host and join it to Kantel",
-			Flags:   []cli.Flag{{Name: "token", Type: cli.String, Value: "<kth_…>", Description: "The join token from kantel-admin host add"}},
+			Flags:   []cli.Flag{{Name: "token", Type: cli.String, Value: "<kth_…>", Secret: true, Description: "The join token from kantel-admin host add"}},
 			Rest:    "installer options", RestOptional: true,
 			Details: "  sudo kantel-admin host join --url https://kantel.example.com --token kth_…\n" +
 				"It runs the host installer from Kantel's latest release (KANTEL_HOST_INSTALLER_URL runs another), which\n" +

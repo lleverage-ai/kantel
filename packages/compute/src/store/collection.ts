@@ -150,6 +150,62 @@ export interface CursorsStore {
 }
 
 /**
+ * Compiles `where` and `anyOf` into a predicate reused across every row of a list. Membership filters in `anyOf` are
+ * indexed in a `Set` once (same `SameValueZero` comparison as `Array.prototype.includes`) so large batches stay linear
+ * rather than quadratic.
+ */
+export function matchFilter<T>(where: Partial<T> | undefined, anyOf?: AnyOf<T>): (record: T) => boolean {
+	const eq = Object.entries(where ?? {}).filter((entry): entry is [string, unknown] => entry[1] !== undefined);
+	const sets: [string, ReadonlySet<unknown>][] = [];
+	for (const [key, values] of Object.entries(anyOf ?? {}) as [string, readonly unknown[] | undefined][]) {
+		if (values === undefined) continue;
+		if (values.length === 0) return () => false;
+		sets.push([key, new Set(values)]);
+	}
+	if (eq.length === 0 && sets.length === 0) return () => true;
+	return (record: T) => {
+		const fields = record as { readonly [key: string]: unknown };
+		for (let i = 0; i < eq.length; i++) {
+			const [key, value] = eq[i]!;
+			if (fields[key] !== value) return false;
+		}
+		for (let i = 0; i < sets.length; i++) {
+			const [key, values] = sets[i]!;
+			if (!values.has(fields[key])) return false;
+		}
+		return true;
+	};
+}
+
+/**
+ * Compiles `where` and `options` (`Collection.hasAny`, `Collection.count`) into a predicate reused across rows, with
+ * `exclude` lists indexed in `Set`s once.
+ */
+export function matchAnyFilter<T>(where: Partial<T> | undefined, options?: HasAnyOptions<T>): (record: T) => boolean {
+	const base = matchFilter(where);
+	const excludes: [string, ReadonlySet<unknown>][] = [];
+	for (const [key, values] of Object.entries(options?.exclude ?? {}) as [string, readonly unknown[] | undefined][]) {
+		if (values === undefined || values.length === 0) continue;
+		excludes.push([key, new Set(values)]);
+	}
+	const absent = options?.absent ?? [];
+	if (excludes.length === 0 && absent.length === 0) return base;
+	return (record: T) => {
+		if (!base(record)) return false;
+		const fields = record as { readonly [key: string]: unknown };
+		for (let i = 0; i < excludes.length; i++) {
+			const [key, values] = excludes[i]!;
+			if (values.has(fields[key])) return false;
+		}
+		for (let i = 0; i < absent.length; i++) {
+			const value = fields[absent[i]!];
+			if (value !== undefined && value !== null) return false;
+		}
+		return true;
+	};
+}
+
+/**
  * Whether each defined field of `where` is `===` the record's top-level field of that name: what `list` answers by. The
  * SQL store (`sql.ts`) checks every row with it too, so both answer the same.
  */

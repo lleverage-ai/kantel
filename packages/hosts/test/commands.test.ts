@@ -249,6 +249,11 @@ class CommandHost {
 				}
 				const kept = this.kept.get(String(p.commandId));
 				if (kept === undefined || p.stream !== "stdout") return fail("not_found", "no output kept");
+				if (typeof p.last === "number" && p.last > 0 && this.features.includes(HOST_FEATURES.execOutputTail)) {
+					const offset = Math.max(0, kept.length - p.last);
+					const data = btoa(kept.slice(offset));
+					return answer({ data, offset, size: kept.length, ended: true, limit: 64 * 1024 * 1024 });
+				}
 				const offset = Math.min(Number(p.offset ?? 0), kept.length);
 				const data = btoa(kept.slice(offset, offset + Number(p.length)));
 				return answer({ data, offset, size: kept.length, ended: true, limit: 64 * 1024 * 1024 });
@@ -381,6 +386,39 @@ describe("commands on kantel-host hosts", () => {
 			} else {
 				expect(part).toMatchObject({ content: "", offset: MiB, size: MiB, truncated: true, limit: MiB });
 				expect(callsOf(host, "sandbox.exec.output")).toEqual([]);
+			}
+		}
+	});
+
+	it("reads a long stream's tail in one host call when the host offers exec-output-tail, and falls back otherwise", async () => {
+		const MiB = 1024 * 1024;
+		for (const tail of [true, false]) {
+			const features = tail ? [HOST_FEATURES.execOutput, HOST_FEATURES.execOutputTail] : [HOST_FEATURES.execOutput];
+			const { root, host, sandbox } = await setup(true, undefined, features);
+			const started = await root.runCommand(sandbox.id, { command: "seq 1 1000000", detached: true });
+			await vi.waitFor(() => expect(host.commands.has(started.id)).toBe(true));
+			host.kept.set(started.id, `${"x".repeat(2 * MiB - 8)}END_HERE`);
+			host.end(started.id, { exitCode: 0, stdout: "x".repeat(MiB), stderr: "", truncated: true });
+			await vi.waitFor(async () => expect((await root.getCommand(sandbox.id, started.id)).state).toBe("exited"));
+			host.calls.length = 0;
+
+			const got = await root.readCommandOutput(sandbox.id, started.id, { last: 8 });
+			expect(got).toMatchObject({ content: "END_HERE", offset: 2 * MiB - 8, size: 2 * MiB, ended: true });
+			const outputCalls = callsOf(host, "sandbox.exec.output");
+			if (tail) {
+				expect(outputCalls).toHaveLength(1);
+				expect(outputCalls[0]?.params).toMatchObject({ commandId: started.id, stream: "stdout", last: 8 });
+				expect(outputCalls[0]?.params.offset).toBeUndefined();
+			} else {
+				expect(outputCalls).toHaveLength(2);
+				expect(outputCalls[0]?.params).toMatchObject({ commandId: started.id, stream: "stdout", offset: 0, length: 8 });
+				expect(outputCalls[0]?.params.last).toBeUndefined();
+				expect(outputCalls[1]?.params).toMatchObject({
+					commandId: started.id,
+					stream: "stdout",
+					offset: 2 * MiB - 8,
+					length: 8,
+				});
 			}
 		}
 	});

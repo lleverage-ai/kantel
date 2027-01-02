@@ -2,9 +2,14 @@ package kantel
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
 
 // Where a deployment has set no prices, a cost is worked out from placeholder rates: no text shows it, and --json is as
@@ -127,5 +132,75 @@ func TestNeverWaitsOnWhatItCanDoWithout(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("still asking after the command failed")
 		}
+	}
+}
+
+// kantel info asks for no more than it shows: no environments of a sandbox it knows has none, and whether there are prices
+// once an hour for each Kantel.
+func TestInfoAsksOnlyForWhatItShows(t *testing.T) {
+	environments, refuse := []any{}, false
+	f := newFake(t, routes{
+		"GET /v1/sandboxes": func(call) any {
+			return map[string]any{"items": []any{sandbox(map[string]any{"name": "web", "environmentIds": environments})}}
+		},
+		"GET /v1/sandboxes/sbx_test1": func(call) any { return sandbox(map[string]any{"environmentIds": environments}) },
+		"GET /v1/sandboxes/sbx_test1/environments": func(call) any {
+			return map[string]any{"sandboxId": "sbx_test1", "environments": []any{map[string]any{"id": "env_1", "name": "backend"}}}
+		},
+		"GET /v1/sandbox-shapes": func(call) any {
+			if refuse {
+				return kantelError(503, "unavailable", "No")
+			}
+			return map[string]any{"isolate": map[string]any{}, "rates": map[string]any{"currency": "USD"}}
+		},
+	})
+	home := t.TempDir()
+	asks := func(ref string) (string, string) {
+		t.Helper()
+		before := len(f.Calls())
+		r := run(t, []string{"info", ref}, opts{configDir: home, env: cli.Env{"KANTEL_URL": f.server.URL, "KANTEL_API_KEY": "ksk_test"}})
+		eq(t, "exit", r.Code, 0)
+		lines := f.Lines()[before:]
+		sort.Strings(lines)
+		return strings.ReplaceAll(strings.Join(lines, " "), "GET /v1/", ""), r.Stdout
+	}
+	refuse = true
+	got, out := asks("web")
+	eq(t, "first", got, "sandbox-shapes sandboxes sandboxes/sbx_test1")
+	eq(t, "no prices known", strings.Contains(out, "cost"), false)
+	refuse = false
+	got, _ = asks("web")
+	eq(t, "after no answer", got, "sandbox-shapes sandboxes sandboxes/sbx_test1")
+	got, out = asks("web")
+	eq(t, "prices known", got, "sandboxes sandboxes/sbx_test1")
+	contains(t, "prices known", out, "0.020 USD")
+	environments = []any{"env_1"}
+	for ref, want := range map[string]string{
+		"web": "sandboxes sandboxes/sbx_test1 sandboxes/sbx_test1/environments",
+		// By its ID nothing says beforehand whether it has any: asked beside, as waiting to see would take longer.
+		"sbx_test1": "sandboxes/sbx_test1 sandboxes/sbx_test1/environments",
+	} {
+		got, out = asks(ref)
+		eq(t, ref+" with one", got, want)
+		contains(t, ref+" with one", out, "backend (env_1)")
+	}
+
+	path := filepath.Join(home, ".cache", "kantel", "prices.json")
+	for why, kept := range map[string]string{
+		"an hour old":  `{"` + f.server.URL + `/v1":{"priced":false,"askedAt":"` + time.Now().Add(-pricesKept).Format(time.RFC3339Nano) + `"}}`,
+		"from later":   `{"` + f.server.URL + `/v1":{"priced":false,"askedAt":"` + time.Now().Add(time.Hour).Format(time.RFC3339Nano) + `"}}`,
+		"another's":    `{"https://kantel.test/v1":{"priced":false,"askedAt":"` + time.Now().Format(time.RFC3339Nano) + `"}}`,
+		"half damaged": `{"` + f.server.URL + `/v1":{"priced":"true","askedAt":"` + time.Now().Format(time.RFC3339Nano) + `"}}`,
+		"null":         `null`,
+		"cut short":    `{"`,
+	} {
+		if err := os.WriteFile(path, []byte(kept), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, out = asks("sbx_test1")
+		contains(t, why, got, "sandbox-shapes")
+		contains(t, why, out, "0.020 USD")
+		got, _ = asks("sbx_test1")
+		eq(t, why+", then", strings.Contains(got, "sandbox-shapes"), false)
 	}
 }

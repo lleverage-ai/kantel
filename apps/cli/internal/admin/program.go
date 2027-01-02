@@ -35,7 +35,7 @@ const (
 // GlobalFlags are the flags every command takes.
 var GlobalFlags = []cli.Flag{
 	{Name: "url", Type: cli.String, Value: "<url>", Description: "Kantel's URL (KANTEL_URL), for the API commands"},
-	{Name: "key", Type: cli.String, Value: "<key>", Description: "An API key with hosts:admin (KANTEL_API_KEY)"},
+	{Name: "key", Type: cli.String, Value: "<key>", Secret: true, Description: "An API key with hosts:admin (KANTEL_API_KEY)"},
 	{Name: "home", Type: cli.String, Value: "<dir>", Description: "Where Kantel is installed (KANTEL_HOME, default ~/.kantel)"},
 	{Name: "json", Type: cli.Bool, Description: "Print JSON"},
 	{Name: "help", Type: cli.Bool, Short: "h", Description: "Show a command's help"},

@@ -362,13 +362,17 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 			},
 			async output(sandboxId, commandId, stream, range, signal) {
 				const { hostId, placed } = await tierOf(sandboxId);
-				if (!(await featuresOf(hostId)).includes(HOST_FEATURES.execOutput)) {
+				const features = await featuresOf(hostId);
+				if (!features.includes(HOST_FEATURES.execOutput)) {
 					throw new KantelError("not_supported", "This sandbox's host keeps no command output past its result");
 				}
+				const tail = range.last !== undefined && range.last > 0 && features.includes(HOST_FEATURES.execOutputTail);
 				const answer = await callForCommand<HostExecOutput>(
 					sandboxId,
 					HostMethods.execOutput,
-					{ commandId, stream, offset: range.offset, length: Math.min(range.length, HOST_EXEC_OUTPUT_MAX_READ) },
+					tail
+						? { commandId, stream, last: Math.min(range.last, HOST_EXEC_OUTPUT_MAX_READ) }
+						: { commandId, stream, offset: range.offset, length: Math.min(range.length, HOST_EXEC_OUTPUT_MAX_READ) },
 					{ signal, hostId, placed },
 				);
 				// Decode only if a caller reads `.bytes` (e.g. UTF-8); `encoding=base64` and `follow` pass `answer.data` through.

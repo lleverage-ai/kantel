@@ -31,6 +31,8 @@ type Flag struct {
 	Hidden bool
 	// Choices are the values it takes, for completion (and help's schema).
 	Choices []string
+	// Secret is a value never shown again, as it lets in whoever has it.
+	Secret bool
 }
 
 // Parsed is a command line read against its flags.
@@ -41,8 +43,18 @@ type Parsed struct {
 	Rest     []string
 	HasRest  bool
 	Explicit map[string]bool
+	// ArgAt is where in argv each of Args is.
+	ArgAt []int
+	// long is where in argv each flag given by its whole name is, with its value.
+	long []longFlag
 	// LetterAt is how many arguments came before the one-letter flag last given for a flag that takes a value.
 	LetterAt map[string]int
+}
+
+// longFlag is a flag given by its whole name: the index of its first word in argv, and the one after its last.
+type longFlag struct {
+	from, to int
+	flag     *Flag
 }
 
 // Str is a string flag's last value, and whether it was given.
@@ -127,6 +139,7 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 					positive != nil && positive.Type == Bool && !hasInline {
 					p.bools[positive.Name] = false
 					p.Explicit[positive.Name] = true
+					p.long = append(p.long, longFlag{i, i + 1, positive})
 					continue
 				}
 				var names []string
@@ -141,6 +154,9 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 				}
 				wrong(Usage(msg))
 				continue
+			}
+			if f.Type == Bool || hasInline {
+				p.long = append(p.long, longFlag{i, i + 1, f})
 			}
 			if f.Type == Bool {
 				switch {
@@ -165,6 +181,7 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 				continue
 			}
 			set(f, v)
+			p.long = append(p.long, longFlag{i, i + 2, f})
 			i++
 			continue
 		}
@@ -199,7 +216,7 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 			i++
 			continue
 		}
-		p.Args = append(p.Args, token)
+		p.Args, p.ArgAt = append(p.Args, token), append(p.ArgAt, i)
 	}
 	return p, mistake
 }

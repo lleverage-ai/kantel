@@ -14,6 +14,11 @@ const FeatureExecControl = "exec-control"
 // sandbox's disk, past the start of each that ExecResult holds. Without it, a command's output is ExecResult's alone.
 const FeatureExecOutput = "exec-output"
 
+// FeatureExecOutputTail: sandbox.exec.output takes Last to read a stream's tail in one call (or all of a shorter
+// stream). A host whose sandbox runs an older guest agent falls back to a second guest read. Without it, Kantel reads
+// from offset 0 first to learn the size and makes a second host call for long streams.
+const FeatureExecOutputTail = "exec-output-tail"
+
 // ExecParams is sandbox.exec. With Stream, output comes as events on the call before its result.
 type ExecParams struct {
 	SandboxID string            `json:"sandboxId"`
@@ -128,13 +133,15 @@ const (
 )
 
 // ExecOutputParams is sandbox.exec.output's (FeatureExecOutput): at most Length bytes (at most ExecOutputMaxRead) of a
-// command's Stream (ExecStdout or ExecStderr) from Offset, as its sandbox keeps it.
+// command's Stream (ExecStdout or ExecStderr) from Offset, or when Last > 0 (FeatureExecOutputTail), the stream's last
+// Last bytes (at most ExecOutputMaxRead), as its sandbox keeps it.
 type ExecOutputParams struct {
 	SandboxID string `json:"sandboxId"`
 	CommandID string `json:"commandId"`
 	Stream    string `json:"stream"`
 	Offset    int64  `json:"offset,omitempty"`
 	Length    int64  `json:"length,omitempty"`
+	Last      int64  `json:"last,omitempty"`
 }
 
 // ExecOutputMaxRead is the most of a stream one sandbox.exec.output answers.

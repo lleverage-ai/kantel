@@ -491,7 +491,7 @@ func orgUsageCommand() *cli.Command {
 			since := now(c).UnixMilli() - *days*24*3_600_000
 			beside := extrasOf(c)
 			defer beside.drop()
-			isPriced := priced(beside, client)
+			isPriced := priced(c, beside, client)
 			var raw json.RawMessage
 			usage, err := client.GetAccountUsage(c.Ctx, id, &api.GetAccountUsageQuery{Since: &since}, api.Raw(&raw))
 			if err != nil {

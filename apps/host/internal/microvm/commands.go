@@ -136,7 +136,17 @@ func (m *Manager) CommandOutput(ctx context.Context, p proto.ExecOutputParams) (
 	if err != nil {
 		return proto.ExecOutput{}, err
 	}
-	out, err := client.CommandOutput(ctx, p.CommandID, p.Stream, p.Offset, p.Length)
+	var out guest.CommandOutput
+	if p.Last > 0 {
+		out, err = client.CommandOutputTail(ctx, p.CommandID, p.Stream, p.Last)
+		// A guest from before `last` ignores it and answers from offset 0; for streams longer than p.Last, read the tail
+		// in a second local guest call rather than returning the beginning.
+		if err == nil && out.Known && out.Size > p.Last && out.Offset == 0 {
+			out, err = client.CommandOutput(ctx, p.CommandID, p.Stream, out.Size-p.Last, p.Last)
+		}
+	} else {
+		out, err = client.CommandOutput(ctx, p.CommandID, p.Stream, p.Offset, p.Length)
+	}
 	switch {
 	case guest.IsUnknownRoute(err):
 		return proto.ExecOutput{}, &proto.Error{Code: proto.ErrUnsupported, Message: "this sandbox's guest agent keeps no command output; it is kept from its next boot on a current image"}

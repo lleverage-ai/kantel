@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/url"
 	"regexp"
@@ -905,6 +906,12 @@ func (l *lockedBuffer) Write(p []byte) (int, error) {
 	return l.b.Write(p)
 }
 
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
 func (l *lockedBuffer) lines() []map[string]any {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -1224,4 +1231,72 @@ func TestMCPReadsACommandsOutputFromAnOffset(t *testing.T) {
 	eq(t, "unknown", gone.isError, true)
 	far := resultOf(t, f.handle(t, toolCall(9, "command_get", map[string]any{"sandboxId": "sbx_mcp1", "commandId": "cmd_1", "length": maxFile + 1}), nil))
 	contains(t, "bounded", far.text, "length must be at most 1048576")
+}
+
+// A message too long to keep, or a batch too long to start, is refused in words, and what comes after it is answered.
+func TestMCPRefusesMoreThanItCanHold(t *testing.T) {
+	f := newMCPFixture(t, 5*time.Millisecond)
+	batch := func(n int) []any {
+		var all []any
+		for i := range n {
+			all = append(all, request(fmt.Sprintf("b%d", i), "ping", nil))
+		}
+		return all
+	}
+	long := jsonText(request(1, "ping", map[string]any{"x": strings.Repeat("a", maxMessage)})) + "\n"
+	var out, errOut lockedBuffer
+	f.server.log = func(line string) { _, _ = io.WriteString(&errOut, line) }
+	if err := serveMCP(context.Background(), f.server, strings.NewReader(long+stdioLines(request(2, "ping", nil))), &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	said := out.String()
+	contains(t, "too long", said, `"id":null,"error":{"code":-32600,"message":"Invalid request: a message is longer than 16 MiB, the most that is taken"}`)
+	contains(t, "the next one", said, `{"jsonrpc":"2.0","id":2,"result":{}}`)
+	contains(t, "logged", errOut.String(), "longer than 16 MiB")
+
+	eq(t, "a full batch", len(f.handle(t, batch(maxAtOnce), nil).([]any)), maxAtOnce)
+	contains(t, "one more", jsonText(f.handle(t, batch(maxAtOnce+1), nil)), "a batch of 65 messages, and at most 64 are taken")
+}
+
+func TestMCPRunsSoManyToolsAtOnce(t *testing.T) {
+	var held atomic.Int64
+	release := make(chan struct{})
+	rs := mcpRoutes(&atomic.Int64{})
+	rs["GET /v1/sandboxes/sbx_mcp1"] = func(call) any {
+		held.Add(1)
+		<-release
+		return mcpSandbox(nil)
+	}
+	f := newFake(t, rs)
+	s := newMCPServer(&api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test", HTTP: f.server.Client()}, "", "", nil)
+	r, w := io.Pipe()
+	var out lockedBuffer
+	served := make(chan struct{})
+	go func() { defer close(served); _ = serveMCP(context.Background(), s, r, &out, io.Discard) }()
+	ask := func(id int) {
+		_, _ = io.WriteString(w, stdioLines(toolCall(id, "sandbox_get", map[string]any{"sandboxId": "sbx_mcp1"})))
+	}
+	until := func(what string, done func() bool) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); !done(); time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("never: " + what)
+			}
+		}
+	}
+	for i := range maxAtOnce {
+		ask(i)
+	}
+	until("all at work", func() bool { return held.Load() == maxAtOnce })
+	ask(100)
+	until("one more refused", func() bool { return strings.Contains(out.String(), `"id":100`) })
+	contains(t, "says so", out.String(), "64 tool calls are under way, the most there may be at once: call again once one has ended")
+	close(release)
+	until("the rest answered", func() bool { return len(out.lines()) == maxAtOnce+1 })
+	ask(101)
+	_ = w.Close()
+	<-served
+	last := out.lines()[maxAtOnce+1]
+	eq(t, "room again", resultOf(t, last).isError, false)
+	eq(t, "calls remembered", len(s.calls), 0)
 }

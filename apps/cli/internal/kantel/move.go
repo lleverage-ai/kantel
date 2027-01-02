@@ -135,8 +135,8 @@ func upgradeCommand() *cli.Command {
 		Name: "upgrade", Summary: "Turn an isolate into a microVM, with the same ID, files and settings", Args: SandboxArg,
 		Flags: []cli.Flag{
 			sizeFlag,
-			{Name: "vcpus", Type: cli.String, Value: "<n>", Description: "The microVM's vCPUs, in place of --size; with --memory"},
-			{Name: "memory", Type: cli.String, Value: "<GB>", Description: "The microVM's memory in GB, in place of --size; with --vcpus"},
+			{Name: "vcpus", Type: cli.String, Value: "<n>", Description: "The microVM's vCPUs, in place of --size (default: the default size's, or the nearest --memory goes with)"},
+			{Name: "memory", Type: cli.String, Value: "<GB>", Description: "The microVM's memory in GB, in place of --size (default: the default size's, or the nearest --vcpus goes with)"},
 			{Name: "disk", Type: cli.String, Value: "<GB>", Description: "The microVM's disk in GB (default: its size's)"},
 			imageFlag,
 			{Name: "from", Type: cli.String, Value: "<snapshot>", Description: "Start the microVM from a microVM's snapshot, its ID or a saved one's name"},
@@ -172,9 +172,22 @@ func upgradeCommand() *cli.Command {
 			if body.From != nil && resources != nil && resources.DiskGb != nil {
 				return cli.Usage("a microVM made from a snapshot keeps the snapshot's disk: leave out --disk")
 			}
+			if body.From != nil && halfShape(resources) {
+				return halfOfAnother
+			}
 			client, err := Client(c)
 			if err != nil {
 				return err
+			}
+			if halfShape(resources) {
+				// The default is that of the hosts it may go on: its own account's, in the pool it stays in.
+				isolate, err := client.GetSandbox(c.Ctx, c.Arg(0))
+				if err != nil {
+					return err
+				}
+				if err := wholeShape(c.Ctx, client, &api.GetSandboxShapesQuery{Account: &isolate.AccountID, Pool: isolate.PoolID}, resources); err != nil {
+					return err
+				}
 			}
 			var raw json.RawMessage
 			var sandbox *api.Sandbox
@@ -188,7 +201,11 @@ func upgradeCommand() *cli.Command {
 			c.Emit(raw, sandbox, func() string {
 				said := sandbox.ID + " " + c.Style.State(StateOf(*sandbox))
 				if sandbox.State == api.SandboxStateRunning {
-					said = "Upgraded " + sandbox.ID + " (" + sandbox.Name + ") to a microVM, " + c.Style.State(StateOf(*sandbox)) + ".\n" +
+					machine := ""
+					if r := sandbox.Resources; r != nil {
+						machine = " of " + machineText(r.VCPUs, r.MemoryMb, r.DiskGb)
+					}
+					said = "Upgraded " + sandbox.ID + " (" + sandbox.Name + ") to a microVM" + machine + ", " + c.Style.State(StateOf(*sandbox)) + ".\n" +
 						"  Its files:      /home/user/workspace (/workspace links there)\n" +
 						"  Run a command:  kantel exec " + sandbox.ID + " -- ls /workspace"
 				}

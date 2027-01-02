@@ -8,7 +8,7 @@
  * grows, and someone following it by offset never finds that what comes next was put before where they are.
  */
 import { KantelError } from "@kantel/contracts";
-import type { CommandOutputPart, FileRange } from "../backend.ts";
+import type { CommandOutputPart, CommandOutputRange } from "../backend.ts";
 import type { StoredCommand } from "../store.ts";
 
 /** The most of each stream a record keeps. */
@@ -187,14 +187,16 @@ export function outputCut(command: StoredCommand, stream: CommandStream): boolea
 export function recordedOutput(
 	command: StoredCommand,
 	stream: "stdout" | "stderr",
-	range: FileRange,
+	range: CommandOutputRange,
 ): CommandOutputPart {
 	const text = command[stream];
 	const bytes = new TextEncoder().encode(text);
-	const offset = Math.min(range.offset, bytes.byteLength);
+	const tail = range.last !== undefined && range.last > 0;
+	const offset = tail ? Math.max(0, bytes.byteLength - range.last) : Math.min(range.offset, bytes.byteLength);
+	const end = tail ? bytes.byteLength : Math.min(offset + range.length, bytes.byteLength);
 	const truncated = outputCut(command, stream);
 	return {
-		bytes: bytes.subarray(offset, Math.min(offset + range.length, bytes.byteLength)),
+		bytes: bytes.subarray(offset, end),
 		offset,
 		size: bytes.byteLength,
 		ended: command.state !== "running",

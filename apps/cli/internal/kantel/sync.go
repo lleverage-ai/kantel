@@ -480,18 +480,22 @@ func labelledBase(ctx context.Context, client *api.Client, sandbox *api.Sandbox)
 
 // applyScript is the sandbox side: one command that cleans, resets, applies and checks the tree. It holds a lock in
 // the checkout's git directory throughout, with flock, so two syncs into one checkout take turns; the lock goes when
-// the command ends, however it ends. Without flock it changes nothing. When inline is true, the base64-encoded gzipped
-// patch arrives on stdin; otherwise parts is the patch's parts' glob, or "" when there is no patch.
-func applyScript(top, base, tree, parts, patch string, inline bool) string {
+// the command ends, however it ends. Without flock it changes nothing. The patch is gzipped: in base64 on stdin where
+// inline is true, or else in files, parts being their glob; with neither there is no patch. Unpacked it is never in a
+// file, which a command cut short would leave in the sandbox and in every snapshot and fork of it.
+func applyScript(top, base, tree, parts string, inline bool) string {
 	cleanUp, apply := "", ""
-	if inline {
-		cleanUp = "rm -f " + ShellQuote(patch) + "; "
-		apply = "base64 -d | gzip -dc > " + ShellQuote(patch) + " && git apply --index --whitespace=nowarn " + ShellQuote(patch) +
-			" || " + fmt.Sprintf("{ %sexit %d; }; ", cleanUp, exitApply) + cleanUp
-	} else if parts != "" {
-		cleanUp = "rm -f " + parts + " " + ShellQuote(patch) + "; "
-		apply = "cat " + parts + " | gzip -dc > " + ShellQuote(patch) + " && git apply --index --whitespace=nowarn " + ShellQuote(patch) +
-			" || " + fmt.Sprintf("{ %sexit %d; }; ", cleanUp, exitApply) + cleanUp
+	if inline || parts != "" {
+		unpack := `printf %s "$patch" | base64 -d | gzip -dc`
+		if inline {
+			apply = "patch=$(cat); "
+		} else {
+			cleanUp = "rm -f " + parts + "; "
+			unpack = "cat " + parts + " | gzip -dc"
+		}
+		// Unpacked once for gzip to check the whole of it, as a pipe has git apply what came before an error.
+		apply += unpack + " >/dev/null && " + unpack + " | git apply --index --whitespace=nowarn -" +
+			fmt.Sprintf(" || { %sexit %d; }; ", cleanUp, exitApply) + cleanUp
 	}
 	return "cd " + ShellQuote(top) + " || exit 1; " +
 		`lock=$(git rev-parse --git-path kantel-sync.lock) && exec 9>"$lock" || exit 1; ` +
@@ -518,12 +522,7 @@ func sendParts(ctx context.Context, client *api.Client, sandboxID, prefix string
 	}
 	err := eachLimited(indices(len(parts)), transferConcurrency, func(at int) error {
 		offset := parts[at]
-		_, err := client.WriteFile(ctx, sandboxID, api.WriteFileBody{
-			Path:     fmt.Sprintf("%s-%06d", prefix, at),
-			Content:  base64.StdEncoding.EncodeToString(content[offset:min(offset+partSize, len(content))]),
-			Encoding: api.Ptr(api.FileEncodingBase64),
-		})
-		return err
+		return writePart(ctx, client, sandboxID, fmt.Sprintf("%s-%06d", prefix, at), content[offset:min(offset+partSize, len(content))])
 	})
 	return len(parts), err
 }
@@ -668,13 +667,15 @@ func syncGit(ctx context.Context, client *api.Client, sandboxID string, o syncOp
 			globbed = parts
 		}
 		uploaded = time.Now()
-		return remoteRun(ctx, client, sandboxID, applyScript(co.Top, base, local.Tree, globbed, prefix+".patch", inline), stdin, applyTimeoutMs)
+		if err := ctx.Err(); err != nil {
+			return remoteResult{}, err
+		}
+		// Cancelling the request wouldn't stop the command: once begun it is waited for.
+		return remoteRun(context.WithoutCancel(ctx), client, sandboxID, applyScript(co.Top, base, local.Tree, globbed, inline), stdin, applyTimeoutMs)
 	}()
 	if err != nil {
 		if len(gz) > 0 && !inline {
-			_, _ = client.RunCommand(ctx, sandboxID, api.RunCommandBody{
-				Command: "rm -f " + parts + " " + prefix + ".patch; true", TimeoutMs: api.Ptr(int64(30_000)),
-			})
+			_, _ = runIn(context.WithoutCancel(ctx), client, sandboxID, "rm -f "+parts, 30_000)
 		}
 		return nil, err
 	}

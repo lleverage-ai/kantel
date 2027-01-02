@@ -703,10 +703,18 @@ func TestCommandOutputIsReadFromASandboxThatKeepsIt(t *testing.T) {
 	if tier.asked.Length != proto.ExecOutputMaxRead || tier.asked.Stream != proto.ExecStderr || tier.asked.CommandID != "cmd_1" {
 		t.Fatalf("the tier was asked %+v", tier.asked)
 	}
+	// Last is forwarded and clamped to ExecOutputMaxRead.
+	if _, err := callCmd[proto.ExecOutput](t, h, ctx, proto.MethodExecOutput, proto.ExecOutputParams{SandboxID: "sbx_1", CommandID: "cmd_1", Stream: proto.ExecStdout, Last: proto.ExecOutputMaxRead + 10}); err != nil {
+		t.Fatal(err)
+	}
+	if tier.asked.Last != proto.ExecOutputMaxRead {
+		t.Fatalf("last not clamped: %+v", tier.asked)
+	}
 	for _, bad := range []proto.ExecOutputParams{
 		{SandboxID: "sbx_1", CommandID: "cmd_1", Stream: "both"},
 		{SandboxID: "sbx_1", CommandID: "cmd 1", Stream: proto.ExecStdout},
 		{SandboxID: "sbx_1", CommandID: "cmd_1", Stream: proto.ExecStdout, Offset: -1},
+		{SandboxID: "sbx_1", CommandID: "cmd_1", Stream: proto.ExecStdout, Last: -1},
 	} {
 		if _, err := callCmd[proto.ExecOutput](t, h, ctx, proto.MethodExecOutput, bad); !isCode(err, proto.ErrInvalid) {
 			t.Fatalf("%+v: %v", bad, err)

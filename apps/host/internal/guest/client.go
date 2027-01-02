@@ -741,6 +741,17 @@ func (c *Client) CommandOutput(ctx context.Context, id, stream string, offset, l
 	return out, err
 }
 
+// CommandOutputTail reads the last last bytes (at most MaxOutputRead) of a command's kept output, or all of a shorter
+// stream. Also sends offset=0 and length=last so a guest from before `last` returns at most last bytes from offset 0
+// rather than MaxOutputRead, letting the caller detect it (Size > last && Offset == 0) and fall back cleanly.
+func (c *Client) CommandOutputTail(ctx context.Context, id, stream string, last int64) (CommandOutput, error) {
+	var out CommandOutput
+	n := strconv.FormatInt(last, 10)
+	q := url.Values{"stream": {stream}, "offset": {"0"}, "length": {n}, "last": {n}}
+	_, err := c.do(ctx, http.MethodGet, "/exec/"+url.PathEscape(id)+"/output?"+q.Encode(), nil, &out)
+	return out, err
+}
+
 // KillCommand kills a command by its ID and its process group (POST /exec/{id}/kill), saying whether it was running.
 // A command the guest doesn't know is IsNotFound; a guest from before kills answers IsUnknownRoute.
 func (c *Client) KillCommand(ctx context.Context, id string) (bool, error) {

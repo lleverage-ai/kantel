@@ -27,8 +27,9 @@ import {
 import type { HostRegistry } from "./hosts/host-registry.ts";
 import type { LiveFeed } from "./live.ts";
 import { withSources } from "./next-step.ts";
-import { delay, sandboxNotRunning, sandboxUnresponsive } from "./not-running.ts";
+import { sandboxNotRunning, sandboxUnresponsive } from "./not-running.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
+import { createStartWaits } from "./start-waits.ts";
 import type { ComputeStore, ReadSandbox, SeenSandbox, StoredHost, StoredSandbox, StoredUser } from "./store.ts";
 import { notFound, unique } from "./util.ts";
 import type { GatewayWork } from "./work.ts";
@@ -62,7 +63,7 @@ export interface SandboxAccessOptions {
 	readonly records: Pick<SandboxRecords, "mustGetSandbox">;
 	readonly hosts: Pick<HostRegistry, "mayShare" | "requireHostReachable">;
 	readonly activity: Pick<Activity, "noteActivity">;
-	/** Wakes shared boot waiters as soon as a lifecycle change lands here or through the relay. */
+	/** Has a starting sandbox that calls wait for read again as soon as a change of it lands here or through the relay. */
 	readonly live?: Pick<LiveFeed, "position" | "watch">;
 }
 
@@ -130,117 +131,14 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 	const { mayShare, requireHostReachable } = options.hosts;
 	const { noteActivity } = options.activity;
 
-	/**
-	 * One shared start poller per sandbox on this gateway: concurrent callers waiting on the same boot share a single
-	 * `store.sandboxes.get` per wake or poll tick, woken immediately by local/relayed lifecycle events (`live`) and
-	 * queued work (`pending`), while each waiter keeps its own `startHoldMs` deadline and runs its own access checks.
-	 */
-	interface StartWait {
-		waiters: number;
-		version: number;
-		latest?: StoredSandbox;
-		error?: unknown;
-		done: boolean;
-		readonly notify: Set<() => void>;
-		release(): void;
-	}
-	const startWaits = new Map<string, StartWait>();
+	/** Everyone here who waits for one sandbox's start shares its reads (`start-waits.ts`). */
+	const startWaits = createStartWaits({
+		pending,
+		read: mustGetSandbox,
+		pollMs: startPollMs,
+		...(live === undefined ? {} : { live }),
+	});
 
-	function acquireStartWait(sandboxId: string, accountId: string): StartWait {
-		const existing = startWaits.get(sandboxId);
-		if (existing !== undefined && !existing.done) {
-			existing.waiters++;
-			return existing;
-		}
-		const notify = new Set<() => void>();
-		let stopped = false;
-		let dirty = false;
-		let wakePoll: (() => void) | undefined;
-		let pollTimer: ReturnType<typeof delay> | undefined;
-		const poke = () => {
-			dirty = true;
-			const wake = wakePoll;
-			wakePoll = undefined;
-			wake?.();
-		};
-		const wakeWaiters = () => {
-			for (const resolve of [...notify]) resolve();
-		};
-		const stopWatch = live?.watch(
-			accountId,
-			{
-				change: ({ change }) => {
-					if (change.sandboxId === sandboxId) poke();
-				},
-				resync: poke,
-				close: poke,
-			},
-			live.position(),
-		).stop;
-		const wait: StartWait = {
-			waiters: 1,
-			version: 0,
-			done: false,
-			notify,
-			release() {
-				wait.waiters--;
-				if (wait.waiters <= 0) finish();
-			},
-		};
-		const finish = () => {
-			if (wait.done) return;
-			wait.done = true;
-			stopped = true;
-			pollTimer?.cancel();
-			pollTimer = undefined;
-			stopWatch?.();
-			if (startWaits.get(sandboxId) === wait) startWaits.delete(sandboxId);
-			poke();
-			wakeWaiters();
-		};
-		startWaits.set(sandboxId, wait);
-		void (async () => {
-			/** The work queued here whose end is listened for: once each, as it may be listed still when it has ended. */
-			let heardWork: Promise<unknown> | undefined;
-			try {
-				while (!stopped) {
-					const work = pending.get(sandboxId);
-					if (work !== undefined && work !== heardWork) {
-						heardWork = work;
-						// A wake as any other, so one that comes during a read has it read again.
-						void work.catch(() => undefined).then(poke);
-					}
-					if (!dirty) {
-						const heard = new Promise<void>((resolve) => {
-							wakePoll = resolve;
-						});
-						pollTimer = delay(startPollMs);
-						await Promise.race([heard, pollTimer.done]);
-						pollTimer.cancel();
-						pollTimer = undefined;
-						wakePoll = undefined;
-					}
-					if (stopped) return;
-					dirty = false;
-					const next = await mustGetSandbox(sandboxId);
-					if (stopped) return;
-					wait.latest = next;
-					wait.version++;
-					if (next.state !== "starting") {
-						finish();
-						return;
-					}
-					wakeWaiters();
-				}
-			} catch (error) {
-				if (stopped) return;
-				wait.error = error;
-				wait.version++;
-				finish();
-			}
-		})();
-		return wait;
-	}
 	/**
 	 * Whom each sandbox, as a call read it, was let use for its host being an account's own (`refuseShared`): the very
 	 * record its call has checked needn't have its host read again. One read again is checked again, unless its reader
@@ -575,22 +473,10 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		settled: (sandboxId: string) => Promise<StoredSandbox>,
 		authorise: (sandbox: StoredSandbox) => Promise<void> = async () => undefined,
 	): Promise<StoredSandbox> {
-		const sandboxId = read.id;
 		// With work queued on it here, it may have changed since: read again, as what is queued may be a move to go on under.
-		let latest = pending.has(sandboxId) ? await mustGetSandbox(sandboxId) : read;
-		let held = false;
-		let wakeSelf: (() => void) | undefined;
-		const hold = delay(startHoldMs);
-		void hold.done.then(() => {
-			held = true;
-			wakeSelf?.();
-		});
-		let wait: StartWait | undefined;
-		let seenVersion = 0;
-		const dropWait = () => {
-			wait?.release();
-			wait = undefined;
-		};
+		let latest = pending.has(read.id) ? await mustGetSandbox(read.id) : read;
+		const until = Date.now() + startHoldMs;
+		const start = startWaits.begin(latest);
 		try {
 			for (;;) {
 				// Its host isn't connected: refused at once, before waiting for its start (a placed sandbox starting again on a
@@ -601,85 +487,51 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 					await requireHostReachable(latest);
 				}
 				if (latest.state !== "starting") {
-					dropWait();
-					// As before: whatever is queued on it (a stop, a fork of it) ends first, however long that takes. With
-					// nothing queued on it here, `latest` is already fresh, authorised and host-checked; a running sandbox's
-					// move, whose first copy is made as it runs on, is also used as it is until its move stops it.
-					const moving = latest.state === "running" && latest.moving?.from === "running" && pending.has(sandboxId);
-					const waited = pending.has(sandboxId) && !moving;
-					const sandbox = waited ? await settled(sandboxId) : latest;
-					if (sandbox.state === "running") {
-						// Its host went while the call waited: nothing reaches the machine (an SSH or desktop grant would only
-						// fail when used).
-						if (waited) await requireHostReachable(sandbox);
-						// Its guest agent doesn't answer its host: the call would only hang.
-						if (sandbox.health === "unresponsive") throw sandboxUnresponsive(sandbox, apiBasePath);
-						// Owed a stop (`enforceStop`: its egress as stored isn't what its host enforces) that didn't reach its host:
-						// running only until the sweep stops it, and never used meanwhile, its host back or not.
-						if (sandbox.stopFor !== undefined) {
-							throw new KantelError("conflict", `The sandbox is being stopped: ${sandbox.stopFor}`);
-						}
-						// A call that needs it running (a command, its files, a port, SSH, the desktop) is a use of it.
-						noteActivity(sandbox.id);
-						return sandbox;
-					}
-					// Started by what was queued (a start queued behind a stop): waited for as any start.
-					if (sandbox.state === "starting") {
-						latest = sandbox;
-						continue;
-					}
-					if (sandbox.state === "deleted") throw notFound("sandbox");
-					const [told = sandbox] = await withSources(store.snapshots, [sandbox]);
-					throw sandboxNotRunning(told, apiBasePath);
-				}
-				// Consume any unread publication on this wait (including a terminal snapshot or error published while
-				// awaiting `authorise` or `requireHostReachable`) before checking hold expiry or replacing a finished wait.
-				if (wait !== undefined && wait.version !== seenVersion) {
-					seenVersion = wait.version;
-					if (wait.error !== undefined) throw wait.error;
-					// Once its own hold is over, one starting still is no news: others' go on, and would put its end off for good.
-					if (wait.latest !== undefined && !(held && wait.latest.state === "starting")) {
-						latest = wait.latest;
-						continue;
-					}
-				}
-				if (held) throw sandboxNotRunning(latest, apiBasePath, startHoldMs);
-				// Share one start poller per sandbox on this gateway, woken by lifecycle events and queued work.
-				if (wait === undefined || wait.done) {
-					wait?.release();
-					wait = acquireStartWait(sandboxId, latest.accountId);
-					seenVersion = 0;
-					if (wait.version !== seenVersion) {
-						seenVersion = wait.version;
-						if (wait.error !== undefined) throw wait.error;
-						if (wait.latest !== undefined) {
-							latest = wait.latest;
-							continue;
-						}
-					}
-				}
-				const currentWait = wait;
-				if (currentWait.version === seenVersion && !currentWait.done && !held) {
-					await new Promise<void>((resolve) => {
-						const onWake = () => {
-							currentWait.notify.delete(onWake);
-							if (wakeSelf === onWake) wakeSelf = undefined;
-							resolve();
-						};
-						wakeSelf = onWake;
-						currentWait.notify.add(onWake);
-					});
-				}
-				if (currentWait.version !== seenVersion) {
-					seenVersion = currentWait.version;
-					if (currentWait.error !== undefined) throw currentWait.error;
-					if (currentWait.latest !== undefined) latest = currentWait.latest;
+					latest = await usableOnceSettled(latest, settled);
+					if (latest.state === "running") return latest;
+				} else {
+					const next = await start.next(latest, until);
+					if (next === "held") throw sandboxNotRunning(latest, apiBasePath, startHoldMs);
+					latest = next;
 				}
 			}
 		} finally {
-			dropWait();
-			hold.cancel();
+			start.end();
 		}
+	}
+
+	/**
+	 * `latest`, a sandbox that isn't starting, once whatever is queued on it here (a stop, a fork of it) ends, however long
+	 * that takes: running and fit for a call, or starting, by what was queued (a start behind a stop), to be waited for as
+	 * any start. Anything else is refused. With nothing queued on it, it is `latest` itself, which its caller has checked.
+	 */
+	async function usableOnceSettled(
+		latest: StoredSandbox,
+		settled: (sandboxId: string) => Promise<StoredSandbox>,
+	): Promise<StoredSandbox> {
+		// A running sandbox's move, whose first copy is made as it runs on, is used as it is until its move stops it.
+		const moving = latest.state === "running" && latest.moving?.from === "running";
+		const waits = pending.has(latest.id) && !moving;
+		const sandbox = waits ? await settled(latest.id) : latest;
+		if (sandbox.state === "starting") return sandbox;
+		if (sandbox.state === "deleted") throw notFound("sandbox");
+		if (sandbox.state !== "running") {
+			const [told = sandbox] = await withSources(store.snapshots, [sandbox]);
+			throw sandboxNotRunning(told, apiBasePath);
+		}
+		// Its host went while the call waited: nothing reaches the machine (an SSH or desktop grant would only fail when
+		// used).
+		if (waits) await requireHostReachable(sandbox);
+		// Its guest agent doesn't answer its host: the call would only hang.
+		if (sandbox.health === "unresponsive") throw sandboxUnresponsive(sandbox, apiBasePath);
+		// Owed a stop (`enforceStop`: its egress as stored isn't what its host enforces) that didn't reach its host: running
+		// only until the sweep stops it, and never used meanwhile, its host back or not.
+		if (sandbox.stopFor !== undefined) {
+			throw new KantelError("conflict", `The sandbox is being stopped: ${sandbox.stopFor}`);
+		}
+		// A call that needs it running (a command, its files, a port, SSH, the desktop) is a use of it.
+		noteActivity(sandbox.id);
+		return sandbox;
 	}
 
 	return {

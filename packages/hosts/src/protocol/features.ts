@@ -107,6 +107,12 @@ export const HOST_FEATURES = {
 	 */
 	execOutput: "exec-output",
 	/**
+	 * `sandbox.exec.output` with `last` (`HostExecOutputParams.last`): reads a stream's tail (the last `last` bytes,
+	 * or all of a shorter one) in one call. A host whose sandbox runs an older guest agent falls back to a second guest
+	 * read. Without it, Kantel reads from offset 0 first to learn the size and makes a second host call for long streams.
+	 */
+	execOutputTail: "exec-output-tail",
+	/**
 	 * `sandbox.processes` (`HostProcessesParams`): a running microVM's busiest processes, from its guest agent, answered
 	 * `HostProcessList`. An isolate's, and a sandbox's whose guest agent is from before it could, are `unsupported`.
 	 * Without it Kantel asks no host for processes.
