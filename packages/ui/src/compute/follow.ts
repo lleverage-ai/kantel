@@ -33,7 +33,11 @@ export function useReadAgain(
  */
 export function useFollow<T>(
 	on: boolean,
-	{ read, take, again }: { read: () => Promise<T | undefined>; take: (newer: T) => void; again: () => void },
+	{
+		read,
+		take,
+		again,
+	}: { read: (signal: AbortSignal) => Promise<T | undefined>; take: (newer: T) => void; again: () => void },
 	deps: DependencyList,
 ): void {
 	const latest = useRef({ read, take, again });
@@ -44,12 +48,13 @@ export function useFollow<T>(
 		if (!on) return;
 		let live = true;
 		let cancel: (() => void) | undefined;
+		const unwanted = new AbortController();
 		const next = () => {
 			cancel = afterOnScreen(readAt.current + FOLLOW_MS, () => void tick());
 		};
 		const tick = async () => {
 			readAt.current = Date.now();
-			const newer = await latest.current.read().catch(() => undefined);
+			const newer = await latest.current.read(unwanted.signal).catch(() => undefined);
 			if (!live) return;
 			if (newer === undefined) latest.current.again();
 			else latest.current.take(newer);
@@ -60,6 +65,7 @@ export function useFollow<T>(
 		return () => {
 			live = false;
 			cancel?.();
+			unwanted.abort();
 		};
 	}, [on, ...deps]);
 }

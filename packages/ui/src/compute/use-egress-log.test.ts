@@ -294,4 +294,82 @@ describe("useEgressLog", () => {
 		await act(async () => resolveNext?.({ items: [], whole: true }));
 		await act(async () => root3.unmount());
 	});
+
+	it("aborts in-flight log, more-page and Follow requests when filters, account or unmount supersede them", async () => {
+		const logSignals: (AbortSignal | undefined)[] = [];
+		const moreSignals: (AbortSignal | undefined)[] = [];
+		const newerSignals: (AbortSignal | undefined)[] = [];
+		const resolvers: ((page: EgressLogPage) => void)[] = [];
+		const source: Pick<EgressSource, "log"> = {
+			log: (_accountId, _filters, signal?: AbortSignal) => {
+				logSignals.push(signal);
+				return new Promise((resolve) => {
+					resolvers.push(resolve);
+				});
+			},
+		};
+		let latest: EgressLogRead | undefined;
+		const root = mount();
+		const renderWith = (accountId: string, filters: EgressLogFilters, following = false) =>
+			act(async () =>
+				root.render(
+					createElement(LogProbe, {
+						source,
+						accountId,
+						filters,
+						following,
+						onRender: (read) => {
+							latest = read;
+						},
+					}),
+				),
+			);
+
+		// 1. Filter change aborts the superseded log request.
+		await renderWith("acc_1", ALL_EGRESS);
+		expect(logSignals).toHaveLength(1);
+		expect(logSignals[0]).toBeInstanceOf(AbortSignal);
+		expect(logSignals[0]?.aborted).toBe(false);
+
+		await renderWith("acc_1", { ...ALL_EGRESS, show: "denied" });
+		await act(async () => vi.advanceTimersByTimeAsync(10));
+		expect(logSignals).toHaveLength(2);
+		expect(logSignals[0]?.aborted).toBe(true);
+		expect(logSignals[1]?.aborted).toBe(false);
+
+		// 2. Resolve page 1 with `more` and `newer`, trigger `more` and Follow poll, then switch account -> both abort.
+		await act(async () => {
+			resolvers[1]?.({
+				items: [entry("one", 10)],
+				more: (signal) => {
+					moreSignals.push(signal);
+					return new Promise(() => {});
+				},
+				newer: (signal) => {
+					newerSignals.push(signal);
+					return new Promise(() => {});
+				},
+			});
+		});
+		await renderWith("acc_1", { ...ALL_EGRESS, show: "denied" }, true);
+		await act(async () => {
+			latest?.more?.();
+		});
+		await act(async () => vi.advanceTimersByTimeAsync(5_000));
+		expect(moreSignals).toHaveLength(1);
+		expect(moreSignals[0]).toBeInstanceOf(AbortSignal);
+		expect(moreSignals[0]?.aborted).toBe(false);
+		expect(newerSignals).toHaveLength(1);
+		expect(newerSignals[0]).toBeInstanceOf(AbortSignal);
+		expect(newerSignals[0]?.aborted).toBe(false);
+
+		// Switching account aborts the in-flight `more` page and Follow poll; unmounting aborts the new account's log read.
+		await renderWith("acc_2", { ...ALL_EGRESS, show: "denied" }, true);
+		expect(moreSignals[0]?.aborted).toBe(true);
+		expect(newerSignals[0]?.aborted).toBe(true);
+		expect(logSignals[2]?.aborted).toBe(false);
+
+		await act(async () => root.unmount());
+		expect(logSignals[2]?.aborted).toBe(true);
+	});
 });

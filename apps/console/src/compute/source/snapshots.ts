@@ -10,7 +10,7 @@ import {
 } from "@kantel/ui";
 import { absolute, contentBytes, folderPages, refusedPath } from "./files.ts";
 import { baseFieldOf } from "./images.ts";
-import { actorName, after, allPages, type Context, historyPage, LIST_PAGE } from "./shared.ts";
+import { actorName, after, type Context, historyPage, LIST_PAGE, pagedList } from "./shared.ts";
 
 type UiSandboxSnapshot = Awaited<ReturnType<SnapshotsSource["history"]>>["items"][number];
 type UiSnapshotReason = UiSandboxSnapshot["reason"];
@@ -71,40 +71,40 @@ function savedSnapshotOf(snapshot: Snapshot, sandboxName: string): UiSavedSnapsh
 
 export function snapshotsSource({ api, sandboxNames }: Context): SnapshotsSource {
 	return {
-		saved: async (accountId, show) => {
+		saved: async (accountId, show, signal) => {
+			const request = signal === undefined ? {} : { signal };
 			const view = (snapshot: Snapshot) => savedSnapshotOf(snapshot, snapshot.sandboxName ?? "");
-			const shown: UiSavedSnapshot[] = [];
-			let firstShown = false;
-			const read = await allPages(
-				(cursor) => api.listSnapshots({ account: accountId, kind: "saved", limit: LIST_PAGE, ...after(cursor) }),
-				(page, more) => {
-					for (const snapshot of page) shown.push(view(snapshot));
-					if (more && !firstShown) {
-						firstShown = true;
-						show?.([...shown]);
-					}
-				},
-			);
+			const { raw, mapped, flush } = await pagedList({
+				read: (cursor) =>
+					api.listSnapshots({ account: accountId, kind: "saved", limit: LIST_PAGE, ...after(cursor) }, request),
+				view,
+				show,
+				signal,
+			});
 			// A gateway from before the list named their sandboxes: each is asked for its name, a few at a time, with the
 			// snapshots on screen. One whose name can't be had does without.
 			const unnamedIds = new Set<string>();
-			for (const { sandboxId, sandboxName } of read) {
+			for (const { sandboxId, sandboxName } of raw) {
 				if (sandboxId !== undefined && sandboxName === undefined) unnamedIds.add(sandboxId);
 			}
+			const shown = mapped();
 			if (unnamedIds.size === 0) return shown;
-			show?.([...shown]);
+			flush();
 			const names = new Map<string, string>();
 			const unnamed = unnamedIds.values();
 			const ask = async () => {
 				for (const id of unnamed) {
-					const sandbox = await api.getSandbox(id).catch(() => undefined);
+					if (signal?.aborted) return;
+					const sandbox = await api.getSandbox(id, request).catch(() => undefined);
+					if (signal?.aborted) return;
 					if (sandbox !== undefined) names.set(id, sandbox.name);
 				}
 			};
-			await Promise.all(Array.from({ length: NAMES_AT_ONCE }, ask));
+			await Promise.all(Array.from({ length: Math.min(NAMES_AT_ONCE, unnamedIds.size) }, ask));
+			signal?.throwIfAborted();
 			if (names.size === 0) return shown;
 			return shown.map((entry, index) => {
-				const snapshot = read[index];
+				const snapshot = raw[index];
 				if (snapshot === undefined || snapshot.sandboxName !== undefined || snapshot.sandboxId === undefined) {
 					return entry;
 				}

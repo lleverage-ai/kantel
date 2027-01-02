@@ -50,20 +50,68 @@ export const LIST_PAGE = 500;
 /** Reads one page of a list: the one at `cursor`, or the first. */
 type ReadPage<T> = (cursor?: string) => Promise<{ readonly items: readonly T[]; readonly nextCursor?: string }>;
 
-/** Every page of a list, `onPage` getting each as it comes, with whether another follows. */
+/** Every page of a list, `onPage` getting each as it comes, with whether another follows. Stops once `signal` aborts. */
 export async function allPages<T>(
 	read: ReadPage<T>,
 	onPage?: (page: readonly T[], more: boolean) => void,
+	signal?: AbortSignal,
 ): Promise<T[]> {
 	const items: T[] = [];
 	let cursor: string | undefined;
 	do {
+		signal?.throwIfAborted();
 		const page = await read(cursor);
+		signal?.throwIfAborted();
 		items.push(...page.items);
 		cursor = page.nextCursor;
 		onPage?.(page.items, cursor !== undefined);
 	} while (cursor !== undefined);
 	return items;
+}
+
+/**
+ * Reads every page of a list, publishing intermediate mapped prefixes to `show` on doubling page boundaries
+ * (1, 2, 4, 8, ...) so rows beyond page 1 appear promptly while intermediate copies stay O(n) and already-mapped rows
+ * keep their object references across publishes. Stops as soon as `signal` aborts.
+ */
+export async function pagedList<T, U>({
+	read,
+	view,
+	show,
+	signal,
+	onPage,
+}: {
+	readonly read: ReadPage<T>;
+	readonly view: (item: T) => U;
+	readonly show?: (soFar: readonly U[]) => void;
+	readonly signal?: AbortSignal;
+	readonly onPage?: (page: readonly T[], more: boolean, flush: () => void) => void;
+}): Promise<{ readonly raw: readonly T[]; readonly mapped: () => U[]; readonly flush: () => void }> {
+	const raw: T[] = [];
+	const mapped: U[] = [];
+	let pages = 0;
+	let nextShow = 1;
+	const mapUpTo = (): U[] => {
+		while (mapped.length < raw.length) mapped.push(view(raw[mapped.length]!));
+		return mapped;
+	};
+	const flush = () => {
+		if (show !== undefined && signal?.aborted !== true) show([...mapUpTo()]);
+	};
+	await allPages(
+		read,
+		(page, more) => {
+			raw.push(...page);
+			pages += 1;
+			if (show !== undefined && more && pages === nextShow) {
+				nextShow *= 2;
+				flush();
+			}
+			onPage?.(page, more, flush);
+		},
+		signal,
+	);
+	return { raw, mapped: mapUpTo, flush };
 }
 
 /** One page of a history or a folder, as the UI has it, with the next to read when it's asked for. */

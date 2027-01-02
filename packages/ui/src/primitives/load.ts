@@ -1,7 +1,15 @@
 // One read, as a page shows it: loading, the value, or the error, and a way to read it again. For pages that read a
 // few records from an API when they open (schedules, skills, memory); a feed that pages or polls has its own hook.
 
-import { type DependencyList, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+	type DependencyList,
+	startTransition,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { useOnScreenTimer } from "./page-shown.ts";
 
 export type Loaded<T> =
@@ -195,6 +203,22 @@ export function useLoad<T>(
 	}, [reload, stale]);
 	useOnScreenTimer(reload, stale !== undefined && !pending ? STALE_RETRY_MS : undefined, stale);
 	return { state, reload, pending };
+}
+
+/**
+ * Wraps `useLoad`'s `show` so the first incremental batch renders urgently (rows appear at once) and later batches
+ * update inside `startTransition` to keep fetching and typing responsive.
+ */
+export function showInBatches<T>(show: (soFar: T) => void): (soFar: T) => void {
+	let firstShown = false;
+	return (soFar) => {
+		if (!firstShown) {
+			firstShown = true;
+			show(soFar);
+		} else {
+			startTransition(() => show(soFar));
+		}
+	};
 }
 
 /**

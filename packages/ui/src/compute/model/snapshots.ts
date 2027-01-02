@@ -143,8 +143,12 @@ export interface SaveSnapshotOptions {
 }
 
 export interface SnapshotsSource {
-	/** The account's saved snapshots. `show` gets those read so far, where they come in parts. */
-	saved(accountId: string, show?: (soFar: readonly SavedSnapshot[]) => void): Promise<readonly SavedSnapshot[]>;
+	/** The account's saved snapshots. `show` gets those read so far, where they come in parts; `signal` aborts the read. */
+	saved(
+		accountId: string,
+		show?: (soFar: readonly SavedSnapshot[]) => void,
+		signal?: AbortSignal,
+	): Promise<readonly SavedSnapshot[]>;
 	/**
 	 * The newest snapshot saved from a sandbox lost with its host that another host holds, so a new one can start from
 	 * it: undefined where every saved snapshot was checked and none is elsewhere. Fails where it can't finish checking.

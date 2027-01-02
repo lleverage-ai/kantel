@@ -37,7 +37,8 @@ function useNewerEgress(
 	useFollow(
 		on && reader !== undefined,
 		{
-			read: async () => (next.current !== undefined && next.current.of === page ? next.current.read : page?.newer)?.(),
+			read: async (signal) =>
+				(next.current !== undefined && next.current.of === page ? next.current.read : page?.newer)?.(signal),
 			take: (read) => {
 				next.current = { of: page, read: read.newer };
 				if (read.items.length === 0) return;
@@ -91,8 +92,8 @@ export function useEgressLog(
 	if (last !== undefined) reads.current.set(last, { key: lastKey, all: true });
 	const all = sameEgressFilters(asked, { ...ALL_EGRESS, sandbox: asked.sandbox });
 	const { state, reload, pending } = useLoad(
-		async () => {
-			const page = await source.log(accountId, asked);
+		async (_show, signal) => {
+			const page = await source.log(accountId, asked, signal);
 			reads.current.set(page, { key: lastKey, all });
 			return page;
 		},
@@ -128,18 +129,40 @@ export function useEgressLog(
 			keepRead(source, lastKey, { ...page, items: read });
 	}, [source, lastKey, page, read, pending, keep]);
 
+	const moreAbort = useRef<{ readonly of: unknown; readonly controller: AbortController } | undefined>(undefined);
+	useEffect(() => {
+		if (moreAbort.current !== undefined && moreAbort.current.of !== page) {
+			moreAbort.current.controller.abort();
+			moreAbort.current = undefined;
+			setReading(false);
+		}
+		return () => {
+			moreAbort.current?.controller.abort();
+			moreAbort.current = undefined;
+		};
+	}, [page]);
+
 	const next = (past ?? page)?.more;
 	const more = useCallback(async () => {
 		if (next === undefined) return;
+		moreAbort.current?.controller.abort();
+		const controller = new AbortController();
+		const active = { of: page, controller };
+		moreAbort.current = active;
 		setReading(true);
 		setFailed(undefined);
 		try {
-			const part = await next();
+			const part = await next(controller.signal);
+			if (controller.signal.aborted) return;
 			setOlder({ of: page, page: { ...part, items: [...(past?.items ?? NONE), ...part.items] } });
 		} catch (error) {
+			if (controller.signal.aborted) return;
 			setFailed({ of: page, error });
 		} finally {
-			setReading(false);
+			if (moreAbort.current === active) {
+				moreAbort.current = undefined;
+				setReading(false);
+			}
 		}
 	}, [next, page, past]);
 	const settled = !pending && !changing && (state.status !== "ready" || page !== undefined);
