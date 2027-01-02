@@ -222,6 +222,30 @@ describe("calls on a sandbox that isn't running", () => {
 		expect(anns.message).toBe(SHARED_HOSTS_REFUSED);
 	});
 
+	it("ends each waiter's wait on time, though one starting still is read as often as it is checked", async () => {
+		const store = createMemoryStore();
+		const stub = createStubBackend();
+		const { tom } = setup(
+			{
+				...stub,
+				hostConnected: async (hostId: string) => {
+					// Longer than a look takes to come round, so there is always one it hasn't seen.
+					await new Promise((resolve) => setTimeout(resolve, 30));
+					return stub.hostConnected(hostId);
+				},
+			},
+			{ store, startHoldMs: 150, startPollMs: 5 },
+		);
+		const sandbox = await tom.createSandbox({ wait: true });
+		const running = await store.sandboxes.get(sandbox.id);
+		if (running === undefined) throw new Error("No record");
+		await store.sandboxes.put({ ...running, state: "starting" });
+		const late = setTimeout(() => void store.sandboxes.put(running), 1_500);
+		const refused = await failure(tom.listFiles(sandbox.id));
+		clearTimeout(late);
+		expect(refused.details?.code).toBe("sandbox_starting");
+	});
+
 	it("consumes an unread terminal boot result published while a waiter's host check is in flight", async () => {
 		const raw = createMemoryStore();
 		const stub = createStubBackend();

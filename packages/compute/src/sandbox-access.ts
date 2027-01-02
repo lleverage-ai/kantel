@@ -200,7 +200,8 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		};
 		startWaits.set(sandboxId, wait);
 		void (async () => {
-			let waitedWork: Promise<unknown> | undefined;
+			/** Work queued here that has ended, and may be listed still: no reason to look again. */
+			let endedWork: Promise<unknown> | undefined;
 			try {
 				while (!stopped) {
 					if (!dirty) {
@@ -208,17 +209,23 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 							wakePoll = resolve;
 						});
 						const work = pending.get(sandboxId);
-						const watchWork = work !== undefined && work !== waitedWork ? work : undefined;
 						pollTimer = delay(startPollMs);
 						await Promise.race([
-							...(watchWork === undefined ? [] : [watchWork.catch(() => undefined)]),
+							...(work === undefined || work === endedWork
+								? []
+								: [
+										work
+											.catch(() => undefined)
+											.then(() => {
+												endedWork = work;
+											}),
+									]),
 							heard,
 							pollTimer.done,
 						]);
 						pollTimer.cancel();
 						pollTimer = undefined;
 						wakePoll = undefined;
-						if (watchWork !== undefined) waitedWork = watchWork;
 					}
 					if (stopped) return;
 					dirty = false;
@@ -637,7 +644,8 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 				if (wait !== undefined && wait.version !== seenVersion) {
 					seenVersion = wait.version;
 					if (wait.error !== undefined) throw wait.error;
-					if (wait.latest !== undefined) {
+					// Once its own hold is over, one starting still is no news: others' go on, and would put its end off for good.
+					if (wait.latest !== undefined && !(held && wait.latest.state === "starting")) {
 						latest = wait.latest;
 						continue;
 					}
