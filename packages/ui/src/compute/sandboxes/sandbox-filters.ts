@@ -171,37 +171,26 @@ function matchesFilter(box: Sandbox, key: SandboxFilterKey, value: string, now: 
 	}
 }
 
-/** Increments `key`'s counter in `counts` by one. */
-function bump(counts: Map<string, number>, value: string | undefined): void {
-	if (value !== undefined && value !== "all") counts.set(value, (counts.get(value) ?? 0) + 1);
-}
-
-/** Records a sandbox's option(s) for one filter into `counts` (excluding `"all"`, which is tracked as a plain count). */
+/** Counts a sandbox under its options of one filter. "All" is every one there is, and no option of its own. */
 function countOption(box: Sandbox, key: SandboxFilterKey, now: number, counts: Map<string, number>): void {
+	const count = (option: string | undefined) => {
+		if (option !== undefined && option !== "all") counts.set(option, (counts.get(option) ?? 0) + 1);
+	};
 	switch (key) {
 		case "state":
-			bump(counts, stateBucket(box.state));
-			return;
+			return count(stateBucket(box.state));
 		case "snapshot":
-			bump(counts, snapshotBucket(box, now));
-			return;
+			return count(snapshotBucket(box, now));
 		case "type":
-			bump(counts, box.kind);
-			return;
+			return count(box.kind);
 		case "creator":
-			bump(counts, box.creator?.id);
-			return;
+			return count(box.creator?.id);
 		case "pool":
-			bump(counts, box.poolId);
-			return;
+			return count(box.poolId);
 		case "host":
-			bump(counts, box.hostId);
-			return;
-		case "label": {
-			const labels = labelsOf(box);
-			for (let i = 0; i < labels.length; i++) bump(counts, labels[i]);
-			return;
-		}
+			return count(box.hostId);
+		case "label":
+			for (const label of labelsOf(box)) count(label);
 	}
 }
 
@@ -234,130 +223,55 @@ export function filterCounts<K extends SandboxFilterKey>(
 			? matched
 			: sandboxesShown(sandboxes, { ...filters, [key]: "all" }, now);
 	const counts = new Map<string, number>([["all", left.length]]);
-	for (let i = 0; i < left.length; i++) countOption(left[i]!, key, now, counts);
+	for (const box of left) countOption(box, key, now, counts);
 	return new Map(options.map((option) => [option.value, counts.get(option.value) ?? 0]));
 }
 
-/**
- * Counts every requested filter's options in a single pass over `sandboxes` (or `matched` when none of the requested
- * filters is active), matching `filterCounts` for each filter without rescanning per filter.
- */
+/** A filter to count, by its options. */
+interface Counted {
+	readonly key: SandboxFilterKey;
+	readonly options: readonly { readonly value: string }[];
+}
+
+/** `filterCounts` of several filters at once, going over the sandboxes once. */
 export function allFilterCounts(
 	sandboxes: readonly Sandbox[],
 	filters: SandboxFilters,
-	requested: readonly { readonly key: SandboxFilterKey; readonly options: readonly { readonly value: string }[] }[],
+	requested: readonly Counted[],
 	now: number,
-	/** Pre-computed `sandboxesShown(sandboxes, filters, now)`, reused when none of `requested` is active. */
+	/** What the filters and the search leave, where the caller has it: all there is to count when none of these is set. */
 	matched?: readonly Sandbox[],
 ): ReadonlyMap<SandboxFilterKey, ReadonlyMap<string, number>> {
-	if (requested.length === 0) return new Map();
-
-	let stateCounts: Map<string, number> | undefined;
-	let snapshotCounts: Map<string, number> | undefined;
-	let typeCounts: Map<string, number> | undefined;
-	let creatorCounts: Map<string, number> | undefined;
-	let poolCounts: Map<string, number> | undefined;
-	let hostCounts: Map<string, number> | undefined;
-	let labelCounts: Map<string, number> | undefined;
-	const byKey = new Map<SandboxFilterKey, Map<string, number>>();
-	const totals = new Map<SandboxFilterKey, number>();
-
-	for (let i = 0; i < requested.length; i++) {
-		const { key } = requested[i]!;
-		const map = new Map<string, number>();
-		byKey.set(key, map);
-		totals.set(key, 0);
-		switch (key) {
-			case "state":
-				stateCounts = map;
-				break;
-			case "snapshot":
-				snapshotCounts = map;
-				break;
-			case "type":
-				typeCounts = map;
-				break;
-			case "creator":
-				creatorCounts = map;
-				break;
-			case "pool":
-				poolCounts = map;
-				break;
-			case "host":
-				hostCounts = map;
-				break;
-			case "label":
-				labelCounts = map;
-				break;
+	const counts = new Map(requested.map(({ key }) => [key, new Map<string, number>()]));
+	/** How many pass every filter, and by filter, how many pass every other but not it. */
+	let pass = 0;
+	const failOnly = new Map<SandboxFilterKey, number>();
+	const isSet = (key: SandboxFilterKey) => (filters[key] ?? "all") !== "all";
+	const spares = matched !== undefined && !requested.some(({ key }) => isSet(key));
+	const set = spares ? [] : FILTER_KEYS.filter(isSet);
+	const needle = spares ? "" : filters.search.trim().toLowerCase();
+	for (const box of spares ? matched : sandboxes) {
+		if (!matchesNeedle(box, needle)) continue;
+		const fails = set.filter((key) => !matchesFilter(box, key, filters[key] ?? "all", now));
+		// One that fails a filter counts for that one alone, which is counted as if it weren't set; two, for none.
+		const [failed, another] = fails;
+		if (another !== undefined) continue;
+		if (failed === undefined) {
+			pass += 1;
+			for (const [key, of] of counts) countOption(box, key, now, of);
+		} else {
+			failOnly.set(failed, (failOnly.get(failed) ?? 0) + 1);
+			const of = counts.get(failed);
+			if (of !== undefined) countOption(box, failed, now, of);
 		}
 	}
-
-	const countAll = (box: Sandbox) => {
-		if (stateCounts !== undefined) bump(stateCounts, stateBucket(box.state));
-		if (snapshotCounts !== undefined) bump(snapshotCounts, snapshotBucket(box, now));
-		if (typeCounts !== undefined) bump(typeCounts, box.kind);
-		if (creatorCounts !== undefined) bump(creatorCounts, box.creator?.id);
-		if (poolCounts !== undefined) bump(poolCounts, box.poolId);
-		if (hostCounts !== undefined) bump(hostCounts, box.hostId);
-		if (labelCounts !== undefined) {
-			const labels = labelsOf(box);
-			for (let j = 0; j < labels.length; j++) bump(labelCounts, labels[j]);
-		}
-	};
-
-	let allMatched = 0;
-	const noneRequestedActive = matched !== undefined && requested.every(({ key }) => (filters[key] ?? "all") === "all");
-	if (noneRequestedActive) {
-		allMatched = matched.length;
-		for (let i = 0; i < matched.length; i++) countAll(matched[i]!);
-	} else {
-		const needle = filters.search.trim().toLowerCase();
-		const activeKeys: SandboxFilterKey[] = [];
-		const activeVals: string[] = [];
-		for (let i = 0; i < FILTER_KEYS.length; i++) {
-			const key = FILTER_KEYS[i]!;
-			const value = filters[key] ?? "all";
-			if (value !== "all") {
-				activeKeys.push(key);
-				activeVals.push(value);
-			}
-		}
-		const activeLen = activeKeys.length;
-		for (let i = 0; i < sandboxes.length; i++) {
-			const box = sandboxes[i]!;
-			if (needle !== "" && !matchesNeedle(box, needle)) continue;
-			let missed: SandboxFilterKey | undefined;
-			let tooMany = false;
-			for (let j = 0; j < activeLen; j++) {
-				if (matchesFilter(box, activeKeys[j]!, activeVals[j]!, now)) continue;
-				if (missed !== undefined) {
-					tooMany = true;
-					break;
-				}
-				missed = activeKeys[j]!;
-			}
-			if (tooMany) continue;
-			if (missed !== undefined) {
-				const counts = byKey.get(missed);
-				if (counts !== undefined) {
-					totals.set(missed, (totals.get(missed) ?? 0) + 1);
-					countOption(box, missed, now, counts);
-				}
-			} else {
-				allMatched++;
-				countAll(box);
-			}
-		}
-	}
-
-	const result = new Map<SandboxFilterKey, ReadonlyMap<string, number>>();
-	for (let i = 0; i < requested.length; i++) {
-		const { key, options } = requested[i]!;
-		const counts = byKey.get(key)!;
-		counts.set("all", allMatched + (totals.get(key) ?? 0));
-		result.set(key, new Map(options.map((option) => [option.value, counts.get(option.value) ?? 0])));
-	}
-	return result;
+	return new Map(
+		requested.map(({ key, options }) => {
+			const all = pass + (failOnly.get(key) ?? 0);
+			const of = counts.get(key);
+			return [key, new Map(options.map(({ value }) => [value, value === "all" ? all : (of?.get(value) ?? 0)]))];
+		}),
+	);
 }
 
 /** Each filter's name in the address. */
