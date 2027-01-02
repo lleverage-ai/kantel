@@ -509,7 +509,7 @@ func (m *Manager) Usage() (memoryMiB int64, running int, stopped int) {
 			stopped++
 		}
 	}
-	memoryMiB = int64(len(m.runtimes)) * int64(m.cfg.MemoryMiB)
+	memoryMiB = int64(len(m.runtimes))*int64(m.cfg.MemoryMiB) + m.ending.MemoryMiB()
 	return
 }
 

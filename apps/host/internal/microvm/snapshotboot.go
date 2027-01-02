@@ -44,8 +44,10 @@ func (m *Manager) bootSnapshot(ctx context.Context, b snapshotBoot) (timings, *p
 	t := timings{}
 	start := time.Now()
 	building := b.dir + ".building"
-	// A boot this run abandoned may still have its VM: its PID file goes with the directory.
-	fc.KillLeftover(filepath.Join(building, "vm"))
+	// An earlier boot's VM may still be there, working in the directory this one would remove.
+	if err := m.stillEnding(filepath.Join(building, "vm")); err != nil {
+		return nil, nil, "", err
+	}
 	_ = os.RemoveAll(building)
 	defer os.RemoveAll(building)
 	vm := filepath.Join(building, "vm")

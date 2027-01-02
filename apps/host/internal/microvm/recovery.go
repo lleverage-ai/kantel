@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +24,8 @@ import (
 type leftovers struct {
 	sandboxes []leftover[meta]
 	snapshots []leftover[snapshotMeta]
+	// vms are the processes still at work there, which endLeft ends.
+	vms *fc.Processes
 }
 
 // leftover is a directory of them. err is why its record wasn't read: fs.ErrNotExist (bare) where it has none, and any
@@ -42,13 +45,52 @@ func (l leftover[T]) bare() bool { return errors.Is(l.err, os.ErrNotExist) }
 // unread is one whose record is there and can't be read, which is never taken for one that has none.
 func (l leftover[T]) unread() bool { return l.err != nil && !l.bare() }
 
-// findLeftovers reads them. A directory it can't list is an error: what it can't see there may run, or be in use.
+// findLeftovers reads them. A directory it can't list is an error, as is a VM's process it can't look at: what it can't see
+// there may run, or be in use.
 func (m *Manager) findLeftovers() (leftovers, error) {
 	var left leftovers
-	var err, snapshotsErr error
+	var err, snapshotsErr, vmsErr error
 	left.sandboxes, err = leftoversIn(filepath.Join(m.cfg.Root, "sandboxes"), readRecord)
 	left.snapshots, snapshotsErr = leftoversIn(filepath.Join(m.cfg.Root, "snapshots"), readSnapshotRecord)
-	return left, errors.Join(err, snapshotsErr)
+	left.vms, vmsErr = fc.ReadProcesses(m.cfg.Root)
+	return left, errors.Join(err, snapshotsErr, vmsErr)
+}
+
+// endLeft ends what the previous run left running in the VM directory vm, and runs then once it has gone: before it
+// answers, or, where it hasn't gone in time, whenever it does. Until then its memory is counted as used (fc.Ending), and so
+// are its network slots: slot, the one its record names (0: none), and that of the device it has open. Every VM a start ends
+// is ended here, and what was its own removed in then, never beside it.
+func (m *Manager) endLeft(vms *fc.Processes, vm string, slot int, then func()) {
+	m.end(vm, vms.In(vm), slot, then)
+}
+
+func (m *Manager) end(vm string, left []fc.Left, slot int, then func()) {
+	var held []int
+	if netm := m.cfg.Network; netm != nil {
+		slots := []int{slot}
+		for _, l := range left {
+			for _, tap := range l.Taps {
+				slots = append(slots, netm.SlotOfTap(tap))
+			}
+		}
+		// One a sandbox adopted running has (a record of it gone stale) isn't held, nor removed.
+		held = slices.DeleteFunc(slots, func(slot int) bool { return !netm.Hold(slot) })
+	}
+	m.ending.End(vm, left, func() {
+		for _, slot := range held {
+			m.cfg.Network.Remove(m.cfg.Network.LinkFor(slot, network.EgressNone))
+		}
+		then()
+	})
+}
+
+// endStrays ends the VMs of the previous run whose directories are gone: one deleted while its process was still going, which
+// a host from before it was waited for did.
+func (m *Manager) endStrays(vms *fc.Processes) {
+	for _, l := range vms.Strays() {
+		m.log.Warn("ending a VM the host's previous run left, whose directory is gone", "dir", l.Dir)
+		m.end(l.Dir, []fc.Left{l}, 0, func() {})
+	}
 }
 
 func leftoversIn[T any](root string, read func(dir string) (T, error)) ([]leftover[T], error) {
@@ -80,10 +122,10 @@ type foundRunning struct {
 // adopt picks up the sandboxes a previous run of the host left: running VMs whose Firecracker is still alive keep
 // running, and are taken on before any other is ended; the rest are stopped. Creates it left unfinished (starting) aren't
 // sandboxes: reapInterruptedCreates ends them.
-func (m *Manager) adopt(left []leftover[meta]) {
+func (m *Manager) adopt(left leftovers) {
 	var adopted []foundRunning
 	var stopped []*sandbox
-	for _, l := range left {
+	for _, l := range left.sandboxes {
 		if l.err != nil || l.rec.State == proto.StateStarting {
 			continue
 		}
@@ -92,6 +134,7 @@ func (m *Manager) adopt(left []leftover[meta]) {
 		s.healthAt = s.meta.HealthAt
 		if s.meta.State == proto.StateRunning {
 			if machine, err := fc.Attach(s.vmDir(), s.meta.Pid); err == nil {
+				machine.Ending = m.ending
 				adopted = append(adopted, foundRunning{s, machine})
 				continue
 			}
@@ -124,7 +167,7 @@ func (m *Manager) adopt(left []leftover[meta]) {
 	}
 	// One that isn't taken over, such as one whose start the restart cut short, doesn't run on with nothing to see it.
 	for _, s := range stopped {
-		fc.KillLeftover(s.vmDir())
+		m.endLeft(left.vms, s.vmDir(), 0, func() {})
 	}
 }
 
@@ -293,78 +336,60 @@ func (m *Manager) askPaused(ctx context.Context, s *sandbox, machine *fc.Machine
 	}
 }
 
-// adoptedSlots are the network slots of the sandboxes adopt found running.
-func (m *Manager) adoptedSlots() map[int]bool {
-	adopted := map[int]bool{}
-	for _, s := range m.sandboxes {
-		if s.link != nil {
-			adopted[s.link.Slot] = true
-		}
-	}
-	return adopted
-}
-
-// removeLeftoverLink removes the link a machine a previous run of the host left had in slot, unless a sandbox adopted
-// running has that slot (a record of it gone stale).
-func (m *Manager) removeLeftoverLink(slot int, adopted map[int]bool) {
-	if slot > 0 && !adopted[slot] && m.cfg.Network != nil {
-		m.cfg.Network.Remove(m.cfg.Network.LinkFor(slot, network.EgressNone))
-	}
-}
-
 // reapInterruptedBuilds ends the snapshot boots (size templates' and template builds') a previous run of the host left
 // running in their building directories, when it stopped without ending them (a crash, or an update's exit): each
-// Firecracker is killed and gone before New returns, its link is removed, and its building directory with it, so
-// none of their memory, disk or network slots is in use, unaccounted, once the tier takes work. Their builds failed
+// Firecracker is ended, and its link and building directory removed once it has gone (endLeft), so none of their memory,
+// disk or network slots is in use, unaccounted, once the tier takes work. Their builds failed
 // with the run; a retry builds again. Finished snapshots and running sandboxes (adopted already) are left as they are.
 // The helper containers of root filesystems being made go the same way (rootfsBuilder.reap).
-func (m *Manager) reapInterruptedBuilds() {
-	adopted := m.adoptedSlots()
+func (m *Manager) reapInterruptedBuilds(vms *fc.Processes) {
 	var dirs []string
 	for _, parent := range []string{"templates", templateSnapshotsDir} {
 		found, _ := filepath.Glob(filepath.Join(m.cfg.Root, parent, "*.building"))
 		dirs = append(dirs, found...)
 	}
 	for _, dir := range dirs {
-		fc.KillLeftover(filepath.Join(dir, "vm"))
-		raw, err := os.ReadFile(filepath.Join(dir, buildSlotFile))
-		slot, convErr := strconv.Atoi(strings.TrimSpace(string(raw)))
-		if err == nil && convErr == nil {
-			m.removeLeftoverLink(slot, adopted)
-		}
-		if err := os.RemoveAll(dir); err != nil {
-			m.log.Warn("interrupted build's directory", "dir", dir, "error", err)
-			continue
-		}
-		m.log.Info("ended a snapshot boot the host's previous run left", "dir", dir)
+		m.endLeft(vms, filepath.Join(dir, "vm"), buildSlot(dir), func() {
+			if err := os.RemoveAll(dir); err != nil {
+				m.log.Warn("interrupted build's directory", "dir", dir, "error", err)
+				return
+			}
+			m.log.Info("ended a snapshot boot the host's previous run left", "dir", dir)
+		})
 	}
-	m.reapInterruptedBuilders(adopted)
+	m.reapInterruptedBuilders(vms)
 	if m.tpl != nil {
 		m.tpl.rootfs.reap()
 	}
 }
 
+// buildSlot is the network slot recorded in a build's directory (buildSlotFile), 0 for none.
+func buildSlot(dir string) int {
+	raw, _ := os.ReadFile(filepath.Join(dir, buildSlotFile))
+	slot, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
+	return slot
+}
+
 // reapInterruptedCreates ends the creates a previous run of the host left unfinished when it stopped (a crash, or an
 // update's exit) while their machine started or ran its template's setup, which can take many minutes: each sandbox
-// recorded as starting (startMachine records it before its machine starts) has its Firecracker killed and gone, its
-// link removed, and its directory with them, before New returns, so none of its memory, disk or network slot is in
-// use, unaccounted, once the tier takes work. It isn't adopted as a sandbox, since its setup may have run only in
+// recorded as starting (startMachine records it before its machine starts) has its Firecracker ended, and its link and
+// directory removed once that has gone (endLeft), so none of its memory, disk or network slot is in use, unaccounted,
+// once the tier takes work. It isn't adopted as a sandbox, since its setup may have run only in
 // part: its create failed with the run, as one that fails does, so the host doesn't have it and a retry of the create
 // (the control plane's, from the sandbox's saved recipe) makes it again under the same ID.
-func (m *Manager) reapInterruptedCreates(left []leftover[meta]) {
-	adopted := m.adoptedSlots()
-	for _, l := range left {
+func (m *Manager) reapInterruptedCreates(left leftovers) {
+	for _, l := range left.sandboxes {
 		dir, started := l.dir, l.rec
 		if l.err != nil || started.State != proto.StateStarting {
 			continue
 		}
-		fc.KillLeftover(filepath.Join(dir, "vm"))
-		m.removeLeftoverLink(started.Slot, adopted)
-		if err := os.RemoveAll(dir); err != nil {
-			m.log.Warn("interrupted create's directory", "dir", dir, "error", err)
-			continue
-		}
-		m.log.Info("ended a create the host's previous run left unfinished", "sandbox", started.ID)
+		m.endLeft(left.vms, filepath.Join(dir, "vm"), started.Slot, func() {
+			if err := os.RemoveAll(dir); err != nil {
+				m.log.Warn("interrupted create's directory", "dir", dir, "error", err)
+				return
+			}
+			m.log.Info("ended a create the host's previous run left unfinished", "sandbox", started.ID)
+		})
 	}
 }
 
@@ -375,13 +400,12 @@ func (m *Manager) reapInterruptedCreates(left []leftover[meta]) {
 // whose meta.json is there but can't be read is left (endUnread). Only at startup, when no create or snapshot
 // is under way, and only directories directly under sandboxes/ and snapshots/: their contents are removed without
 // following links (a sandbox's root filesystem and bundle drives, a snapshot's spooled memory), and a sandbox's
-// Firecracker, if one was launched, is ended first. Its network link, made before its record, is the one thing left:
-// the slot is known only from that record.
+// Firecracker, if one was launched, is ended first. Its network link, made before its record, is the one thing left where
+// its VM hadn't opened it yet: the slot is known only from that record.
 func (m *Manager) reapUnpublished(left leftovers) {
 	for _, l := range left.sandboxes {
 		if l.own && l.bare() {
-			fc.KillLeftover(filepath.Join(l.dir, "vm"))
-			m.removeUnpublished(l.dir)
+			m.endLeft(left.vms, filepath.Join(l.dir, "vm"), 0, func() { m.removeUnpublished(l.dir) })
 		}
 	}
 	for _, l := range left.snapshots {
@@ -404,7 +428,8 @@ func (m *Manager) removeUnpublished(dir string) {
 // memory each has: all at once and each as a cold stop does, its guest's writes on its disk first, where it answers.
 // Nothing of them is deleted, nor of a snapshot whose record can't be read: records are written durably now, but an older
 // host's could be torn, and that directory may hold a sandbox's only disk. It touches nothing another step of the start
-// does, and answers the wait for the last of them to have gone, before which nothing may be given a slot or memory.
+// does, and answers the wait for the last of them to have gone, or be counted until it has (endLeft), before which nothing
+// may be given a slot or memory.
 func (m *Manager) endUnread(left leftovers) (gone func()) {
 	kept := func(dir string, err error) {
 		m.log.Warn("a record that can't be read; leaving its directory for an operator", "dir", dir, "bytes", dirUsage(dir), "error", err)
@@ -427,7 +452,7 @@ func (m *Manager) endUnread(left leftovers) (gone func()) {
 			ctx, cancel := context.WithTimeout(context.Background(), stopSyncTimeout)
 			defer cancel()
 			_ = guest.Sync(ctx)
-			fc.KillLeftover(vm)
+			m.endLeft(left.vms, vm, 0, func() {})
 		})
 	}
 	return ending.Wait

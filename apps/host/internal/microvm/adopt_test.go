@@ -69,7 +69,7 @@ func leftOn(t *testing.T, m *Manager) leftovers {
 // adoptAll has m take on the sandboxes a run before it left.
 func adoptAll(t *testing.T, m *Manager) {
 	t.Helper()
-	m.adopt(leftOn(t, m).sandboxes)
+	m.adopt(leftOn(t, m))
 }
 
 func dryNetwork(t *testing.T) *network.Manager {

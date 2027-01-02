@@ -55,7 +55,7 @@ func (m *Manager) cid() uint32 { return m.nextCID.Add(1) }
 
 // launch starts a VM's Firecracker in vm. from says the files it is to boot (Images) or restore from (Snapshot).
 func (m *Manager) launch(ctx context.Context, vm string, from fc.LaunchConfig) (*fc.Machine, error) {
-	from.Binary, from.Dir, from.Confine, from.Tap = m.cfg.Firecracker, vm, m.cfg.Confine, true
+	from.Binary, from.Dir, from.Confine, from.Tap, from.Ending = m.cfg.Firecracker, vm, m.cfg.Confine, true, m.ending
 	return fc.Launch(ctx, from)
 }
 
