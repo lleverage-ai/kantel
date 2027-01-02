@@ -57,6 +57,8 @@ export interface FileOpenParams {
 	readonly op: "read" | "write";
 	/** For a write: the file's permissions, such as 0o644. */
 	readonly mode?: number;
+	/** For a write: only where nothing is (`HostFileOpen.ifAbsent`). */
+	readonly ifAbsent?: boolean;
 }
 
 /** Kantel's end of a file stream: a port stream, and what a write needs on top. */

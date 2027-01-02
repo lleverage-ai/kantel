@@ -97,6 +97,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /disk/trim", s.trimDisk)
 	mux.HandleFunc("GET /files", s.readFile)
 	mux.HandleFunc("PUT /files", s.writeFile)
+	mux.HandleFunc("PUT /files/new", s.writeNewFile)
 	mux.HandleFunc("DELETE /files", s.deleteFile)
 	mux.HandleFunc("GET /files/list", s.listFiles)
 	mux.HandleFunc("POST /files/extract", s.extractArchive)

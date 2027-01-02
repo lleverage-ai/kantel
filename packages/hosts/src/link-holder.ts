@@ -219,14 +219,21 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 		return { stream: await hub.openPort(hostId, sandboxId, port, acks === true ? { ...sink, acks } : sink, opening) };
 	};
 
+	/** Refuses what is sent by what the host said on `link` once it has another: that may be another version's. */
+	const requireLink = (link: Link) => {
+		if (current === link) return;
+		throw new HostCallError(
+			{ code: "unavailable", message: `Host ${hostId} is not connected` },
+			{ disconnected: true },
+		);
+	};
+
 	/** The functions the control plane reaches the link by, for as long as `link` is the host's. */
 	const functionsOf = (link: Link): HeldLink => ({
 		call: callOver(
-			(method, params, callOptions) => {
-				// Decided by what the host said on this link: its next one may be another version's.
-				if (current === link) return hub.call(hostId, method, params, callOptions);
-				const message = `Host ${hostId} is not connected`;
-				return Promise.reject(new HostCallError({ code: "unavailable", message }, { disconnected: true }));
+			async (method, params, callOptions) => {
+				requireLink(link);
+				return hub.call(hostId, method, params, callOptions);
 			},
 			// What the host said before its answer is said before it: a `deleted` event, before the delete's.
 			() => link.pump.flushed(),
@@ -272,6 +279,7 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 				},
 			};
 			try {
+				requireLink(link);
 				const opening = openHere(what, sink, timeoutMs > 0 ? { timeoutMs } : {});
 				// Cut while it was opening: closed if it opens yet.
 				opening.then(

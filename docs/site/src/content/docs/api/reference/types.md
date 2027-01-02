@@ -1079,6 +1079,7 @@ A short-lived URL for one file of one sandbox, streamed to or from the sandbox's
 | `method` | `"GET"` or `"PUT"` | yes | `GET` downloads the file. `PUT` uploads the request's raw body as the file. |
 | `path` | string | yes | The absolute path the URL is bound to. |
 | `mode` | string | no | The `mode` an upload was asked for with, such as `0755`. Absent from a Kantel from before it took one, whose upload would be `0644`. |
+| `ifAbsent` | boolean | no | True where an upload was asked for with `ifAbsent`. Absent from a Kantel from before it took that, whose upload would replace what is there. |
 | `expiresAt` | integer | yes | Epoch milliseconds, UTC. |
 
 ### FileUrlBody
@@ -3125,6 +3126,7 @@ The microVM to make: `size` or `resources`, and `from`, as a create takes them. 
 | `path` | string | yes | An absolute path, or one relative to a microVM's `/home/user` or an isolate's `/workspace`. (at most 4096 characters) |
 | `ttlSeconds` | integer | no | How long the URL may be used: default 900 (15 minutes), at most 3600. (minimum 1, maximum 3600) |
 | `mode` | string | no | The file's octal permissions, such as `0755` (default `0644`); not `0000`. |
+| `ifAbsent` | boolean | no | The upload writes only where nothing is, as `createFile` does: one that finds something there is `conflict`, asked as it begins and again as the file is put in place. `not_supported` where the sandbox's host or image is too old. The answer says it was heeded. |
 
 ### UsageSparklines
 

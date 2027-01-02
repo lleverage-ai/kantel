@@ -135,8 +135,15 @@ export interface SandboxBackend {
 		 * the path already leaves the file as it is, and answers as if it had written it. One from before it writes it again.
 		 * `base64`: canonical standard base64 of `content` already validated by the caller, so a host backend can pass it
 		 * straight through without re-encoding.
+		 * `ifAbsent`: only where nothing is, decided as the file is put in place. A file or a link there is refused with
+		 * `fileThere`, a directory `conflict`; `not_supported`, with nothing written, where the sandbox's host can't.
 		 */
-		options?: { readonly fence?: number; readonly piece?: string; readonly base64?: string },
+		options?: {
+			readonly fence?: number;
+			readonly piece?: string;
+			readonly base64?: string;
+			readonly ifAbsent?: boolean;
+		},
 	): Promise<BackendFileEntry>;
 	/** Deletes a file, or a directory and everything in it. */
 	deleteFile(sandboxId: string, path: string): Promise<void>;

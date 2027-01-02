@@ -52,11 +52,36 @@ export const writeFile = defineRoute({
 	path: "/sandboxes/{sandboxId}/files",
 	tag: "files",
 	summary: "Write a file",
-	description: describe("Writes a file, making its directories, replacing what was there.", scope("files")),
+	description: describe(
+		"Writes a file, making its directories, replacing what was there. `createFile` writes one only where nothing is.",
+		scope("files"),
+	),
 	params: SandboxPath,
 	body: WriteFileBody,
 	answer: { status: 200, description: "The file written.", schema: FileEntry },
 	errors: ["invalid", "forbidden", "not_found", "conflict"],
+});
+
+// A route of its own, and not a field of a write: a Kantel from before it refuses it, where it would drop a field it
+// doesn't know and replace what is there.
+export const createFile = defineRoute({
+	operationId: "createFile",
+	method: "POST",
+	path: "/sandboxes/{sandboxId}/files",
+	tag: "files",
+	summary: "Create a file",
+	description: describe(
+		"Writes a file only where nothing is, making its directories: decided in one step as the file is put in place, so",
+		"of several at once one is made. What is there stays, and the call is `conflict`: with `details.reason`",
+		"`file_exists` for a file or a symbolic link (wherever it leads), and without it for a directory. `not_supported`,",
+		"with nothing written, where the sandbox's host or image is too old. A Kantel from before this call answers 405,",
+		"with nothing written.",
+		scope("files"),
+	),
+	params: SandboxPath,
+	body: WriteFileBody,
+	answer: { status: 201, description: "The file written.", schema: FileEntry },
+	errors: ["invalid", "forbidden", "not_found", "conflict", "not_supported"],
 });
 
 export const deleteFile = defineRoute({
@@ -94,7 +119,7 @@ export const createUploadUrl = defineRoute({
 	description: describe(
 		"A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request",
 		"body, of any size, with no `Authorization` header; the answer is `{ path, size }`, with the `mode` it was given if you asked for one. Missing directories are made, and a file already there is replaced only once the upload",
-		"is complete. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only",
+		"is complete, or with `ifAbsent` not at all. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only",
 		"mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret. A proxy in",
 		"front of Kantel may take less in one request than your file: send it in parts (`writeFilePart`) then.",
 		STREAMED,
@@ -215,6 +240,7 @@ export const abortFileParts = defineRoute({
 export const fileRoutes = {
 	readFile,
 	writeFile,
+	createFile,
 	deleteFile,
 	listFiles,
 	writeFilePart,

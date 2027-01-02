@@ -368,7 +368,7 @@ func TestWhatIsForOnePlacementNeverReachesAnothersMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	made("adm_2")
-	if err := picked.WriteFile(ctx, "/tmp/a", []byte("a"), 0o600); err == nil {
+	if err := picked.WriteFile(ctx, "/tmp/a", []byte("a"), 0o600, false); err == nil {
 		t.Error("a write whose guest was picked before the delete went in")
 	}
 	for name, call := range calls {

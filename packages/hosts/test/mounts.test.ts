@@ -749,6 +749,43 @@ describe("the backend's file streams", () => {
 		expect(await other.backend.fileStreams.available("sbx_isolate")).toBe(false);
 	});
 
+	it("write only where nothing is as the host says, and send none to one that would replace what is there", async () => {
+		const { host, hostId, backend, connect } = await setup([HOST_FEATURES.fileStreams, HOST_FEATURES.fileIfAbsent]);
+		await connect();
+		await backend.create(spec("sbx_one", hostId));
+		const put = (on: SandboxBackend) => on.writeFile("sbx_one", "/a", encode("x"), undefined, { ifAbsent: true });
+		const stream = (on: typeof backend, body = streamOf("x")) =>
+			on.fileStreams.write("sbx_one", "/a", body, undefined, undefined, true);
+		const asked = (of: typeof host) =>
+			of.calls
+				.filter(({ method }) => method === "sandbox.files.write" || method === "sandbox.files.open")
+				.map(({ params }) => (params as { ifAbsent?: boolean }).ifAbsent);
+		expect(await backend.fileStreams.available("sbx_one", true)).toBe(true);
+		await put(backend);
+		await stream(backend);
+		expect(asked(host)).toEqual([true, true]);
+
+		const there = { code: "conflict", message: "there is already a file at /a", details: { reason: "file_exists" } };
+		host.refuse = (method) =>
+			method === "sandbox.files.write" ? { code: "exists", message: "there is already a file at /a" } : undefined;
+		expect(await failure(put(backend))).toMatchObject(there);
+		// Said while the body is still to come: no more of it is waited for.
+		const held = new ReadableStream<Uint8Array>({ pull: () => new Promise(() => undefined) });
+		const streamed = failure(stream(backend, held));
+		await vi.waitFor(() => expect(asked(host)).toHaveLength(4));
+		const opened = host.calls.at(-1)?.params as unknown as HostFileOpen;
+		host.send({ type: "stream.close", stream: opened.stream, reason: "error exists: there is already a file at /a" });
+		expect(await streamed).toMatchObject(there);
+
+		const older = await setup([HOST_FEATURES.fileStreams]);
+		await older.connect();
+		await older.backend.create(spec("sbx_one", older.hostId));
+		expect(await older.backend.fileStreams.available("sbx_one", true)).toBe(false);
+		expect((await failure(put(older.backend))).code).toBe("not_supported");
+		expect((await failure(stream(older.backend))).code).toBe("not_supported");
+		expect(asked(older.host)).toEqual([]);
+	});
+
 	it("leave a write the host's message limit can't hold unsent, refused, and send one that fits", async () => {
 		const { host, hostId, backend, connect } = await setup();
 		await connect();
@@ -1174,6 +1211,12 @@ describe("fileStreamEnd", () => {
 		expect(fileStreamEnd("ok 12")).toEqual({ size: 12 });
 		const notFound = fileStreamEnd("error not_found: no such file");
 		expect(isKantelError(notFound, "not_found") && notFound.message).toBe("no such file");
+		// The host's own codes, as the answer to a call has them.
+		expect(fileStreamEnd("error unsupported: too old")).toMatchObject({ code: "not_supported", message: "too old" });
+		const there = { code: "conflict", message: "one is there", details: { reason: "file_exists" } };
+		expect(fileStreamEnd("error exists: one is there")).toMatchObject(there);
+		const folder = fileStreamEnd("error conflict: /a is a directory");
+		expect(isKantelError(folder, "conflict") && folder.details).toBeUndefined();
 		expect(isKantelError(fileStreamEnd("error eio: bad"), "unavailable")).toBe(true);
 		expect(isKantelError(fileStreamEnd("the host disconnected"), "unavailable")).toBe(true);
 		expect(isKantelError(fileStreamEnd("closed by the sandbox"), "unavailable")).toBe(true);

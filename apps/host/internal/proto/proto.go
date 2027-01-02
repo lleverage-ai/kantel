@@ -77,9 +77,11 @@ type Message struct {
 
 // Error codes a call can fail with.
 const (
-	ErrNotFound    = "not_found"
-	ErrInvalid     = "invalid"
-	ErrConflict    = "conflict"
+	ErrNotFound = "not_found"
+	ErrInvalid  = "invalid"
+	ErrConflict = "conflict"
+	// ErrExists answers a write that was only to be made where nothing is (FileParams.IfAbsent): a file or a link is there.
+	ErrExists      = "exists"
 	ErrCapacity    = "capacity"
 	ErrUnavailable = "unavailable"
 	ErrInternal    = "internal"

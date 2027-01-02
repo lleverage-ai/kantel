@@ -19,6 +19,11 @@ const FeatureFilesExtract = "files-extract"
 // its offsets into a staged file beside it, moved into place only once its size and SHA-256 are checked.
 const FeatureFileParts = "file-parts"
 
+// FeatureFileIfAbsent: a write (sandbox.files.write, and sandbox.files.open's) takes IfAbsent, putting its file in place
+// only where nothing is, in one step. A sandbox whose guest agent is from before it refuses such a write (ErrUnsupported)
+// with nothing written.
+const FeatureFileIfAbsent = "file-if-absent"
+
 // FileParams is sandbox.files.read/write/delete/list. Data is base64. A read with a Length reads at most that many
 // bytes from Offset (a ranged read); it answers a FileRead.
 type FileParams struct {
@@ -40,6 +45,10 @@ type FileParams struct {
 	// again, by whichever gateway, as it couldn't tell whether the first was made, it is answered as written and the file
 	// left as it is: the sandbox may have changed it since. A host from before it writes the file again.
 	Piece string `json:"piece,omitempty"`
+	// IfAbsent, for a write, leaves what is at Path, whatever it is and a link that leads nowhere too, and refuses the write:
+	// ErrExists for a file or a link, which a write without it would replace, and ErrConflict for a directory, which none
+	// would (FeatureFileIfAbsent).
+	IfAbsent bool `json:"ifAbsent,omitempty"`
 	// Admission, for a write, is the placement it is for (CreateParams.Admission): a microVM made for another, which has
 	// the sandbox's ID since, refuses it (conflict). Absent, whichever microVM has the ID takes it.
 	Admission string `json:"admission,omitempty"`
@@ -203,6 +212,8 @@ type FileOpenParams struct {
 	Op        string `json:"op"`
 	// Mode is a write's permissions, such as 0o644 (the default).
 	Mode uint32 `json:"mode,omitempty"`
+	// IfAbsent, on a write, is FileParams.IfAbsent: asked before any of the file is taken, and again as it is put in place.
+	IfAbsent bool `json:"ifAbsent,omitempty"`
 	// Acks, on a read, is Kantel acking what its reader takes (stream.ack): the host keeps within FileStreamWindowBytes
 	// of it. False (an older Kantel), the host sends as fast as it can.
 	Acks bool `json:"acks,omitempty"`

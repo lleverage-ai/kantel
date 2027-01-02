@@ -36,11 +36,31 @@ A file of up to 1 MiB, as UTF-8 text unless `encoding` asks for base64. A larger
 
 **Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found, `409` conflict. Each is an [ErrorBody](/api/reference/types/#errorbody).
 
+## Create a file
+
+`POST /v1/sandboxes/{sandboxId}/files` (SDK method `createFile`)
+
+Writes a file only where nothing is, making its directories: decided in one step as the file is put in place, so of several at once one is made. What is there stays, and the call is `conflict`: with `details.reason` `file_exists` for a file or a symbolic link (wherever it leads), and without it for a directory. `not_supported`, with nothing written, where the sandbox's host or image is too old. A Kantel from before this call answers 405, with nothing written. A key needs `files`.
+
+**Path parameters**
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `sandboxId` | string | yes | The sandbox's ID. |
+
+**Body**: [WriteFileBody](/api/reference/types/#writefilebody)
+
+**Answers**
+
+- `201`: [FileEntry](/api/reference/types/#fileentry) (`application/json`). The file written.
+
+**Errors**: `400` invalid, `401` unauthenticated, `403` forbidden, `404` not_found, `409` conflict, `501` not_supported. Each is an [ErrorBody](/api/reference/types/#errorbody).
+
 ## Write a file
 
 `PUT /v1/sandboxes/{sandboxId}/files` (SDK method `writeFile`)
 
-Writes a file, making its directories, replacing what was there. A key needs `files`.
+Writes a file, making its directories, replacing what was there. `createFile` writes one only where nothing is. A key needs `files`.
 
 **Path parameters**
 
@@ -181,7 +201,7 @@ Checks that the parts written come to `size` bytes with the SHA-256 `sha256`, th
 
 `POST /v1/sandboxes/{sandboxId}/files/upload-url` (SDK method `createUploadUrl`)
 
-A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request body, of any size, with no `Authorization` header; the answer is `{ path, size }`, with the `mode` it was given if you asked for one. Missing directories are made, and a file already there is replaced only once the upload is complete. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret. A proxy in front of Kantel may take less in one request than your file: send it in parts (`writeFilePart`) then. microVMs only: `not_supported` for an isolate, a stand-in sandbox, and one whose host is too old to stream files. A key needs `files`.
+A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request body, of any size, with no `Authorization` header; the answer is `{ path, size }`, with the `mode` it was given if you asked for one. Missing directories are made, and a file already there is replaced only once the upload is complete, or with `ifAbsent` not at all. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret. A proxy in front of Kantel may take less in one request than your file: send it in parts (`writeFilePart`) then. microVMs only: `not_supported` for an isolate, a stand-in sandbox, and one whose host is too old to stream files. A key needs `files`.
 
 **Path parameters**
 

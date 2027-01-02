@@ -69,6 +69,8 @@ export interface StoredFileUrl {
 	readonly grantee?: string;
 	/** An upload's permissions, where asked for: a gateway from before it was kept writes the file 0644. */
 	readonly mode?: number;
+	/** An upload's, where it is to replace nothing. Such a URL is kept where a gateway from before it finds none (`fileUrlId`). */
+	readonly ifAbsent?: true;
 }
 
 /** Mounts' bundles and bucket sources, and file URLs. */

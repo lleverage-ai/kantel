@@ -463,6 +463,12 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 				return local.call<T>(hostId, method, sent, callOptions);
 			});
 		},
+		// Here too: a hub whose host's link is held elsewhere sends the opening itself, and not by `call`.
+		async openFile(hostId, params, sink, opening) {
+			const features = local.features(hostId);
+			const sent = features === undefined ? params : fitted(hostId, features, HostMethods.fileOpen, params);
+			return local.openFile(hostId, sent as typeof params, sink, opening);
+		},
 	};
 	const returning = createReliableHub(cluster === undefined ? called : cluster.route(called), {
 		host: (hostId) => store.getHost(hostId),

@@ -4,8 +4,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostComputeLink } from "../src/compute-link.ts";
 import { createHeldHosts } from "../src/held-hosts.ts";
-import { createPump } from "../src/held-link.ts";
-import type { LinkHolderOptions } from "../src/link-holder.ts";
+import { createPump, type HeldLink } from "../src/held-link.ts";
+import type { HostSocket } from "../src/hub-connections.ts";
+import { createLinkHolder, type LinkHolderOptions } from "../src/link-holder.ts";
 import {
 	HOST_CLOSE_PROTOCOL,
 	HOST_CLOSE_REPLACED,
@@ -76,6 +77,46 @@ const acked = (host: FakeHost) =>
 const welcomes = (host: FakeHost) => host.sent.filter((message) => message.type === "welcome").length;
 const back = (service: HostsService, hostId: string) =>
 	vi.waitFor(() => expect(service.hub.connected(hostId)).toBe(true), { timeout: 5_000 });
+
+describe("a stream on its way to a held link", () => {
+	it("is refused once the host has another link, which may be another version's, and not opened on that", async () => {
+		// Each link of the host's, as the control plane was given it.
+		const links: HeldLink[] = [];
+		const holder = createLinkHolder({
+			hostId: "host_1",
+			log: () => undefined,
+			attach: async (_, link) => {
+				links.push(link);
+				const seat = {
+					fence: async () => undefined,
+					welcomed: async () => undefined,
+					say: async () => ({ taken: [], dropped: [] }),
+					ask: async () => ({ value: undefined }),
+					over: () => new Promise<never>(() => undefined),
+				};
+				return { welcome: { hostId: "host_1", heartbeatSeconds: 15 }, seat };
+			},
+		});
+		const front = { hub: { accept: (_: string, socket: HostSocket) => holder.accept(socket) } };
+		const connected = async (features: string[]) => {
+			const host = new FakeHost(front as unknown as HostsService, "host_1", features);
+			host.connect();
+			await vi.waitFor(() => expect(host.welcomed()).toBe(true));
+			return host;
+		};
+		const open = (link: HeldLink | undefined) =>
+			link?.open({ file: { sandboxId: "sbx_1", path: "/a", op: "write", ifAbsent: true } }, 0, async () => undefined);
+		const opens = (host: FakeHost) => host.calls.filter(({ method }) => method === HostMethods.fileOpen).length;
+
+		const host = await connected([HOST_FEATURES.fileIfAbsent]);
+		expect(await open(links[0])).toMatchObject({ value: {} });
+		expect(opens(host)).toBe(1);
+		const older = await connected([]);
+		// Sent by what the first link's host said, and come only now.
+		expect(await open(links[0])).toMatchObject({ error: { code: "unavailable", disconnected: true } });
+		expect([opens(host), opens(older)]).toEqual([1, 0]);
+	});
+});
 
 describe("the control plane reset under a held link", () => {
 	it("leaves the host and its clients' streams connected, and takes the host as it is now", async () => {

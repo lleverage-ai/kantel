@@ -39,6 +39,8 @@ export interface HostFileOpen {
 	readonly op: "read" | "write";
 	/** For a write: the file's permissions, such as 0o644 (the default). */
 	readonly mode?: number;
+	/** For a write: only where nothing is (`HOST_FEATURES.fileIfAbsent`), asked before the bytes and as they are put there. */
+	readonly ifAbsent?: boolean;
 	/**
 	 * For a read: Kantel acks what its reader takes (`stream.ack`), so the host stays within `FILE_STREAM_WINDOW_BYTES`
 	 * of it. Absent (an older Kantel), the host sends as fast as it can.

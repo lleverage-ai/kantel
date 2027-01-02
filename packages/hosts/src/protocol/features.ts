@@ -335,4 +335,11 @@ export const HOST_FEATURES = {
 	 * they go in the egress, which the host keeps on its disk.
 	 */
 	upstreamFetch: "upstream-fetch",
+	/**
+	 * `sandbox.files.write` and a `sandbox.files.open` to write take `ifAbsent`: the file is put in place only where
+	 * nothing is, in one step, and refused else (`HostErrorCode` `exists`, or `conflict` for a directory). A sandbox whose
+	 * guest agent is from before it is `unsupported`. A host without it would drop `ifAbsent` and replace what is there, so
+	 * it is never sent one (`needsOf`).
+	 */
+	fileIfAbsent: "file-if-absent",
 } as const;

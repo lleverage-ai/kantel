@@ -15,6 +15,12 @@ const CANT_STREAM = "This sandbox's files can't be streamed: use the file routes
 /** The permissions an upload was asked for with, as its URL's answer and its own say them: absent, they weren't heeded. */
 const modeSaid = (mode: number | undefined) => (mode === undefined ? {} : { mode: mode.toString(8).padStart(4, "0") });
 
+const CANT_KEEP =
+	"This sandbox's host can't stream a file only where there is none: create it with a file write (createFile), or look first";
+
+/** That an upload replaces nothing, as its URL's answer and its own say it: absent, it wasn't heeded. */
+const ifAbsentSaid = (ifAbsent: boolean) => (ifAbsent ? { ifAbsent: true as const } : {});
+
 const gone = () => new KantelError("not_found", "This file URL is unknown or has expired");
 
 /** How long what was asked of a URL's maker holds: a wait shorter than this is no wait. */
@@ -26,6 +32,16 @@ const ASKED_FOR_MS = 1_000;
  * included). Such a gateway finds nothing there and refuses the URL.
  */
 export const boundFileUrlId = (token: string): Promise<string> => sha256Hex(`bound:${token}`);
+
+/** How the token of an upload that replaces nothing starts. The rest of any token has no underscore. */
+const IF_ABSENT_TOKEN = "kfu_new_";
+
+/**
+ * Where a file URL is kept, by what its token says it is. An upload's that replaces nothing has an ID of its own, so a
+ * gateway from before those, which would replace the file, finds nothing there and refuses the URL.
+ */
+export const fileUrlId = (token: string): Promise<string> =>
+	token.startsWith(IF_ABSENT_TOKEN) ? sha256Hex(`if-absent:${token}`) : boundFileUrlId(token);
 
 /**
  * `body`, whose end comes only once `mayEnd` has let it: a write puts its file in place at its body's end
@@ -137,7 +153,7 @@ export function createFileUrls(deps: FileUrlsDeps) {
 	async function fileUrl(
 		principal: Principal,
 		sandboxId: string,
-		body: { readonly path: string; readonly ttlSeconds?: number; readonly mode?: string },
+		body: { readonly path: string; readonly ttlSeconds?: number; readonly mode?: string; readonly ifAbsent?: boolean },
 		method: "GET" | "PUT",
 		request: Request,
 	): Promise<computeSchema.FileUrl> {
@@ -147,8 +163,11 @@ export function createFileUrls(deps: FileUrlsDeps) {
 		const mode = fileMode(body.mode);
 		if (path === "/") throw new KantelError("invalid", "A file URL is for a file, not /");
 		if (method === "PUT") refuseInMount(running, path);
-		if (!(await backend.fileStreams?.available(running.id))) throw new KantelError("not_supported", CANT_STREAM);
-		const token = randomSecret("kfu_", 40);
+		const ifAbsent = body.ifAbsent === true;
+		if (!(await backend.fileStreams?.available(running.id, ifAbsent))) {
+			throw new KantelError("not_supported", ifAbsent ? CANT_KEEP : CANT_STREAM);
+		}
+		const token = randomSecret(ifAbsent ? IF_ABSENT_TOKEN : "kfu_", 40);
 		const at = now();
 		// Never past the personal token it was made with, which stops working then.
 		const expiresAt = Math.min(
@@ -158,7 +177,7 @@ export function createFileUrls(deps: FileUrlsDeps) {
 				: Number.POSITIVE_INFINITY,
 		);
 		await store.fileUrls.put({
-			id: await boundFileUrlId(token),
+			id: await fileUrlId(token),
 			sandboxId: running.id,
 			accountId: running.accountId,
 			path,
@@ -167,12 +186,14 @@ export function createFileUrls(deps: FileUrlsDeps) {
 			createdAt: at,
 			grantee: encodeGrantee(principal),
 			...(mode === undefined ? {} : { mode }),
+			...ifAbsentSaid(ifAbsent),
 		});
 		return {
 			url: `${deps.publicUrl(request)}${deps.apiBasePath}${FILE_URL_PATH}/${token}`,
 			method,
 			path,
 			...modeSaid(mode),
+			...ifAbsentSaid(ifAbsent),
 			expiresAt,
 		};
 	}
@@ -214,7 +235,7 @@ export function createFileUrls(deps: FileUrlsDeps) {
 		async serveFileUrl(token: string, request: Request): Promise<Response> {
 			// One bound to its maker first; else one made before they were, which lapses within its hour.
 			const grant =
-				(await store.fileUrls.get(await boundFileUrlId(token))) ?? (await store.fileUrls.get(await sha256Hex(token)));
+				(await store.fileUrls.get(await fileUrlId(token))) ?? (await store.fileUrls.get(await sha256Hex(token)));
 			if (grant === undefined) throw gone();
 			const read = await stillGood(grant);
 			const wants = request.method === "HEAD" ? "GET" : request.method;
@@ -244,14 +265,17 @@ export function createFileUrls(deps: FileUrlsDeps) {
 				// An upload goes on for as long as it keeps moving, so its maker is asked about again before it replaces
 				// anything, however soon that is. Not its URL's time, which is for beginning one.
 				const body = endingOnce(request.body, async () => void (await makerMay(grant)));
+				const ifAbsent = grant.ifAbsent === true;
 				const { size } = await offered(backend.fileStreams, CANT_STREAM).write(
 					sandbox.id,
 					grant.path,
 					body,
 					grant.mode,
 					request.signal,
+					ifAbsent,
 				);
-				return new Response(JSON.stringify({ path: grant.path, size, ...modeSaid(grant.mode) }), {
+				const written = { path: grant.path, size, ...modeSaid(grant.mode), ...ifAbsentSaid(ifAbsent) };
+				return new Response(JSON.stringify(written), {
 					status: 200,
 					headers: { ...headers, "content-type": "application/json; charset=utf-8" },
 				});

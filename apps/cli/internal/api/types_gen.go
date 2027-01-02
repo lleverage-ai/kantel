@@ -1370,6 +1370,8 @@ type FilePart struct {
 type FileURL struct {
 	// Epoch milliseconds, UTC.
 	ExpiresAt int64 `json:"expiresAt"`
+	// True where an upload was asked for with `ifAbsent`. Absent from a Kantel from before it took that, whose upload would replace what is there.
+	IfAbsent *bool `json:"ifAbsent,omitempty"`
 	// `GET` downloads the file. `PUT` uploads the request's raw body as the file.
 	Method FileURLMethod `json:"method"`
 	// The `mode` an upload was asked for with, such as `0755`. Absent from a Kantel from before it took one, whose upload would be `0644`.
@@ -3921,6 +3923,8 @@ type UpgradeSandboxBody struct {
 }
 
 type UploadURLBody struct {
+	// The upload writes only where nothing is, as `createFile` does: one that finds something there is `conflict`, asked as it begins and again as the file is put in place. `not_supported` where the sandbox's host or image is too old. The answer says it was heeded.
+	IfAbsent *bool `json:"ifAbsent,omitempty"`
 	// The file's octal permissions, such as `0755` (default `0644`); not `0000`.
 	Mode *string `json:"mode,omitempty"`
 	// An absolute path, or one relative to a microVM's `/home/user` or an isolate's `/workspace`.

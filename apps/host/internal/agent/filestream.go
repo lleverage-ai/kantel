@@ -194,7 +194,7 @@ func (s *session) openFile(ctx context.Context, raw json.RawMessage) (any, func(
 	if err != nil {
 		return nil, nil, err
 	}
-	fp := proto.FileParams{SandboxID: p.SandboxID, Path: p.Path, Mode: p.Mode}
+	fp := proto.FileParams{SandboxID: p.SandboxID, Path: p.Path, Mode: p.Mode, IfAbsent: p.IfAbsent}
 	tctx, cancel := context.WithCancel(ctx)
 	conn := &fileConn{cancel: cancel}
 	var result any

@@ -55,6 +55,7 @@ const FILE = { path: "f.txt", upload: "upload-one" };
 const NEED_IT_RUNNING: Record<string, (client: KantelClient, sandboxId: string) => Promise<unknown>> = {
 	readFile: (client, id) => client.readFile(id, { path: "f.txt" }),
 	writeFile: (client, id) => client.writeFile(id, { path: "f.txt", content: "x" }),
+	createFile: (client, id) => client.createFile(id, { path: "new.txt", content: "x" }),
 	writeFilePart: (client, id) => client.writeFilePart(id, new Uint8Array(1), { ...FILE, offset: 0 }),
 	abortFileParts: (client, id) => client.abortFileParts(id, FILE),
 	deleteFile: (client, id) => client.deleteFile(id, { path: "f.txt" }),

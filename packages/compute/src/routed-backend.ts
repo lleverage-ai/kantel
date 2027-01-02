@@ -283,7 +283,7 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		deleteFile: async (id, path) => (await on(id)).deleteFile(id, path),
 		listFiles: async (id, path, page) => (await on(id)).listFiles(id, path, page),
 		fileStreams: either("fileStreams", {
-			available: async (id) => (await (await on(id)).fileStreams?.available(id)) ?? false,
+			available: async (id, ifAbsent) => (await (await on(id)).fileStreams?.available(id, ifAbsent)) ?? false,
 			read: async (id, path) => offered((await on(id)).fileStreams, CANT_STREAM).read(id, path),
 			size: async (id, path) => offered((await on(id)).fileStreams, CANT_STREAM).size(id, path),
 			write: async (id, ...file) => offered((await on(id)).fileStreams, CANT_STREAM).write(id, ...file),

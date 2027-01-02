@@ -226,6 +226,7 @@ export async function listen(handler: FetchHandler, port: number, options: Liste
 			}
 		};
 		if (streamsRequestBody(incoming.method, incoming.url)) {
+			const { socket } = incoming;
 			// No deadline for the whole body, only for a pause in it. A body the handler isn't reading yet (its queue full,
 			// so `incoming` paused) is the handler's wait, not the client's, and doesn't count.
 			let idle: ReturnType<typeof setTimeout> | undefined;
@@ -256,7 +257,7 @@ export async function listen(handler: FetchHandler, port: number, options: Liste
 				disarm();
 				// Answered without reading all of the body (a refusal, or a sign-in that failed): once the answer is out,
 				// stop taking the rest rather than read a large upload nobody wants.
-				if (!incoming.complete && !incoming.destroyed) {
+				if (!incoming.complete && !socket.destroyed) {
 					if (!outgoing.writableFinished && !outgoing.destroyed) {
 						await new Promise<void>((done) => {
 							outgoing.once("finish", () => done());
@@ -264,6 +265,9 @@ export async function listen(handler: FetchHandler, port: number, options: Liste
 						});
 					}
 					incoming.destroy();
+					// The socket too: a body the handler cancelled has let go of it already, and a client still sending would read
+					// its answer only once the connection is given up on.
+					socket.destroy();
 				}
 			})().catch(() => outgoing.destroy());
 			return;

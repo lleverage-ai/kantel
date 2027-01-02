@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
@@ -106,11 +108,42 @@ func fileRange(q url.Values) (offset, length int64, err error) {
 	return offset, length, err
 }
 
-func (s *Server) writeFile(w http.ResponseWriter, r *http.Request) {
+func (s *Server) writeFile(w http.ResponseWriter, r *http.Request) { s.putFile(w, r, false) }
+
+// writeNewFile is writeFile where nothing is at the path. It is a route of its own, as an agent from before it would
+// drop a parameter it doesn't know and replace what is there.
+func (s *Server) writeNewFile(w http.ResponseWriter, r *http.Request) { s.putFile(w, r, true) }
+
+// refuseThere refuses a file that was only to be put where nothing is, for what is at path: 412 for a file or a link,
+// which could be replaced, and 409 for a directory, which couldn't.
+func refuseThere(w http.ResponseWriter, path string, there fs.FileInfo) {
+	if there != nil && there.IsDir() {
+		fail(w, http.StatusConflict, fmt.Errorf("%s is a directory", path))
+		return
+	}
+	fail(w, http.StatusPreconditionFailed, fmt.Errorf("there is already a file at %s", path))
+}
+
+// renameNew renames from to to only where nothing is at to, in one step. Another's file made at any moment before is
+// kept, and so is a link, wherever it leads.
+func renameNew(from, to string) error {
+	return unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
+}
+
+func (s *Server) putFile(w http.ResponseWriter, r *http.Request, ifAbsent bool) {
 	path, err := cleanPath(r.URL.Query().Get("path"))
 	if err != nil {
 		fail(w, 400, err)
 		return
+	}
+	if ifAbsent {
+		// Before any of a large file is taken, and before directories are made for it. renameNew is what decides.
+		if there, err := os.Lstat(path); err == nil {
+			// Else the server waits for more of the body before it sends a refusal, and its sender may be slow.
+			w.Header().Set("connection", "close")
+			refuseThere(w, path, there)
+			return
+		}
 	}
 	mode := os.FileMode(0o644)
 	if raw := r.URL.Query().Get("mode"); raw != "" {
@@ -145,11 +178,24 @@ func (s *Server) writeFile(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		_ = os.Chmod(tmp, mode)
 		_ = os.Chown(tmp, uid, gid)
-		err = os.Rename(tmp, path)
+		if ifAbsent {
+			err = renameNew(tmp, path)
+		} else {
+			err = os.Rename(tmp, path)
+		}
 	}
 	if err != nil {
 		_ = os.Remove(tmp)
-		fail(w, 500, err)
+		switch {
+		case ifAbsent && errors.Is(err, unix.EEXIST):
+			there, _ := os.Lstat(path)
+			refuseThere(w, path, there)
+		case ifAbsent && (errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOSYS)):
+			// A filesystem of the user's (some FUSE ones) that can't.
+			fail(w, http.StatusNotImplemented, fmt.Errorf("the filesystem of %s can't put a file only where there is none", path))
+		default:
+			fail(w, 500, err)
+		}
 		return
 	}
 	writeJSON(w, 200, map[string]any{"path": path, "size": n})

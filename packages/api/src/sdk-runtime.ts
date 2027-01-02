@@ -84,7 +84,10 @@ export class KantelApiError extends Error {
 	readonly status: number;
 	readonly code: string;
 	readonly details?: { readonly [key: string]: unknown };
-	/** Why a sandbox couldn't be placed, a `PlacementReason` such as `no_host_for_type`; absent for other errors. */
+	/**
+	 * Why, where a program may want to know: a sandbox that couldn't be placed has a `PlacementReason` such as
+	 * `no_host_for_type`, and a file to be made where one is (`createFile`) `file_exists`. Absent for most errors.
+	 */
 	readonly reason?: string;
 	constructor(status: number, code: string, message: string, details?: { readonly [key: string]: unknown }) {
 		super(message);

@@ -44,6 +44,7 @@ describe.each(["microvm", "isolate"] as const)("a file's permissions in a %s", (
 		const parts = { path: "f", upload: "upload-one", size: 0, sha256: "ab".repeat(32) };
 		const ways: Record<string, (mode: string) => Promise<unknown>> = {
 			writeFile: (mode) => tom.writeFile(id, { path: "f", content: "", mode }),
+			createFile: (mode) => tom.createFile(id, { path: `new-${mode}`, content: "", mode }),
 			createUploadUrl: async (mode) => {
 				const { url } = await tom.createUploadUrl(id, { path: "f", mode });
 				return api.fetch(new Request(url, { method: "PUT", body: "x" }));

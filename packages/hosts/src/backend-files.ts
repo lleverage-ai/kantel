@@ -122,6 +122,18 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 		return { hostId, placed };
 	}
 
+	/** Where the sandbox is, where its host writes a file only if there is none; refused else, as it would replace one. */
+	async function ifAbsentHost(sandboxId: string): Promise<FoundAt> {
+		const { hostId, placed } = await tierOf(sandboxId);
+		if (!(await featuresOf(hostId)).includes(HOST_FEATURES.fileIfAbsent)) {
+			throw new KantelError(
+				"not_supported",
+				"This sandbox's host can't write a file only where there is none; upgrade kantel-host",
+			);
+		}
+		return { hostId, placed };
+	}
+
 	/** With what a ranged read says it is of (`revision`), from a host and guest agent that do. */
 	const readRange = async (
 		sandboxId: string,
@@ -237,7 +249,7 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 		sandboxId: string,
 		path: string,
 		body: ReadableStream<Uint8Array>,
-		mode: number | undefined,
+		{ mode, ifAbsent }: { readonly mode: number | undefined; readonly ifAbsent: boolean },
 		{ signal, moved }: FileWatch,
 	): Promise<{ readonly size: number }> {
 		const at = await requireStreamingHost(sandboxId);
@@ -253,7 +265,7 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 		let hostEnded = false;
 		const { stream: handle } = await hosts.sandboxes.openFile(
 			sandboxId,
-			{ path, op: "write", ...(mode === undefined ? {} : { mode }) },
+			{ path, op: "write", ...(mode === undefined ? {} : { mode }), ...(ifAbsent ? { ifAbsent } : {}) },
 			{
 				data: () => undefined,
 				taken: moved,
@@ -327,13 +339,17 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 					`This sandbox's host takes files of at most ${HOST_WRITE_FILE_MAX_BYTES} bytes in one write; it can't stream larger ones`,
 				);
 			}
-			const answer = await call<{ readonly fenced?: boolean } | null>(sandboxId, "sandbox.files.write", {
+			// Whoever holds the host's link checks that it can (`needsOf`), but one from before that doesn't know to.
+			const at = options?.ifAbsent === true ? await ifAbsentHost(sandboxId) : {};
+			const params = {
 				path,
 				data: options?.base64 ?? toBase64(content),
 				...(mode === undefined ? {} : { mode }),
 				...(options?.fence === undefined ? {} : { fence: options.fence }),
 				...(options?.piece === undefined ? {} : { piece: options.piece }),
-			});
+				...(options?.ifAbsent === true ? { ifAbsent: true } : {}),
+			};
+			const answer = await call<{ readonly fenced?: boolean } | null>(sandboxId, "sandbox.files.write", params, at);
 			return {
 				name: path.split("/").pop() ?? path,
 				path,
@@ -344,7 +360,10 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 			};
 		},
 		fileStreams: {
-			available: async (sandboxId) => (await streamingHost(sandboxId)) !== undefined,
+			async available(sandboxId, ifAbsent = false) {
+				const at = await streamingHost(sandboxId);
+				return at !== undefined && (!ifAbsent || (await featuresOf(at.hostId)).includes(HOST_FEATURES.fileIfAbsent));
+			},
 			async read(sandboxId, path) {
 				const leave = await place(sandboxId, "stream");
 				try {
@@ -385,12 +404,12 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 				// As long as a large archive takes to write out.
 				await call(sandboxId, HostMethods.fileExtract, { archive, target }, { timeoutMs: 30 * 60_000, placed });
 			},
-			async write(sandboxId, path, body, mode, signal) {
+			async write(sandboxId, path, body, mode, signal, ifAbsent = false) {
 				const leave = await place(sandboxId, "stream", signal);
 				// Until the host has said how it ended: it may stop taking the file, or never say it has all of it.
 				const watch = watched(idleMs, signal);
 				try {
-					return await sendFile(sandboxId, path, body, mode, watch);
+					return await sendFile(sandboxId, path, body, { mode, ifAbsent }, watch);
 				} finally {
 					watch.stop();
 					leave();

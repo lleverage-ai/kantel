@@ -59,7 +59,7 @@ export const HostMethods = {
 	/**
 	 * With `admission`, as `sandbox.files.extract` and `sandbox.exec` take it: the placement it is for
 	 * (`PlacementRecord.admission`), refused (`conflict`) by a microVM made for another under the same ID since. An older
-	 * host ignores it.
+	 * host ignores it. With `ifAbsent` (`HOST_FEATURES.fileIfAbsent`), only where nothing is.
 	 */
 	fileWrite: "sandbox.files.write",
 	fileDelete: "sandbox.files.delete",

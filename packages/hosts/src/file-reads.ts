@@ -1,6 +1,8 @@
 /** A sandbox's file as a stream, over a file stream of its host's (`sandbox.files.open`). */
 import type { FileStream } from "@kantel/compute";
 import { type ErrorCode, KantelError } from "@kantel/contracts";
+import { HostCallError } from "./host-call-error.ts";
+import { kantelErrorFromHost } from "./host-errors.ts";
 import { HOST_DISCONNECTED } from "./hub-connections.ts";
 import type { FileStreamHandle, PortSink } from "./hub-streams.ts";
 import type { SandboxAt } from "./placement-records.ts";
@@ -27,7 +29,7 @@ const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
 
 /**
  * How a file stream ended, from the host's `stream.close` reason: `ok <size>`, the size; `error <code>: <message>`, the
- * error, with its code when it is one of Kantel's, else `unavailable`. Any other end (the host gone, the stream cut
+ * error, its code as a call's answer from a host has it (`kantelErrorFromHost`). Any other end (the host gone, the stream cut
  * short) is `unavailable`: the bytes didn't all arrive.
  */
 export function fileStreamEnd(reason: string): { readonly size: number } | KantelError {
@@ -35,8 +37,10 @@ export function fileStreamEnd(reason: string): { readonly size: number } | Kante
 	if (ok?.[1] !== undefined) return { size: Number(ok[1]) };
 	const failed = /^error ([^:\s]+): ?([\s\S]*)$/.exec(reason);
 	if (failed?.[1] !== undefined) {
-		const code = ERROR_CODES.has(failed[1]) ? (failed[1] as ErrorCode) : "unavailable";
-		return new KantelError(code, failed[2] || "The sandbox's host couldn't stream the file");
+		const code = failed[1];
+		const message = failed[2] || "The sandbox's host couldn't stream the file";
+		if (ERROR_CODES.has(code)) return new KantelError(code as ErrorCode, message);
+		return kantelErrorFromHost(new HostCallError({ code, message })) as KantelError;
 	}
 	return new KantelError("unavailable", `The file stream ended before it was done: ${reason}`);
 }

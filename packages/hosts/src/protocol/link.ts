@@ -90,6 +90,8 @@ export type HostErrorCode =
 	| "not_found"
 	| "invalid"
 	| "conflict"
+	/** A write that was only to be made where nothing is (`HOST_FEATURES.fileIfAbsent`): a file or a link is there. */
+	| "exists"
 	| "capacity"
 	| "unavailable"
 	| "internal"

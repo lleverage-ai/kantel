@@ -41,7 +41,17 @@ import {
 import { needsMicrovmOf } from "./needs-microvm.ts";
 import { KANTEL_IMAGE } from "./shapes.ts";
 import { type BackendUsageReport, RAW_WINDOW_MS, USAGE_INTERVAL_MS } from "./usage/usage-series.ts";
-import { baseName, HOME, homeFor, randomId, randomSecret, sha256Hex, sliceRange } from "./util.ts";
+import {
+	baseName,
+	fileThere,
+	HOME,
+	homeFor,
+	randomId,
+	randomSecret,
+	resolvePath,
+	sha256Hex,
+	sliceRange,
+} from "./util.ts";
 
 /** The stub's one host. */
 export const STUB_HOST_ID = "host_stub";
@@ -828,11 +838,31 @@ export function createStubBackend(options: StubBackendOptions = {}): SandboxBack
 			return range === undefined ? { bytes, size } : { bytes: sliceRange(bytes, range), size };
 		},
 
-		async writeFile(sandboxId, path, content, mode): Promise<BackendFileEntry> {
+		async writeFile(sandboxId, path, content, mode, options): Promise<BackendFileEntry> {
 			const { fs } = running(sandboxId);
 			try {
 				const parent = path.slice(0, path.lastIndexOf("/"));
 				if (parent !== "") await fs.mkdir(parent, { recursive: true });
+				if (options?.ifAbsent === true) {
+					const at = resolvePath(baseName(path), parent === "" ? "/" : await fs.realpath(parent));
+					// Looked for and written in one turn, so nothing else of the sandbox's comes between. A link is there by its
+					// own name, wherever it leads.
+					if (!fs.getAllPaths().includes(at)) {
+						const mtime = new Date();
+						fs.writeFileSync(at, content, undefined, { mode: mode ?? 0o644, mtime });
+						return {
+							name: baseName(path),
+							path,
+							kind: "file",
+							size: content.byteLength,
+							modifiedAt: mtime.getTime(),
+						};
+					}
+					if ((await fs.lstat(path).catch(() => undefined))?.isDirectory === true) {
+						throw new KantelError("conflict", `${path} is a directory`);
+					}
+					throw fileThere(`There is already a file at ${path}`);
+				}
 				await fs.writeFile(path, content);
 				if (mode !== undefined) await fs.chmod(path, mode);
 				const stat = await fs.stat(path);

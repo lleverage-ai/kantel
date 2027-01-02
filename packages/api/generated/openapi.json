@@ -4215,7 +4215,7 @@
 			"put": {
 				"operationId": "writeFile",
 				"summary": "Write a file",
-				"description": "Writes a file, making its directories, replacing what was there. A key needs `files`.",
+				"description": "Writes a file, making its directories, replacing what was there. `createFile` writes one only where nothing is. A key needs `files`.",
 				"tags": ["files"],
 				"parameters": [
 					{
@@ -4291,6 +4291,105 @@
 					},
 					"409": {
 						"description": "`conflict`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					}
+				}
+			},
+			"post": {
+				"operationId": "createFile",
+				"summary": "Create a file",
+				"description": "Writes a file only where nothing is, making its directories: decided in one step as the file is put in place, so of several at once one is made. What is there stays, and the call is `conflict`: with `details.reason` `file_exists` for a file or a symbolic link (wherever it leads), and without it for a directory. `not_supported`, with nothing written, where the sandbox's host or image is too old. A Kantel from before this call answers 405, with nothing written. A key needs `files`.",
+				"tags": ["files"],
+				"parameters": [
+					{
+						"name": "sandboxId",
+						"in": "path",
+						"required": true,
+						"description": "The sandbox's ID.",
+						"schema": {
+							"type": "string"
+						}
+					}
+				],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"$ref": "#/components/schemas/WriteFileBody"
+							}
+						}
+					}
+				},
+				"responses": {
+					"201": {
+						"description": "The file written.",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/FileEntry"
+								}
+							}
+						}
+					},
+					"400": {
+						"description": "`invalid`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "The request needs a valid credential (`unauthenticated`).",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"403": {
+						"description": "`forbidden`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"404": {
+						"description": "`not_found`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"409": {
+						"description": "`conflict`",
+						"content": {
+							"application/json": {
+								"schema": {
+									"$ref": "#/components/schemas/ErrorBody"
+								}
+							}
+						}
+					},
+					"501": {
+						"description": "`not_supported`",
 						"content": {
 							"application/json": {
 								"schema": {
@@ -4877,7 +4976,7 @@
 			"post": {
 				"operationId": "createUploadUrl",
 				"summary": "Get an upload URL for a file",
-				"description": "A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request body, of any size, with no `Authorization` header; the answer is `{ path, size }`, with the `mode` it was given if you asked for one. Missing directories are made, and a file already there is replaced only once the upload is complete. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret. A proxy in front of Kantel may take less in one request than your file: send it in parts (`writeFilePart`) then. microVMs only: `not_supported` for an isolate, a stand-in sandbox, and one whose host is too old to stream files. A key needs `files`.",
+				"description": "A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request body, of any size, with no `Authorization` header; the answer is `{ path, size }`, with the `mode` it was given if you asked for one. Missing directories are made, and a file already there is replaced only once the upload is complete, or with `ifAbsent` not at all. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret. A proxy in front of Kantel may take less in one request than your file: send it in parts (`writeFilePart`) then. microVMs only: `not_supported` for an isolate, a stand-in sandbox, and one whose host is too old to stream files. A key needs `files`.",
 				"tags": ["files"],
 				"parameters": [
 					{
@@ -19714,6 +19813,10 @@
 						"type": "string",
 						"description": "The `mode` an upload was asked for with, such as `0755`. Absent from a Kantel from before it took one, whose upload would be `0644`."
 					},
+					"ifAbsent": {
+						"type": "boolean",
+						"description": "True where an upload was asked for with `ifAbsent`. Absent from a Kantel from before it took that, whose upload would replace what is there."
+					},
 					"expiresAt": {
 						"type": "integer",
 						"description": "Epoch milliseconds, UTC."
@@ -25915,6 +26018,10 @@
 					"mode": {
 						"type": "string",
 						"description": "The file's octal permissions, such as `0755` (default `0644`); not `0000`."
+					},
+					"ifAbsent": {
+						"type": "boolean",
+						"description": "The upload writes only where nothing is, as `createFile` does: one that finds something there is `conflict`, asked as it begins and again as the file is put in place. `not_supported` where the sandbox's host or image is too old. The answer says it was heeded."
 					}
 				},
 				"title": "UploadUrlBody"

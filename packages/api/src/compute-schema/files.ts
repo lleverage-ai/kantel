@@ -129,6 +129,14 @@ export const UploadUrlBody = Type.Object(
 				description: "The file's octal permissions, such as `0755` (default `0644`); not `0000`.",
 			}),
 		),
+		ifAbsent: Type.Optional(
+			Type.Boolean({
+				description:
+					"The upload writes only where nothing is, as `createFile` does: one that finds something there is " +
+					"`conflict`, asked as it begins and again as the file is put in place. `not_supported` where the " +
+					"sandbox's host or image is too old. The answer says it was heeded.",
+			}),
+		),
 	},
 	{ title: "UploadUrlBody" },
 );
@@ -149,6 +157,13 @@ export const FileUrl = Type.Object(
 				description:
 					"The `mode` an upload was asked for with, such as `0755`. Absent from a Kantel from before it took one, whose " +
 					"upload would be `0644`.",
+			}),
+		),
+		ifAbsent: Type.Optional(
+			Type.Boolean({
+				description:
+					"True where an upload was asked for with `ifAbsent`. Absent from a Kantel from before it took that, whose " +
+					"upload would replace what is there.",
 			}),
 		),
 		expiresAt: Timestamp,
@@ -245,6 +260,7 @@ export const CompleteFilePartsBody = Type.Object(
 	{ title: "CompleteFilePartsBody" },
 );
 
+export type WriteFileBody = Static<typeof WriteFileBody>;
 export type FileUrl = Static<typeof FileUrl>;
 export type ExtractedArchive = Static<typeof ExtractedArchive>;
 export type FilePartsQuery = Static<typeof FilePartsQuery>;

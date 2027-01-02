@@ -684,7 +684,8 @@ again. A folder, and a file too big for the sandbox's host to take here, give th
 **States:** in, there already, failed, too big, a folder, on its way, waiting, finishing, cancelled, a long name and a
 phone.
 
-**Cost:** nothing until a file is given. Then one small read to see whether its name is taken, and the file itself.
+**Cost:** nothing until a file is given. Then the file itself, which its host leaves out where its name is taken;
+one from before it could has the folder read first, as far as that name.
 
 ### SandboxLogs and CommandOutput
 

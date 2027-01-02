@@ -143,7 +143,7 @@ export function revivingStub(stub: SandboxBackend, sandboxes: Collection<StoredS
 		},
 		exec: (id, request) => onMachine(id, () => stub.exec(id, request)),
 		readFile: (id, path, range) => onMachine(id, () => stub.readFile(id, path, range)),
-		writeFile: (id, path, content, mode) => onMachine(id, () => stub.writeFile(id, path, content, mode)),
+		writeFile: (id, ...file) => onMachine(id, () => stub.writeFile(id, ...file)),
 		deleteFile: (id, path) => onMachine(id, () => stub.deleteFile(id, path)),
 		listFiles: (id, path, page) => onMachine(id, () => stub.listFiles(id, path, page)),
 		takeSnapshot: (id, options) => onMachine(id, () => stub.takeSnapshot(id, options)),

@@ -18,8 +18,8 @@ const bytesOf = (name: string): string => String.fromCharCode(...new TextEncoder
 const isPast = (last: string, name: string): boolean => !last.includes("\uFFFD") && bytesOf(last) >= bytesOf(name);
 
 /**
- * The API has no write that leaves what is there, so whether something is is asked just before: another's file made since
- * is replaced, as by any write. Its folder says, and not a read of it, which goes through a link and finds nothing where
+ * For a sandbox whose host or image, or a Kantel, is from before a write that leaves what is there: whether something is
+ * is asked just before, and another's file made since is replaced, as by any write. Its folder says, and not a read of it, which goes through a link and finds nothing where
  * that leads nowhere. Read only as far as its name would be.
  */
 async function nothingThere(api: KantelClient, id: string, path: string, signal: AbortSignal): Promise<void> {
@@ -73,8 +73,8 @@ function sendTo(link: string, file: Blob, { onSent, signal }: Pick<FileUpload, "
 				if (status === 200 && said.size === file.size) return resolve();
 				// A proxy on the way may carry less than Kantel does.
 				if (status === 413) return reject(new FileTooLargeError(file.size));
-				const { code = "internal", message = "Kantel couldn't upload it. Try again." } = said.error ?? {};
-				reject(new KantelApiError(status, code, message));
+				const { code = "internal", message = "Kantel couldn't upload it. Try again.", details } = said.error ?? {};
+				reject(new KantelApiError(status, code, message, details));
 			});
 		request.open("PUT", link);
 		request.setRequestHeader("content-type", "application/octet-stream");
@@ -84,7 +84,7 @@ function sendTo(link: string, file: Blob, { onSent, signal }: Pick<FileUpload, "
 
 interface Said {
 	readonly size?: number;
-	readonly error?: { readonly code?: KantelApiError["code"]; readonly message?: string };
+	readonly error?: Partial<Pick<KantelApiError, "code" | "message" | "details">>;
 }
 
 /** An answer's JSON; nothing of one that is a proxy's page. */
@@ -96,26 +96,51 @@ function bodyOf(text: string): Said {
 	}
 }
 
+/** What a Kantel from before `createFile` answers it: it knows the path, for other methods. Nothing was written. */
+const isUnknownMethod = (error: unknown): boolean => error instanceof KantelApiError && error.status === 405;
+
+/** Puts it at `path`: with `ifAbsent` only where nothing is, which its host sees to as it puts it there. */
+async function put(
+	api: KantelClient,
+	id: string,
+	path: string,
+	file: Blob,
+	{ ifAbsent, onSent, signal }: Omit<FileUpload, "replace"> & { readonly ifAbsent: boolean },
+): Promise<void> {
+	if (file.size <= WRITE_MAX_BYTES) {
+		const content = toBase64(new Uint8Array(await file.arrayBuffer()));
+		const body = { path, content, encoding: "base64" } as const;
+		await (ifAbsent ? api.createFile(id, body, { signal }) : api.writeFile(id, body, { signal }));
+		return;
+	}
+	const made = await api.createUploadUrl(id, { path, ttlSeconds: 60, ...(ifAbsent ? { ifAbsent } : {}) }, { signal });
+	// A Kantel from before it would replace what is there.
+	if (ifAbsent && made.ifAbsent !== true) throw new KantelApiError(501, "not_supported", "It can't keep what is there");
+	await sendTo(new URL(made.url).pathname, file, { onSent, signal });
+}
+
 export async function uploadFile(
 	api: KantelClient,
 	id: string,
 	to: string,
 	file: Blob,
-	{ replace, onSent, signal }: FileUpload,
+	{ replace, ...how }: FileUpload,
 ): Promise<void> {
 	const path = absolute(to);
-	if (!replace) await nothingThere(api, id, path, signal);
-	if (file.size <= WRITE_MAX_BYTES) {
-		const content = toBase64(new Uint8Array(await file.arrayBuffer()));
-		await api.writeFile(id, { path, content, encoding: "base64" }, { signal });
-		return;
-	}
 	try {
-		const { url } = await api.createUploadUrl(id, { path, ttlSeconds: 60 }, { signal });
-		await sendTo(new URL(url).pathname, file, { onSent, signal });
+		if (!replace) {
+			try {
+				return await put(api, id, path, file, { ...how, ifAbsent: true });
+			} catch (error) {
+				if (!isCode(error, "not_supported") && !isUnknownMethod(error)) throw error;
+				await nothingThere(api, id, path, how.signal);
+			}
+		}
+		await put(api, id, path, file, { ...how, ifAbsent: false });
 	} catch (error) {
+		if (error instanceof KantelApiError && error.reason === "file_exists") throw new FileThereError();
 		// Its host takes no file as it is (an isolate's, an older one), or not through the gateway this reached.
-		if (isCode(error, "not_supported")) throw new FileTooLargeError(file.size);
+		if (isCode(error, "not_supported") && file.size > WRITE_MAX_BYTES) throw new FileTooLargeError(file.size);
 		throw error;
 	}
 }
