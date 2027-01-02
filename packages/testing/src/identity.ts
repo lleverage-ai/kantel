@@ -1511,7 +1511,61 @@ export function createIdentityConformance(options: {
 			}),
 		},
 		{
-			name: "worker calls: roleOf, keyPermits and authenticateApiKey refuse every caller but system",
+			name: "rolesOf answers as roleOf does for each: bindings, keys, other organisations' projects and missing ones",
+			run: withSubject(async ({ identity }, deps) => {
+				const tenant = await createTenant(identity, "Acme");
+				const org = tenant.organisation.id;
+				const other = await createTenant(identity, "Globex");
+				const ids: string[] = [];
+				for (const name of ["One", "Two", "Three"]) {
+					ids.push((await identity.createProject(tenant.admin, { name })).id);
+				}
+				const [one, two] = ids as [string, string];
+				const theirs = await identity.createProject(other.admin, { name: "Theirs" });
+				const service = await createService(identity, tenant);
+				const asService = { kind: "service", serviceId: service.id } as const;
+				await identity.grantRole(tenant.admin, { principal: asService, projectId: one, role: "viewer" });
+				await identity.grantRole(tenant.admin, { principal: asService, projectId: two, role: "admin" });
+				const key = async (input: { projectIds?: string[]; scope?: "organisation"; expiresAt?: number }) => {
+					const issued = await identity.issueApiKey(tenant.admin, {
+						serviceId: service.id,
+						role: "operator",
+						...input,
+					});
+					return { actor: { ...asService, keyId: issued.key.id }, id: issued.key.id };
+				};
+				const revoked = await key({ projectIds: [one] });
+				await identity.revokeApiKey(tenant.admin, revoked.id);
+				const expired = await key({ projectIds: [one], expiresAt: deps.clock.now() + 1 });
+				deps.clock.advance(2);
+				const callers = [
+					actors.human(tenant.founder.id),
+					actors.human(other.founder.id),
+					actors.human("usr_missing"),
+					asService,
+					(await key({ projectIds: [one, two] })).actor,
+					(await key({ scope: "organisation" })).actor,
+					revoked.actor,
+					expired.actor,
+					{ ...asService, keyId: "key_missing" },
+					actors.agent("agent-1", "session-1"),
+					WORKER.actor,
+				];
+				const asked = [two, undefined, ...ids, theirs.id, "prj_missing", two];
+				for (const actor of callers) {
+					for (const organisationId of [org, other.organisation.id, "org_missing"]) {
+						for (const on of [asked, asked.filter((id) => id !== undefined), [undefined], []]) {
+							const each = [];
+							for (const id of on) each.push(await identity.roleOf(WORKER, actor, organisationId, id));
+							const said = await identity.rolesOf(WORKER, actor, organisationId, on);
+							a.deepEqual([...said], each, `${JSON.stringify(actor)} in ${organisationId}`);
+						}
+					}
+				}
+			}),
+		},
+		{
+			name: "worker calls: roleOf, rolesOf, keyPermits and authenticateApiKey refuse every caller but system",
 			run: withSubject(async ({ identity }, deps) => {
 				const tenant = await createTenant(identity, "Acme");
 				const org = tenant.organisation.id;
@@ -1533,6 +1587,7 @@ export function createIdentityConformance(options: {
 				for (const { label, ctx } of callers) {
 					for (const [operation, call] of [
 						["identity.roleOf", () => identity.roleOf(ctx, founder, org)],
+						["identity.rolesOf", () => identity.rolesOf(ctx, founder, org, [project.id])],
 						["identity.authenticateApiKey", () => identity.authenticateApiKey(ctx, issued.secret)],
 						["identity.keyPermits", () => identity.keyPermits(ctx, founder, org, "import")],
 					] as const) {

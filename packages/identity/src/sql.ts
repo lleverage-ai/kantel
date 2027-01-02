@@ -49,7 +49,7 @@ export function createSqlIdentity(options: SqlIdentityOptions): IdentityDirector
 	const guard = createSqlRoleGuard({ driver });
 	const users = createSqlUserReads({ driver });
 	const invites = createSqlInvites({ driver, clock, access, emit });
-	const { requireRole, resolveRole } = access;
+	const { requireRole, resolveRole, rolesIn } = access;
 
 	return {
 		...createSqlOrganisations({ driver, clock, access, users, emit }),
@@ -62,6 +62,12 @@ export function createSqlIdentity(options: SqlIdentityOptions): IdentityDirector
 		async roleOf(ctx, actor, organisationId, projectId) {
 			await requireSystem(ctx, "identity.roleOf", { ...workerOptions, organisationId });
 			return resolveRole(actor, organisationId, projectId);
+		},
+
+		async rolesOf(ctx, actor, organisationId, on) {
+			await requireSystem(ctx, "identity.rolesOf", { ...workerOptions, organisationId });
+			const projectIds = on.filter((projectId) => projectId !== undefined);
+			return on.map(await rolesIn(actor, organisationId, projectIds));
 		},
 
 		async authorize(ctx, needed) {
