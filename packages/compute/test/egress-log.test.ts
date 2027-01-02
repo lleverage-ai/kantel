@@ -576,17 +576,67 @@ describe.each(testDatabaseKinds())("following on $name", sqlTimeout, (kind) => {
 			written = true;
 		});
 		await pause();
-		const second = egressWrites.append([entry("sbx_2", "second", 3)]);
+		let secondWritten = false;
+		const second = egressWrites.append([entry("sbx_2", "second", 3)]).then(() => {
+			secondWritten = true;
+		});
 		await egressWrites.append([entry("sbx_3", "other", 4, { accountId: "acc_b" })]);
 		await pause();
 		const during = await egressReads.arrived({ accountId: "acc_a" }, start, 100);
 		expect(written).toBe(false);
+		expect(secondWritten).toBe(false);
 		await Promise.all([held, first, second]);
 		const after = await egressReads.arrived({ accountId: "acc_a" }, during?.last ?? "", 100);
 		expect([...(during?.entries ?? []), ...(after?.entries ?? [])].map(({ id }) => id)).toEqual([
 			"egr_sbx_1_first",
 			"egr_sbx_2_second",
 		]);
+		// Second writer must draw its `seq` strictly after the first writer's, proving `nextval` waited for the CTE lock.
+		const firstSeq = await store.seqOf("egress", "egr_sbx_1_first", { accountId: "acc_a" });
+		const secondSeq = await store.seqOf("egress", "egr_sbx_2_second", { accountId: "acc_a" });
+		expect(firstSeq).toBeDefined();
+		expect(secondSeq).toBeDefined();
+		expect(secondSeq!).toBeGreaterThan(firstSeq!);
+	});
+
+	it("appends in one query statement without batchQuery, and seeks compute_api_records_order for SQLite seq", async () => {
+		const { driver, close } = await kind.open();
+		closers.push(close);
+		await migrateComputeStore(driver);
+		let queries = 0;
+		let batchQueries = 0;
+		let lastSql = "";
+		let lastParams: readonly SqlValue[] = [];
+		const traced: SqlDriver = {
+			...driver,
+			query: (sql, params = []) => {
+				queries += 1;
+				lastSql = sql;
+				lastParams = params;
+				return driver.query(sql, params);
+			},
+			...(driver.batchQuery === undefined
+				? {}
+				: {
+						batchQuery: (statements) => {
+							batchQueries += 1;
+							return driver.batchQuery!(statements);
+						},
+					}),
+		};
+		const store = createSqlComputeStore(traced);
+		await openAccounts(store, "acc_a");
+		queries = 0;
+		batchQueries = 0;
+		expect(await store.egressWrites.append([entry("sbx_1", 1, 100), entry("sbx_1", 2, 200)])).toBe(true);
+		expect(queries).toBe(1);
+		expect(batchQueries).toBe(0);
+		if (driver.dialect === "sqlite") {
+			const planRows = await driver.query(`EXPLAIN QUERY PLAN ${lastSql}`, lastParams);
+			const plan = planRows.map((row) => String(row.detail)).join("\n");
+			expect(plan).toContain("compute_api_records_order");
+			expect(plan).not.toContain("compute_api_records_egress_by_account");
+		}
 	});
 
 	it("shows what arrives in the places of entries that are gone, or says to start over", async () => {

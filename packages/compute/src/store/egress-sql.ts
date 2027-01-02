@@ -9,15 +9,21 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 	const postgres = driver.dialect === "postgres";
 	// One batch of an account's at a time on Postgres, whichever gateway's, held until it is committed: so its entries get
 	// their places in the order they can be read, and a reader of what arrives (`EgressReads.arrived`) passes none that
-	// turns up behind it. In one statement, as each would wait for the last. (A gateway from before this takes no turn,
-	// until it is upgraded.)
-	const takingTurns = "SELECT pg_advisory_xact_lock(731610202, hashtext(?))";
-	// One statement per batch on both dialects: Postgres uses the shared sequence, SQLite reads `MAX(seq)` once and
-	// numbers each entry by its array index so order is preserved without N statements or N MAX lookups. Gated on
-	// `ACCOUNT_OPEN` so nothing lands once the account has closed.
+	// turns up behind it. Folded into the insert as a `MATERIALIZED` CTE (`turn`) that `nextval` depends on, so the
+	// statement runs in one round trip while still acquiring the lock before any sequence number is drawn (and holding it
+	// for the implicit transaction). On SQLite, `ORDER BY seq DESC LIMIT 1` seeks `compute_api_records_order` in O(log N)
+	// rather than scanning `egress_by_account` as `COALESCE(MAX(seq), 0)` inside a CTE does. Gated on `ACCOUNT_OPEN` so
+	// nothing lands once the account has closed.
 	const insertAllSql = postgres
-		? `INSERT INTO compute_api_records (kind, id, seq, version, data)
-			SELECT 'egress', entry.id, nextval('compute_api_records_seq'), 1, entry.data FROM (
+		? `WITH turn AS MATERIALIZED (
+				SELECT pg_advisory_xact_lock(731610202, hashtext(?)) AS held
+			)
+			INSERT INTO compute_api_records (kind, id, seq, version, data)
+			SELECT 'egress', entry.id,
+				CASE WHEN turn.held IS NOT NULL THEN nextval('compute_api_records_seq') END,
+				1, entry.data
+			FROM turn
+			CROSS JOIN (
 				SELECT made ->> 0 AS id, made ->> 1 AS data
 				FROM jsonb_array_elements(CAST(? AS jsonb)) WITH ORDINALITY AS each (made, nth) ORDER BY nth
 			) AS entry
@@ -25,7 +31,7 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 			ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1
 			RETURNING id`
 		: `WITH base AS (
-				SELECT COALESCE(MAX(seq), 0) AS seq FROM compute_api_records WHERE kind = 'egress'
+				SELECT COALESCE((SELECT seq FROM compute_api_records WHERE kind = 'egress' ORDER BY seq DESC LIMIT 1), 0) AS seq
 			)
 			INSERT INTO compute_api_records (kind, id, seq, version, data)
 			SELECT 'egress', json_extract(each.value, '$[0]'), base.seq + each.key + 1, 1, json_extract(each.value, '$[1]')
@@ -75,16 +81,10 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 			const [first] = entries;
 			if (first === undefined) return false;
 			const payload = JSON.stringify(entries.map((entry) => [entry.id, JSON.stringify(entry)]));
-			if (postgres) {
-				if (driver.batchQuery === undefined)
-					throw new Error("The compute store needs a Postgres driver with batchQuery");
-				const results = await driver.batchQuery([
-					{ sql: takingTurns, params: [first.accountId] },
-					{ sql: insertAllSql, params: [payload, first.accountId] },
-				]);
-				return (results[1]?.length ?? 0) > 0;
-			}
-			const rows = await driver.query(insertAllSql, [payload, first.accountId]);
+			const rows = await driver.query(
+				insertAllSql,
+				postgres ? [first.accountId, payload, first.accountId] : [payload, first.accountId],
+			);
 			return rows.length > 0;
 		},
 		async trim(sandboxId, maxEntries) {
