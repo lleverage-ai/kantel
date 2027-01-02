@@ -33,6 +33,11 @@ export function hostExitReason(reported: string | undefined): string {
 	return `${why}. Start it again to boot it from its disk, which is kept`;
 }
 
+/** Why a running sandbox whose host connects without it (`ComputeService.reportGone`) is in `error`. */
+export const GONE_FROM_HOST_REASON =
+	"Its host no longer has it, so there is nothing there to start. Whoever runs the host may find why in its log. " +
+	"A snapshot of it, if it has one, starts a new sandbox";
+
 export interface HostReportsOptions {
 	readonly store: ComputeStore;
 	readonly backend: Pick<SandboxBackend, "scheduler">;
@@ -54,7 +59,7 @@ export interface HostReportsOptions {
 
 export type HostReports = Pick<
 	ComputeService,
-	"recordHoldings" | "reportExit" | "reportHealth" | "reportHostConnection" | "reportMounts"
+	"recordHoldings" | "reportExit" | "reportGone" | "reportHealth" | "reportHostConnection" | "reportMounts"
 >;
 
 export function createHostReports(options: HostReportsOptions): HostReports {
@@ -164,7 +169,22 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		healthAt?: number,
 	): Promise<void> {
 		const at = typeof healthAt === "number" && Number.isSafeInteger(healthAt) && healthAt > 0 ? healthAt : undefined;
-		const reason = hostExitReason(error);
+		// This run's machine: both stamps are that host's clock, and a machine's stamps only move on, so one before the
+		// run's machine started is an earlier machine's (a delayed event, or one from before a reconnect). A run whose
+		// machine was stamped is on a host that stamps every exit, so a report without one is stale too; only a run booted
+		// by a host that names no machine (one from before it did) takes an unstamped report.
+		await ended(hostId, sandboxId, hostExitReason(error), ({ machineAt }) =>
+			machineAt === undefined ? true : at !== undefined && at >= machineAt,
+		);
+	}
+
+	/** Puts a sandbox `running` on `hostId` in `error` for `reason`, where `itsMachine` says its run's is the one that ended. */
+	async function ended(
+		hostId: string,
+		sandboxId: string,
+		reason: string,
+		itsMachine: (sandbox: StoredSandbox) => boolean,
+	): Promise<void> {
 		// The machine's commands, read while it is still `running`: once it is `error` a start may boot another, whose
 		// commands are its own.
 		const commands = await store.unendedCommands(sandboxId);
@@ -172,12 +192,7 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 			sandboxId,
 			"running",
 			(current) => withState(current, "error", { reason, ...portsAfter("exit") }),
-			// Its host's, and this run's machine: both stamps are that host's clock, and a machine's stamps only move on, so
-			// one before the run's machine started is an earlier machine's (a delayed event, or one from before a reconnect).
-			// A run whose machine was stamped is on a host that stamps every exit, so a report without one is stale too;
-			// only a run booted by a host that names no machine (one from before it did) takes an unstamped report.
-			(current) =>
-				current.hostId === hostId && (current.machineAt === undefined || (at !== undefined && at >= current.machineAt)),
+			(current) => current.hostId === hostId && itsMachine(current),
 			saying(() => [{ type: "sandbox.error", data: { previousState: "running", reason } }]),
 		).catch((cause: unknown) => {
 			if (cause instanceof KantelError && cause.code === "not_found") return undefined;
@@ -195,6 +210,7 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 	return {
 		reportHealth,
 		reportExit,
+		reportGone: (hostId, sandboxId) => ended(hostId, sandboxId, GONE_FROM_HOST_REASON, () => true),
 		reportHostConnection,
 
 		async reportMounts(hostId, sandboxId, statuses, mountsAt) {

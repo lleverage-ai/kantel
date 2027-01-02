@@ -1,7 +1,7 @@
 // A microVM its host ends without Kantel asking is reported `stopped` with an error, in an event when its VM exits or in
 // the host's hello after a restart; Kantel puts a sandbox it had running there in error, saying why (#808).
 import { createKantelClient } from "@kantel/api/sdk";
-import { createComputeApi, hostExitReason, joinTokenSpender } from "@kantel/compute";
+import { createComputeApi, GONE_FROM_HOST_REASON, hostExitReason, joinTokenSpender } from "@kantel/compute";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
 import { HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
@@ -45,6 +45,7 @@ async function setup(features: readonly string[] = [HOST_FEATURES.guestHealth, H
 		secrets: async () => undefined,
 		recordEgress: async () => undefined,
 		reportExit: (...report) => api.service.reportExit(...report),
+		reportGone: (...report) => api.service.reportGone(...report),
 	});
 	closers.push(
 		() => service.close(),
@@ -157,6 +158,49 @@ describe("a microVM its host ended", () => {
 		host.connect([{ ...restarted, healthAt: 3_000 }]);
 		await vi.waitFor(async () => expect((await root.getSandbox(sandbox.id)).state).toBe("error"));
 		expect((await root.getSandbox(sandbox.id)).reason).toBe(hostExitReason(HOST_RESTART));
+	});
+
+	it("is in error once its host connects without it, whatever machine its run has, and runs again once its host has it", async () => {
+		const { api, root, host } = await setup();
+		const sandbox = await root.createSandbox({ type: "microvm", wait: true });
+		const held = host.sandboxes.get(sandbox.id);
+		if (held === undefined) throw new Error("not held");
+		await root.stopSandbox(sandbox.id, { wait: true });
+		host.sandboxes.set(sandbox.id, { ...held, healthAt: 2_000 });
+		expect(await root.startSandbox(sandbox.id, { wait: true })).toMatchObject({ state: "running" });
+
+		host.sandboxes.delete(sandbox.id);
+		host.connect([]);
+		await vi.waitFor(async () => expect((await root.getSandbox(sandbox.id)).state).toBe("error"));
+		expect((await root.getSandbox(sandbox.id)).reason).toBe(GONE_FROM_HOST_REASON);
+		await api.service.idle();
+		expect((await root.startSandbox(sandbox.id, { wait: true })).state).toBe("error");
+
+		// Its host's operator put right what it couldn't read.
+		const found: HostSandbox = { ...held, state: "stopped", healthAt: 2_000 };
+		host.sandboxes.set(sandbox.id, found);
+		host.connect([found]);
+		await vi.waitFor(() => expect(host.welcomed()).toBe(true));
+		await api.service.idle();
+		expect((await root.startSandbox(sandbox.id, { wait: true })).state).toBe("running");
+	});
+
+	it("stays stopped where its host connects without it, and is left alone by a hello of a host it isn't on", async () => {
+		const { root, host, service } = await setup();
+		const [stopped, running] = [
+			await root.createSandbox({ type: "microvm", wait: true }),
+			await root.createSandbox({ type: "microvm", wait: true }),
+		];
+		await root.stopSandbox(stopped.id, { wait: true });
+		const token = await root.createHostJoinToken({ name: "other" });
+		const other = new FakeHost(service, (await service.register({ token: token.token })).hostId, []);
+		other.connect([]);
+		await vi.waitFor(() => expect(other.welcomed()).toBe(true));
+		const held = [...host.sandboxes.values()].filter(({ id }) => id === running.id);
+		host.connect(held);
+		await vi.waitFor(() => expect(host.welcomed()).toBe(true));
+		expect((await root.getSandbox(stopped.id)).state).toBe("stopped");
+		expect((await root.getSandbox(running.id)).state).toBe("running");
 	});
 
 	it("takes an unstamped exit for a run booted by a host that doesn't stamp its exits", async () => {

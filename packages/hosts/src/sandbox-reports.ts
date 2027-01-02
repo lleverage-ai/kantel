@@ -215,6 +215,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			// it was away is caught up.
 			const watchesHealth = facts.features?.includes(HOST_FEATURES.guestHealth) === true;
 			const exits: { sandboxId: string; error: string; healthAt?: number }[] = [];
+			const gone: string[] = [];
 			// What is left here of sandboxes deleted since their upgrade, isolates still to delete (`forgetPlacement`): owed
 			// this host, not reconciled as its sandboxes are, on any gateway, after any restart.
 			const leftovers = new Set<string>();
@@ -256,6 +257,8 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 				if (exit !== undefined && sandbox !== undefined) {
 					exits.push({ sandboxId: placement.sandboxId, error: exit, healthAt: healthAtOf(sandbox) });
 				}
+				// Said at every hello, not only as it is found: one that couldn't be recorded would be taken to run for good.
+				if (sandbox === undefined) gone.push(placement.sandboxId);
 				if (watchesHealth && sandbox?.state === "running" && compute.link?.reportHealth !== undefined) {
 					report(
 						compute.link.reportHealth(
@@ -285,6 +288,12 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 				await compute.link?.reportExit?.(hostId, exit.sandboxId, exit.error, exit.healthAt).catch((error: unknown) => {
 					const why = error instanceof Error ? error.message : String(error);
 					log(`[hosts] couldn't report sandbox ${exit.sandboxId}'s exit on host ${hostId}: ${why}`);
+				});
+			});
+			await eachOf(gone, async (sandboxId) => {
+				await compute.link?.reportGone?.(hostId, sandboxId).catch((error: unknown) => {
+					const why = error instanceof Error ? error.message : String(error);
+					log(`[hosts] couldn't report that host ${hostId} no longer has sandbox ${sandboxId}: ${why}`);
 				});
 			});
 			if (starting.length > 0) startingOn.set(hostId, starting);

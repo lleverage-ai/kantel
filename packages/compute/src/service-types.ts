@@ -337,6 +337,12 @@ export interface ComputeService {
 	 */
 	reportExit(hostId: string, sandboxId: string, error: string | undefined, healthAt?: number): Promise<void>;
 	/**
+	 * A host connected, and has nothing of a sandbox placed there: one `running` on it is in `error`, as for `reportExit`
+	 * and dropped as that is, but for the stamps, which a host has none of for a machine it doesn't know. Its caller sees
+	 * to it that nothing has been booted there since the host said so.
+	 */
+	reportGone(hostId: string, sandboxId: string): Promise<void>;
+	/**
 	 * A host's capacity report's holdings (`HostCapacity.stickyDisks` and `HostCapacity.holdings`) and fetches
 	 * (`HostCapacity.fetches`), received at `at`: its copies in the catalogue (`StoredDiskHolder`), held and being
 	 * fetched, are made what it reports (`DiskHolders.recordHoldings`). Nothing of sticky disks with them off, nor of

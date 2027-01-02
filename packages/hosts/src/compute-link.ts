@@ -130,6 +130,11 @@ export interface HostComputeLink {
 	 */
 	reportExit?(hostId: string, sandboxId: string, error: string, healthAt?: number): Promise<void>;
 	/**
+	 * A host connects without a sandbox placed there (`ComputeService.reportGone`). Called before the host is welcomed: no
+	 * call has reached it since it said so, so nothing newer runs there.
+	 */
+	reportGone?(hostId: string, sandboxId: string): Promise<void>;
+	/**
 	 * A host connected here (its hello welcomed) or its connection here ended: whether its sandboxes can be reached
 	 * changed (`ComputeService.reportHostConnection`). Called by the gateway holding the connection alone.
 	 */
