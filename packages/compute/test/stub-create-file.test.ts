@@ -53,4 +53,13 @@ it("gives it the permissions asked for, and follows a folder that is a link to w
 	await expect(
 		stub.writeFile("sbx_1", "/home/user/real/run.sh", bytes("y"), undefined, { ifAbsent: true }),
 	).rejects.toMatchObject({ code: "conflict", details: { reason: "file_exists" } });
+	// One to the root is no different: a file there, or a link that leads nowhere, stays.
+	await run("ln -s / root; echo theirs > /a; ln -s /nowhere /b");
+	for (const name of ["a", "b"]) {
+		await expect(
+			stub.writeFile("sbx_1", `/home/user/root/${name}`, bytes("y"), undefined, { ifAbsent: true }),
+		).rejects.toMatchObject({ code: "conflict", details: { reason: "file_exists" } });
+	}
+	await stub.writeFile("sbx_1", "/home/user/root/c", bytes("ours"), 0o600, { ifAbsent: true });
+	expect(await run("cat /a /c; readlink /b; stat -c %a /c")).toBe("theirs\nours/nowhere\n600\n");
 });
