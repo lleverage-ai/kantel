@@ -92,3 +92,15 @@ describe("A revived sandbox's shape", () => {
 		expect(started.resources).toMatchObject({ vcpus: 1, memoryMb: 1024 });
 	});
 });
+
+describe("A write to a sandbox on the stand-in", () => {
+	it("only where nothing is leaves the file that is there", async () => {
+		const { call } = stack(createMemoryStore());
+		const { id } = await call("POST", "/sandboxes", { type: "microvm", wait: true });
+		const put = (content: string) =>
+			call("PUT", `/sandboxes/${id}/files`, { path: "/home/user/a", content, ifAbsent: true });
+		await put("first");
+		await expect(put("second")).rejects.toThrow(/409 .*file_exists/);
+		expect(await call("GET", `/sandboxes/${id}/files?path=/home/user/a`)).toMatchObject({ content: "first" });
+	});
+});
