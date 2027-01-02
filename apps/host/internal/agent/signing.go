@@ -200,7 +200,9 @@ type signingBatcher struct {
 
 	kick chan struct{}
 	stop chan struct{}
-	once sync.Once
+	// journals is the writing of the journal, which ends after stop.
+	journals sync.WaitGroup
+	once     sync.Once
 }
 
 func newSigningBatcher(run string, link func() (*caller, bool), send func(*caller, proto.Event) error, log *slog.Logger) *signingBatcher {

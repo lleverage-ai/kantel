@@ -25,8 +25,14 @@ func journalled(t testing.TB, run, path string, acks bool) (*signingWire, *signi
 	b := w.batcher()
 	b.named = run
 	b.keepIn(path)
-	t.Cleanup(b.close)
+	t.Cleanup(func() { closed(b) })
 	return w, b
+}
+
+// closed ends b, and returns once nothing of it writes the journal, or makes it again, any more.
+func closed(b *signingBatcher) {
+	b.close()
+	b.journals.Wait()
 }
 
 func keptIDs(b *signingBatcher) (out []string) {
@@ -224,7 +230,7 @@ func TestTheSigningJournalIsReadOnceItCanBe(t *testing.T) {
 	}
 	b := newSigningWire(true).batcher()
 	b.interval = 5 * time.Millisecond
-	t.Cleanup(b.close)
+	t.Cleanup(func() { closed(b) })
 	b.keepIn(path)
 	b.add(proto.SigningRecord{})
 	if err := errors.Join(os.WriteFile(path+".new", raw, 0o600), os.Rename(path+".new", path)); err != nil {
