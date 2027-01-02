@@ -5,25 +5,31 @@
 import { useRef, useState } from "react";
 import { Button } from "../../primitives/button.tsx";
 import { TextAreaField } from "../../primitives/controls.tsx";
-import { gotNoAnswer } from "../../primitives/load.ts";
+import { mayBeDone } from "../../primitives/load.ts";
 import { PlayIcon } from "../../primitives/lucide.tsx";
 import { messageOf } from "../parts.tsx";
 
 /** As tall as a pasted script may make it, in rows, before it scrolls. */
 const MOST_ROWS = 8;
 
-/** Why one couldn't be run. With no answer at all it may have started, and the same again is answered that one. */
-export const runFailure = (error: unknown): string =>
-	(gotNoAnswer(error) && !(error instanceof Object && "status" in error)) || error instanceof SyntaxError
-		? "Kantel didn't answer, so it may have started. Press Run again to find out: it won't run twice."
-		: messageOf(error, "Kantel couldn't run it. Try again.");
+/** Why one couldn't be run, or may have been: the same again is then answered the one that started. */
+export function runFailure(error: unknown): string {
+	const why = messageOf(error, "Kantel couldn't run it.");
+	if (!mayBeDone(error)) return why;
+	const said =
+		error instanceof Object && "status" in error ? `${why.replace(/[.\s]+$/, "")}.` : "Kantel didn't answer.";
+	return `${said} It may have started. Press Run again to find out: it won't run twice.`;
+}
 
 export function RunCommand({
 	run,
+	available,
 	starting,
 }: {
 	/** Starts it, and answers whether it did; why it didn't is said by the page. */
 	run: (command: string) => Promise<boolean>;
+	/** One can be run now. What was typed while it could is kept until it can again, and shown meanwhile. */
+	available: boolean;
 	/** Its sandbox isn't up yet: a command waits for it. */
 	starting: boolean;
 }) {
@@ -31,7 +37,7 @@ export function RunCommand({
 	const [busy, setBusy] = useState(false);
 	const form = useRef<HTMLFormElement>(null);
 	const field = useRef<HTMLTextAreaElement>(null);
-	const ready = draft.trim() !== "" && !busy;
+	const ready = available && draft.trim() !== "" && !busy;
 	const send = async () => {
 		if (!ready) return;
 		setBusy(true);
@@ -42,6 +48,7 @@ export function RunCommand({
 		// Run has nothing left to press. Someone who has gone on elsewhere is left there.
 		if (form.current?.contains(document.activeElement)) field.current?.focus();
 	};
+	if (!available && draft === "" && !busy) return null;
 	return (
 		<form
 			ref={form}
@@ -55,7 +62,13 @@ export function RunCommand({
 				ref={field}
 				label="Run a command"
 				hideLabel
-				hint={starting ? "It starts once the sandbox is up, and runs on if you leave." : undefined}
+				hint={
+					!available
+						? "It can be run once the sandbox can be reached and runs."
+						: starting
+							? "It starts once the sandbox is up, and runs on if you leave."
+							: undefined
+				}
 				className="min-w-0 flex-1"
 				mono
 				compact
@@ -74,7 +87,7 @@ export function RunCommand({
 					void send();
 				}}
 			/>
-			<Button type="submit" icon={<PlayIcon size="sm" />} busy={busy} disabled={draft.trim() === ""}>
+			<Button type="submit" icon={<PlayIcon size="sm" />} busy={busy} disabled={!available || draft.trim() === ""}>
 				Run
 			</Button>
 		</form>

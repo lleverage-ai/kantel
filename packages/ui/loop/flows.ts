@@ -769,6 +769,43 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "one run from here doesn't hide another's that started just before it",
+		story: "compute--sandbox-logs--run-between",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			await field.fill("mine");
+			await field.press("Enter");
+			await page.getByRole("button", { name: "mine", exact: true }).waitFor();
+			await page.getByRole("button", { name: "theirs", exact: true }).waitFor({ timeout: 12_000 });
+		},
+	},
+	{
+		name: "a command being typed, or on its way, outlasts its host going away",
+		story: "compute--sandbox-logs--run-host-away",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			const button = page.getByRole("button", { name: "Run", exact: true });
+			const host = (to: "away" | "back") => page.getByRole("button", { name: `Host ${to}` }).click();
+			await host("away");
+			await field.waitFor({ state: "detached" });
+			await host("back");
+			await field.fill("make all");
+			await host("away");
+			is("the draft while it is away", await field.inputValue(), "make all");
+			is("Run while it is away", await button.isDisabled(), true);
+			await field.press("Enter");
+			await host("back");
+			is("the draft", await field.inputValue(), "make all");
+			await field.press("Enter");
+			await page.getByText("Runs asked for: 1").waitFor();
+			await host("away");
+			await host("back");
+			is("it is on its way still", await button.getAttribute("aria-busy"), "true");
+			await field.press("Enter");
+			await page.getByText("Runs asked for: 1").waitFor();
+		},
+	},
+	{
 		name: "a command on its way isn't run twice",
 		story: "compute--sandbox-logs--run-slow",
 		run: async (page) => {

@@ -112,6 +112,55 @@ export const RunUnanswered: Story = () => (
 	<Scenario change={(source) => ({ ...source, runCommand: () => Promise.reject(new TypeError("Failed to fetch")) })} />
 );
 
+/** Someone else's starts just before one run from here does, and is there with the next read of what is new. */
+export const RunBetween: Story = () => (
+	<Scenario
+		change={(source) => {
+			let ran = false;
+			const theirs: SandboxCommand = {
+				...{ id: "cmd_theirs", command: "theirs", startedAt: FIXTURE_NOW - 1_000, state: "exited", exitCode: 0 },
+				...{ durationMs: 10, by: "ci-runner", stdout: "", stderr: "", outputCut: false },
+			};
+			return {
+				...source,
+				runCommand: (id, command) => {
+					ran = true;
+					return source.runCommand?.(id, command) as Promise<SandboxCommand>;
+				},
+				history: async (id, newer) => {
+					const read = await source.history(id, newer);
+					const has = ran && (newer === undefined || theirs.startedAt >= newer.since);
+					return has ? { ...read, items: [...read.items, theirs] } : read;
+				},
+			};
+		}}
+	/>
+);
+
+/** Its host goes and comes back as someone types, or as one is on its way: what was typed stays, and isn't sent twice. */
+export const RunHostAway: Story = () => {
+	const [away, setAway] = useState(false);
+	const [asked, setAsked] = useState(0);
+	return (
+		<div className="flex flex-col items-start gap-3">
+			<Button onClick={() => setAway((was) => !was)}>{away ? "Host back" : "Host away"}</Button>
+			<p className="m-0 text-sm text-muted">Runs asked for: {asked}</p>
+			<div className="w-full">
+				<Scenario
+					sandbox={away ? { ...API_SERVER, hostUnreachable: true } : API_SERVER}
+					change={(source) => ({
+						...source,
+						runCommand: () => {
+							setAsked((count) => count + 1);
+							return new Promise<never>(() => {});
+						},
+					})}
+				/>
+			</div>
+		</div>
+	);
+};
+
 /** One that runs no commands, or whose host is away: nothing is offered. */
 export const RunsNone: Story = () => <Scenario sandbox={{ ...API_SERVER, noCommands: true }} />;
 
