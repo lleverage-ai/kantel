@@ -51,10 +51,10 @@ func (m *Manager) Freeze(id, opID string, wait time.Duration) error {
 	if slices.Contains(s.meta.UpgradesOver, opID) {
 		return conflict("upgrade %s of sandbox %s is over", opID, id)
 	}
-	s.meta.Frozen = opID
+	s.freeze(opID)
 	if err := s.saveMeta(); err != nil {
 		// Unsaved still: the disk may have the freeze all the same (writeJSONFile), which a thaw then takes off it.
-		s.meta.Frozen = ""
+		s.freeze("")
 		return err
 	}
 	return nil
@@ -76,7 +76,8 @@ func (m *Manager) Thaw(id, opID string, over bool) error {
 	defer s.mu.Unlock()
 	changed := s.unsaved
 	if s.meta.Frozen == opID {
-		s.meta.Frozen, s.man, s.children, changed = "", nil, nil, true
+		s.freeze("")
+		s.man, s.children, changed = nil, nil, true
 	}
 	if kept := s.meta.UpgradesOver; over && !slices.Contains(kept, opID) {
 		s.meta.UpgradesOver = append(slices.Clone(kept[max(0, len(kept)+1-upgradesOverKept):]), opID)
@@ -88,15 +89,23 @@ func (m *Manager) Thaw(id, opID string, over bool) error {
 	return s.saveMeta()
 }
 
-// FrozenBy is the upgrade that holds the sandbox still, or "".
+// freeze has upgrade opID hold the sandbox still, or none with "". Under mu.
+func (s *sandbox) freeze(opID string) {
+	s.meta.Frozen = opID
+	s.frozenBy.Store(&opID)
+}
+
+// FrozenBy is the upgrade that holds the sandbox still, or "". It doesn't wait for what is being done to the sandbox, as a
+// snapshot of it may take long and the host's list asks this of it.
 func (m *Manager) FrozenBy(id string) string {
 	s, err := m.get(id)
 	if err != nil {
 		return ""
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.meta.Frozen
+	if op := s.frozenBy.Load(); op != nil {
+		return *op
+	}
+	return ""
 }
 
 // ExportTar writes the sandbox's /workspace to w as a tar: its directories, its files (from the account's blobs, with

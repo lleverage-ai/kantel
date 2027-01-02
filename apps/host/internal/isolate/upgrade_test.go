@@ -293,6 +293,27 @@ func TestNeedsMicrovmReadsTheShellsAnswer(t *testing.T) {
 	}
 }
 
+// Whose upgrade holds an isolate is answered while something has the isolate, as a snapshot of it does: the host's list asks
+// it, and waits for none.
+func TestWhoFrozeAnIsolateIsAnsweredWithoutWaitingForIt(t *testing.T) {
+	c := newCollector(t)
+	c.create("iso_1", "")
+	c.must(c.Freeze("iso_1", "upg_1", time.Second))
+	s := c.sandboxes["iso_1"]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	by := make(chan string, 1)
+	go func() { by <- c.FrozenBy("iso_1") }()
+	select {
+	case op := <-by:
+		if op != "upg_1" {
+			t.Errorf("held by %q", op)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("it waited for the isolate")
+	}
+}
+
 // Freeze waits for a command or write under way (one holding the exec lock) to end, then refuses every write until
 // Thaw, so the files an upgrade copies are one version; a freeze that waits too long fails, and the isolate is as it
 // was. It is kept on disk.

@@ -41,6 +41,8 @@ type upgradeIsolateTier struct {
 	failDispose error
 	onExport    func()
 	onGet       func()
+	// onListed runs once it has been listed, before the list is answered.
+	onListed func()
 }
 
 func (f *upgradeIsolateTier) Freeze(_, opID string, _ time.Duration) error {
@@ -137,6 +139,9 @@ func (f *upgradeIsolateTier) List() []proto.SandboxInfo {
 		if there {
 			out = append(out, proto.SandboxInfo{ID: id, Tier: isolate.Tier, State: proto.StateRunning})
 		}
+	}
+	if f.onListed != nil {
+		f.onListed()
 	}
 	return out
 }
@@ -848,6 +853,27 @@ func TestASandboxIsFoundAsItsUpgradeEnds(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An upgrade begun and done while the host's sandboxes are listed hides its sandbox from no list.
+func TestAListFindsASandboxUpgradedMeanwhile(t *testing.T) {
+	h, iso, mv, _ := newUpgradeHost(t)
+	for _, tier := range []struct {
+		name string
+		hook *func()
+	}{{microvm.Tier, &mv.onListed}, {isolate.Tier, &iso.onListed}} {
+		iso.present["sbx_up"] = true
+		delete(mv.running, "sbx_up")
+		// Each hook is called with its own fake's lock held, so it is set here as the other tier's is not.
+		*tier.hook = func() {
+			mv.running["sbx_up"] = true
+			iso.present["sbx_up"] = false
+		}
+		if list := h.List(); len(list) != 1 || list[0].ID != "sbx_up" {
+			t.Errorf("upgraded once the %ss were listed: %+v", tier.name, list)
+		}
+		*tier.hook = nil
 	}
 }
 

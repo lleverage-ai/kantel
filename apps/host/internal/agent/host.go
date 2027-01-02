@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -424,20 +425,26 @@ func (h *Host) List() []proto.SandboxInfo {
 	making := h.making.list()
 	out := []proto.SandboxInfo{} // [], not null, on a host with none
 	at := map[string]int{}
+	// The isolates looked at first: one that becomes a microVM meanwhile is then seen as the one, the other or both, never as
+	// neither.
+	has := map[string][]proto.SandboxInfo{}
+	for _, name := range slices.Backward(h.order) {
+		has[name] = h.tiers[name].List()
+	}
 	for _, name := range h.order {
-		for _, info := range h.tiers[name].List() {
+		for _, info := range has[name] {
 			i, twice := at[info.ID]
 			if !twice {
 				at[info.ID] = len(out)
 				out = append(out, info)
 			} else if h.staged(info.ID) || !h.tiers[out[i].Tier].Has(info.ID) {
-				// An upgrade's two, its microVM listed first: the isolate, while that is being made, or was undone since.
+				// An upgrade's two, its microVM first: the isolate, while that is being made, or was undone since.
 				out[i] = info
 			}
 		}
 	}
 	for _, info := range making {
-		if _, has := at[info.ID]; !has {
+		if _, listed := at[info.ID]; !listed {
 			out = append(out, info)
 		}
 	}
