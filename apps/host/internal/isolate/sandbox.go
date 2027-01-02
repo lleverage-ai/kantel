@@ -2,6 +2,7 @@ package isolate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -85,9 +86,11 @@ type sandbox struct {
 	busy      time.Duration
 	busySince time.Time
 	// man is the sandbox's parsed manifest, read once from manifest.json and replaced only after a durable write.
-	// Immutable once stored, so readers share it without copying and a failed write leaves it untouched. Nil while it is
-	// stopped (keep). Under mu.
-	man Manifest
+	// manRaw is its compact JSON encoding kept beside it for /exec (nil until encoded, cleared whenever man changes or
+	// is dropped). Immutable once stored, so readers share both without copying and a failed write leaves them untouched.
+	// Nil while it is stopped (keep). Under mu.
+	man    Manifest
+	manRaw json.RawMessage
 	// children are man's names by the directory they are in, while an upgrade holds the sandbox still and lists every one
 	// (listed). Immutable once stored. Under mu.
 	children map[string][]string
@@ -328,7 +331,7 @@ func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (_ proto.Snapsho
 	s.egressGen++
 	s.endCommands("stopped")
 	// Once its snapshot is taken.
-	defer func() { s.man = nil }()
+	defer func() { s.dropManifest() }()
 	if err := s.saveMeta(); err != nil {
 		return proto.SnapshotInfo{}, err
 	}

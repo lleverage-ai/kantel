@@ -414,8 +414,8 @@ func TestManifestCacheInvalidatedOnWriteError(t *testing.T) {
 	if err := m.WriteFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/b.txt"}, []byte("b")); err == nil {
 		t.Fatal("expected WriteFile to fail when manifest.json is a directory")
 	}
-	if s.man != nil {
-		t.Fatal("expected s.man to be cleared after failed WriteFile manifest write")
+	if s.man != nil || s.manRaw != nil {
+		t.Fatal("expected s.man and s.manRaw to be cleared after failed WriteFile manifest write")
 	}
 	restoreManifest("from-disk-1", "disk1.txt")
 	got, err := m.ReadFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/disk1.txt"})
@@ -423,7 +423,7 @@ func TestManifestCacheInvalidatedOnWriteError(t *testing.T) {
 		t.Fatalf("ReadFile after WriteFile failure: %q %v", got.Data, err)
 	}
 
-	// 2. Exec clears s.man on writeJSONFile error.
+	// 2. Exec clears s.man and s.manRaw on writeJSONFile error.
 	sha, err := m.putBlob("acct", []byte("exec-out"))
 	if err != nil {
 		t.Fatal(err)
@@ -438,12 +438,88 @@ func TestManifestCacheInvalidatedOnWriteError(t *testing.T) {
 	if _, err := m.Exec(context.Background(), proto.ExecParams{SandboxID: "iso_1", Command: "true"}, nil); err == nil {
 		t.Fatal("expected Exec to fail when manifest.json is a directory")
 	}
-	if s.man != nil {
-		t.Fatal("expected s.man to be cleared after failed Exec manifest write")
+	if s.man != nil || s.manRaw != nil {
+		t.Fatal("expected s.man and s.manRaw to be cleared after failed Exec manifest write")
 	}
 	restoreManifest("from-disk-2", "disk2.txt")
 	got, err = m.ReadFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/disk2.txt"})
 	if err != nil || string(got.Data) != "from-disk-2" {
 		t.Fatalf("ReadFile after Exec failure: %q %v", got.Data, err)
+	}
+}
+
+// The cached encoded manifest (s.manRaw) is reused across unchanged Exec calls and invalidated whenever WriteFile,
+// Exec, or Stop changes or drops the manifest so a stale manifest is never sent to the runtime.
+func TestEncodedManifestCacheInvalidation(t *testing.T) {
+	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"a.txt": "a"}, nil, nil)
+	s := m.sandboxes["iso_1"]
+	var sent []Manifest
+	var reply Manifest
+	m.runtimes = map[string]*runtime{"acct": runtimeAt(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Manifest Manifest `json:"manifest"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode /exec body: %v", err)
+		}
+		sent = append(sent, body.Manifest)
+		ans := map[string]any{"exitCode": 0, "changed": []string{}}
+		if reply != nil {
+			ans["manifest"] = reply
+			ans["changed"] = []string{"c.txt"}
+		}
+		_ = json.NewEncoder(w).Encode(ans)
+	}))}
+
+	if _, err := m.Exec(context.Background(), proto.ExecParams{SandboxID: "iso_1", Command: "true"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	firstPtr := &s.manRaw[0]
+	if _, err := m.Exec(context.Background(), proto.ExecParams{SandboxID: "iso_1", Command: "true"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.manRaw) == 0 || &s.manRaw[0] != firstPtr {
+		t.Fatal("expected s.manRaw to be reused across unchanged Exec calls")
+	}
+
+	// WriteFile invalidates s.manRaw so the next Exec sends the updated file.
+	if err := m.WriteFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/b.txt"}, []byte("b")); err != nil {
+		t.Fatal(err)
+	}
+	if s.manRaw != nil {
+		t.Fatal("expected WriteFile to clear s.manRaw")
+	}
+	shaC, err := m.putBlob("acct", []byte("c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply = Manifest{
+		"a.txt": s.man["a.txt"],
+		"b.txt": s.man["b.txt"],
+		"c.txt": {Kind: "file", SHA: shaC, Size: 1, Mode: 0o644},
+	}
+	if _, err := m.Exec(context.Background(), proto.ExecParams{SandboxID: "iso_1", Command: "write c"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sent[2]["b.txt"]; !ok {
+		t.Fatalf("Exec after WriteFile sent stale manifest: %+v", sent[2])
+	}
+	if s.manRaw != nil {
+		t.Fatal("expected changed Exec manifest to clear s.manRaw")
+	}
+	reply = nil
+	if _, err := m.Exec(context.Background(), proto.ExecParams{SandboxID: "iso_1", Command: "true"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sent[3]["c.txt"]; !ok {
+		t.Fatalf("Exec after changed Exec sent stale manifest: %+v", sent[3])
+	}
+
+	// Stop drops both s.man and s.manRaw.
+	if _, err := m.Stop(context.Background(), proto.StopParams{SandboxID: "iso_1"}); err != nil {
+		t.Fatal(err)
+	}
+	if s.man != nil || s.manRaw != nil {
+		t.Fatal("expected Stop to clear both s.man and s.manRaw")
 	}
 }

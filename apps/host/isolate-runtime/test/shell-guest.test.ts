@@ -312,20 +312,41 @@ describe("omitUnchangedManifest", () => {
 		expect(compat.saved.manifest).toEqual(manifest);
 		expect(compat.unchanged.manifest).toEqual(manifest);
 
-		// Any mutation (add, edit, chmod, mkdir, symlink, remove all) always returns manifest.
+		// Any mutation (add, edit, copy, overwrite via copy, move, hard link, chmod, mkdir, symlink, remove all)
+		// always marks the filesystem dirty and returns manifest.
+		const twoFiles = {
+			"a.txt": { kind: "file", sha, size: payload.byteLength, mode: 0o644 },
+			"b.txt": {
+				kind: "file",
+				sha: createHash("sha256").update(text("beta\n")).digest("hex"),
+				size: 5,
+				mode: 0o644,
+			},
+		};
+		const twoBlobs = { [sha]: payload, [twoFiles["b.txt"].sha]: text("beta\n") };
 		for (const [cmd, expectChanged] of [
 			["echo hi > out.txt", ["out.txt"]],
+			["cp a.txt copy.txt", ["copy.txt"]],
+			["cp a.txt b.txt", ["b.txt"]],
+			["mv a.txt moved.txt", ["moved.txt", "a.txt"]],
+			["ln a.txt hard.txt", ["hard.txt"]],
 			["chmod 755 a.txt", ["a.txt"]],
 			["mkdir empty", ["empty"]],
 			["ln -s a.txt link", ["link"]],
-			["rm a.txt", ["a.txt"]],
+			["rm a.txt b.txt", ["a.txt", "b.txt"]],
 		] as const) {
-			const { saved, commits } = await runWith(manifest, { [sha]: payload }, cmd, true);
-			expect(saved.changed, cmd).toEqual([...expectChanged]);
+			const { saved, commits } = await runWith(twoFiles, twoBlobs, cmd, true);
+			expect(saved.changed.toSorted(), cmd).toEqual([...expectChanged].toSorted());
 			expect(saved.manifest, cmd).toBeDefined();
 			expect(commits, cmd).toBe(1);
-			if (cmd === "rm a.txt") expect(saved.manifest).toEqual({});
+			if (cmd === "rm a.txt b.txt") expect(saved.manifest).toEqual({});
 		}
+
+		// Writes outside /workspace (e.g. /tmp) do not force a commit or mark the workspace changed.
+		const tmpWrite = await runWith(manifest, { [sha]: payload }, "echo hi > /tmp/scratch && cat a.txt > /dev/null", true);
+		expect(tmpWrite.saved.changed).toEqual([]);
+		expect(tmpWrite.saved.manifest).toBeUndefined();
+		expect(tmpWrite.commits).toBe(0);
 
 		// Implicit parent directory materialised by InMemoryFs is a real manifest change, never omitted.
 		const implicit = { "sub/a.txt": { kind: "file", sha, size: payload.byteLength, mode: 0o644 } };
