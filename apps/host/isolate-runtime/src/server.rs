@@ -2,8 +2,8 @@
 //! apps/host/isolate/src/host.ts; see CONTRACT.md.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -18,10 +18,13 @@ use serde_json::{Value, json};
 use crate::config::{
     Config, DEFAULT_MEMORY_MIB, DEFAULT_WALL, MAX_MEMORY_MIB, MAX_WALL, MIN_MEMORY_MIB,
 };
-use crate::isolate::{PY_READY, ShellHandle, ShellReply, engine, spawn_shell};
+use crate::isolate::{PY_READY, ShellHandle, ShellReply, engine, try_spawn_shell};
 use crate::limits::Command;
 use crate::workspace::Workspace;
 use crate::workspace::manifest::ManifestWorkspace;
+
+const SHELL_REFILL_RETRY_BASE: Duration = Duration::from_millis(500);
+const SHELL_REFILL_RETRY_MAX: Duration = Duration::from_secs(10);
 
 struct Session {
     handle: Arc<ShellHandle>,
@@ -50,6 +53,8 @@ pub struct App {
     sessions: Sessions,
     pool: std::sync::Mutex<VecDeque<ShellHandle>>,
     want: AtomicUsize,
+    refill_retry_scheduled: AtomicBool,
+    refill_retry_failures: AtomicU32,
     cfg: Config,
 }
 
@@ -59,6 +64,8 @@ impl App {
             sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             pool: std::sync::Mutex::new(VecDeque::new()),
             want: AtomicUsize::new(cfg.pool),
+            refill_retry_scheduled: AtomicBool::new(false),
+            refill_retry_failures: AtomicU32::new(0),
             cfg,
         })
     }
@@ -127,22 +134,60 @@ async fn healthz(State(app): State<Arc<App>>) -> Json<Value> {
 
 /// Pre-load the shell pool to the configured size (called at start-up).
 pub fn warm_pool(app: &App) {
-    refill_pool(app);
+    let _ = refill_pool(app);
 }
 
-fn refill_pool(app: &App) {
+fn refill_pool(app: &App) -> bool {
     let want = app.want.load(Ordering::Relaxed);
     let mut pool = app.pool.lock().unwrap();
     while pool.len() < want {
-        pool.push_back(spawn_shell(Arc::from(""), DEFAULT_MEMORY_MIB, true));
+        match try_spawn_shell(Arc::from(""), DEFAULT_MEMORY_MIB, true) {
+            Ok(h) => pool.push_back(h),
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "failed to spawn shell pool worker; will retry refill later"
+                );
+                return false;
+            }
+        }
     }
+    app.refill_retry_failures.store(0, Ordering::Relaxed);
+    true
+}
+
+fn refill_pool_or_retry(app: &Arc<App>) {
+    if refill_pool(app) {
+        return;
+    }
+    let failures = app.refill_retry_failures.fetch_add(1, Ordering::Relaxed);
+    let delay = SHELL_REFILL_RETRY_BASE
+        .saturating_mul(1u32 << failures.min(5))
+        .min(SHELL_REFILL_RETRY_MAX);
+    if app
+        .refill_retry_scheduled
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let weak: Weak<App> = Arc::downgrade(app);
+    engine().io.spawn(async move {
+        tokio::time::sleep(delay).await;
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        app.refill_retry_scheduled.store(false, Ordering::Release);
+        let a = app.clone();
+        let _ = tokio::task::spawn_blocking(move || refill_pool_or_retry(&a)).await;
+    });
 }
 
 async fn warm(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Json<Value> {
     let size = body["size"].as_u64().unwrap_or(0).min(64) as usize;
     app.want.store(size, Ordering::Relaxed);
     let a = app.clone();
-    tokio::task::spawn_blocking(move || refill_pool(&a))
+    tokio::task::spawn_blocking(move || refill_pool_or_retry(&a))
         .await
         .ok();
     Json(json!({ "ok": true, "idle": app.pool.lock().unwrap().len(), "want": size }))
@@ -249,6 +294,21 @@ fn assign(
         ));
     }
     let mut needs_refill = false;
+    let spawn_fresh = || {
+        try_spawn_shell(Arc::from(id), mem_mib, false).map_err(|e| {
+            tracing::warn!(error = %e, sandbox_id = id, "failed to spawn shell thread");
+            Box::new(
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "error": format!("could not start sandbox thread: {e}"),
+                        "retryable": true,
+                    })),
+                )
+                    .into_response(),
+            )
+        })
+    };
     let (handle, hit) = if mem_mib == DEFAULT_MEMORY_MIB {
         let popped = {
             let mut pool = app.pool.lock().unwrap();
@@ -261,10 +321,10 @@ fn assign(
                 h.sandbox_id = Arc::from(id);
                 (h, "pool")
             }
-            None => (spawn_shell(Arc::from(id), mem_mib, false), "miss"),
+            None => (spawn_fresh()?, "miss"),
         }
     } else {
-        (spawn_shell(Arc::from(id), mem_mib, false), "miss")
+        (spawn_fresh()?, "miss")
     };
     sessions.insert(
         id.to_string(),
@@ -284,7 +344,7 @@ fn assign(
     drop(sessions);
     if needs_refill && assigned.is_ok() {
         let a = app.clone();
-        tokio::task::spawn_blocking(move || refill_pool(&a));
+        tokio::task::spawn_blocking(move || refill_pool_or_retry(&a));
     }
     assigned
 }
@@ -363,6 +423,12 @@ struct GuestReplyMeta<'a> {
 fn reply_response(reply: ShellReply, hit: &'static str, started: Instant) -> Response {
     match reply {
         ShellReply::Raw(mut raw) => {
+            if !raw.trim_start().starts_with('{') {
+                return err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "bad guest reply: expected JSON object",
+                );
+            }
             let meta = match serde_json::from_str::<GuestReplyMeta>(&raw) {
                 Ok(m) => m,
                 Err(e) => {
@@ -473,6 +539,17 @@ async fn exec(State(app): State<Arc<App>>, raw_body: Bytes) -> Response {
 /// Fast path for Kantel's default per-command manifest provider: keeps the incoming manifest as a raw JSON slice
 /// straight into the guest request and parses it in `ManifestWorkspace` only if a workspace op runs.
 async fn exec_manifest_raw(app: Arc<App>, raw_body: Bytes, started: Instant) -> Response {
+    if !raw_body
+        .iter()
+        .copied()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|b| b == b'{')
+    {
+        return match serde_json::from_slice::<serde::de::IgnoredAny>(&raw_body) {
+            Ok(_) => err(StatusCode::BAD_REQUEST, "sandboxId required"),
+            Err(e) => err(StatusCode::BAD_REQUEST, format!("invalid JSON: {e}")),
+        };
+    }
     let body: ExecBody = match serde_json::from_slice(&raw_body) {
         Ok(b) => b,
         Err(e) => return err(StatusCode::BAD_REQUEST, format!("invalid JSON: {e}")),
@@ -659,7 +736,7 @@ async fn reseed(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Json<Va
     // node's and python's ready isolates too: otherwise each restored VM's first runs share their Math.random.
     crate::isolate::renew_ready_pools();
     let a = app.clone();
-    tokio::task::spawn_blocking(move || refill_pool(&a))
+    tokio::task::spawn_blocking(move || refill_pool_or_retry(&a))
         .await
         .ok();
     Json(json!({ "ok": true, "idle": app.pool.lock().unwrap().len() }))
@@ -702,7 +779,9 @@ pub fn serve(cfg: Config, embedding: crate::Embedding) -> anyhow::Result<()> {
         {
             // Pre-load the shell pool.
             let a = app.clone();
-            tokio::task::spawn_blocking(move || warm_pool(&a)).await.ok();
+            tokio::task::spawn_blocking(move || refill_pool_or_retry(&a))
+                .await
+                .ok();
         }
         let router = router(app);
         tracing::info!(listen = %cfg.listen, store = %cfg.store.describe(), egress = %cfg.egress.describe(), "kantel-isolate listening");
@@ -815,8 +894,8 @@ mod tests {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(val["retryable"], true);
 
-        // Malformed or non-object guest replies answer 500.
-        for bad in ["not-json", "[1,2]", "123"] {
+        // Malformed or non-object guest replies answer 500 (including JSON arrays that match struct fields positionally).
+        for bad in ["not-json", "[1,2]", r#"["boom",true]"#, "123"] {
             let (status, val) = read_json(reply_response(
                 ShellReply::Raw(bad.into()),
                 "session",
@@ -832,5 +911,30 @@ mod tests {
                 "{bad}: {val}"
             );
         }
+
+        // Array request bodies to exec_manifest_raw must be refused as missing sandboxId, not parsed positionally.
+        let app = App::new(Config::new(std::env::temp_dir()));
+        let (status, val) = read_json(
+            exec_manifest_raw(
+                app.clone(),
+                Bytes::from_static(br#"["sbx","echo hi"]"#),
+                started,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(val["error"], "sandboxId required");
+
+        let (status, val) =
+            read_json(exec_manifest_raw(app, Bytes::from_static(b"["), started).await).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            val["error"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("invalid JSON:"),
+            "{val}"
+        );
     }
 }

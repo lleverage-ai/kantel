@@ -144,23 +144,29 @@ impl<'de> serde::Deserialize<'de> for ParsedManifest {
                 let mut entries = BTreeMap::new();
                 let mut unparsed = Vec::new();
                 while let Some((path, raw)) = map.next_entry::<String, &'de RawValue>()? {
-                    let parsed = serde_json::from_str::<RawEntryFields<'de>>(raw.get())
-                        .ok()
-                        .and_then(|f| match f.kind.as_deref() {
-                            Some("file") => match f.sha {
-                                Some(sha) if valid_sha(&sha) => Some(Node::file(
-                                    sha.into_owned(),
-                                    f.size.unwrap_or(0),
-                                    f.mode.map(|m| m as u32 & 0o7777).unwrap_or(0o644),
-                                )),
+                    // Only deserialize objects via RawEntryFields: serde's derived struct Deserialize also accepts JSON
+                    // sequences (e.g. `["dir"]` or `["file", sha, size, mode]`), which `parse_manifest_entry` rejects.
+                    let parsed = if raw.get().trim_start().starts_with('{') {
+                        serde_json::from_str::<RawEntryFields<'de>>(raw.get())
+                            .ok()
+                            .and_then(|f| match f.kind.as_deref() {
+                                Some("file") => match f.sha {
+                                    Some(sha) if valid_sha(&sha) => Some(Node::file(
+                                        sha.into_owned(),
+                                        f.size.unwrap_or(0),
+                                        f.mode.map(|m| m as u32 & 0o7777).unwrap_or(0o644),
+                                    )),
+                                    _ => None,
+                                },
+                                Some("dir") => Some(Node::Dir),
+                                Some("symlink") => f.target.map(|t| Node::Symlink {
+                                    target: t.into_owned(),
+                                }),
                                 _ => None,
-                            },
-                            Some("dir") => Some(Node::Dir),
-                            Some("symlink") => f.target.map(|t| Node::Symlink {
-                                target: t.into_owned(),
-                            }),
-                            _ => None,
-                        });
+                            })
+                    } else {
+                        None
+                    };
                     if let Some(node) = parsed {
                         entries.insert(path, node);
                     } else if let Ok(val) = serde_json::from_str::<Value>(raw.get()) {
@@ -705,5 +711,38 @@ mod tests {
         let empty_ws = provider.open("s", &json!({})).unwrap();
         let (_, empty_start) = empty_ws.start_manifest().await.unwrap();
         assert_eq!(empty_start, Some(json!({})));
+    }
+
+    #[tokio::test]
+    async fn raw_manifest_parser_refuses_array_entries_matching_value_parser() {
+        let store: Arc<dyn BlobStore> = Arc::new(NoopStore);
+        let sha = "a".repeat(64);
+        let ok_sha = "b".repeat(64);
+        let manifest_val = json!({
+            "arr_dir": ["dir"],
+            "arr_file": ["file", sha, 10, 420],
+            "arr_link": ["symlink", "target"],
+            "ok.txt": { "kind": "file", "sha": ok_sha, "size": 5, "mode": 420 },
+        });
+        let raw_json = manifest_val.to_string();
+
+        let (raw_entries, raw_unparsed) = parse_manifest_raw(&raw_json);
+        let (val_entries, val_unparsed) = parse_manifest_entries(&manifest_val);
+        assert_eq!(raw_entries, val_entries);
+        assert_eq!(raw_entries.len(), 1);
+        assert!(raw_entries.contains_key("ok.txt"));
+        assert!(!raw_entries.contains_key("arr_dir"));
+        assert!(!raw_entries.contains_key("arr_file"));
+        assert!(!raw_entries.contains_key("arr_link"));
+        assert_eq!(raw_unparsed.len(), val_unparsed.len());
+
+        // Array file entries must not grant blob read access through ManifestWorkspace either.
+        let raw = Arc::new(RawValue::from_string(raw_json).unwrap());
+        let ws = ManifestWorkspace::from_raw_json(store, raw);
+        assert_eq!(ws.read(&sha, 100, None).await, Err(ReadError::NotFound));
+        assert_eq!(
+            ws.read(&ok_sha, 1, None).await,
+            Err(ReadError::TooLarge { size: 5, cap: 1 })
+        );
     }
 }
