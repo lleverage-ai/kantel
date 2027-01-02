@@ -1125,6 +1125,14 @@ const FLOWS: readonly Flow[] = [
 			if ((await field.inputValue()) !== "make all") await field.press("ArrowUp");
 			is("the one run from here", await field.inputValue(), "make all");
 			is("said of that", await doubt.count(), 0);
+			// Nothing is said of that one, and a folder typed before it can be had back all the same.
+			await field.fill("");
+			await folder.fill("/srv");
+			await field.press("ArrowUp");
+			if ((await field.inputValue()) !== "make all") await field.press("ArrowUp");
+			is("its own folder", await folder.inputValue(), "/home/user");
+			await page.getByRole("button", { name: "Put back what I typed" }).click();
+			is("the folder typed before", await folder.inputValue(), "/srv");
 		},
 	},
 	{

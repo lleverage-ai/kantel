@@ -220,7 +220,7 @@ export function FormField({
 			<p id={`${id}-error`} className={`kt-form-field-error ${fieldNote} text-status-error`}>
 				{error}
 			</p>
-		) : help !== null && hintAction !== undefined ? (
+		) : hintAction !== undefined ? (
 			<div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
 				{help}
 				{hintAction}
