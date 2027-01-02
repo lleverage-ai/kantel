@@ -11,7 +11,7 @@ import type {
 	SandboxBackend,
 } from "@kantel/compute";
 import { KantelError } from "@kantel/contracts";
-import { type BackendCallOptions, type BackendCalls, fromBase64, toBase64 } from "./backend-calls.ts";
+import { type BackendCallOptions, type BackendCalls, fromBase64, type SandboxRead, toBase64 } from "./backend-calls.ts";
 import { fileStreamEnd, openFileRead } from "./file-reads.ts";
 import { FILE_IDLE_MS, type FileWatch, moving, watched } from "./file-watch.ts";
 import { CLOSED_BY_CLIENT } from "./hub-streams.ts";
@@ -88,6 +88,9 @@ export type BackendFiles = Pick<
 	"deleteFile" | "fileParts" | "fileStreams" | "listFiles" | "readFile" | "writeFile"
 >;
 
+/** Where a sandbox was found, for what is then sent there. */
+type FoundAt = Pick<SandboxRead, "hostId" | "placed">;
+
 export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFilesOptions): BackendFiles {
 	const { call, featuresOf, tierOf } = calls;
 	const { place = async () => () => undefined, idleMs = FILE_IDLE_MS } = limits;
@@ -96,26 +99,27 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 	const buffers: Uint8Array[] = [];
 	let partsUnderWay = 0;
 
-	/** The sandbox's host, where it streams the sandbox's files: a microVM's, on a host that can. */
-	async function streamingHost(sandboxId: string): Promise<string | undefined> {
-		const { tier, hostId } = await tierOf(sandboxId);
-		return tier === "microvm" && (await featuresOf(hostId)).includes(HOST_FEATURES.fileStreams) ? hostId : undefined;
+	/** Where the sandbox is, where its host streams its files: a microVM's, on a host that can. */
+	async function streamingHost(sandboxId: string): Promise<FoundAt | undefined> {
+		const { tier, hostId, placed } = await tierOf(sandboxId);
+		if (tier !== "microvm" || !(await featuresOf(hostId)).includes(HOST_FEATURES.fileStreams)) return undefined;
+		return { hostId, placed };
 	}
 
 	/** `streamingHost`, refused with `not_supported` where there is none, so callers don't look it up again. */
-	async function requireStreamingHost(sandboxId: string): Promise<string> {
-		const hostId = await streamingHost(sandboxId);
-		if (hostId === undefined) throw new KantelError("not_supported", "This sandbox's host can't stream its files");
-		return hostId;
+	async function requireStreamingHost(sandboxId: string): Promise<FoundAt> {
+		const at = await streamingHost(sandboxId);
+		if (at === undefined) throw new KantelError("not_supported", "This sandbox's host can't stream its files");
+		return at;
 	}
 
-	/** Refuses a sandbox whose host doesn't take files in parts, returning its host ID so callers don't look it up again. */
-	async function partsHost(sandboxId: string): Promise<string> {
-		const { hostId } = await tierOf(sandboxId);
+	/** Refuses a sandbox whose host doesn't take files in parts, returning where it is so callers don't look it up again. */
+	async function partsHost(sandboxId: string): Promise<FoundAt> {
+		const { hostId, placed } = await tierOf(sandboxId);
 		if (!(await featuresOf(hostId)).includes(HOST_FEATURES.fileParts)) {
 			throw new KantelError("not_supported", "This sandbox's host can't take files in parts; upgrade kantel-host");
 		}
-		return hostId;
+		return { hostId, placed };
 	}
 
 	/** With what a ranged read says it is of (`revision`), from a host and guest agent that do. */
@@ -172,13 +176,15 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 
 	/**
 	 * The file in ranged reads, the next few asked for as its reader takes one: a call each, which any host and replica
-	 * carries. Those nobody is to read any more, the reader gone or one of them failed, aren't waited for.
+	 * carries, asked only while the sandbox is still where it was `found`. Those nobody is to read any more, the reader gone
+	 * or one of them failed, aren't waited for.
 	 */
-	async function readInParts(sandboxId: string, path: string, hostId: string): Promise<FileStream> {
+	async function readInParts(sandboxId: string, path: string, found: FoundAt): Promise<FileStream> {
 		let ahead = new AbortController();
 		const part = async (offset: number) => {
 			const range = { offset, length: READ_PART_BYTES };
-			const { bytes, size, revision } = await readRange(sandboxId, path, range, { hostId, signal: ahead.signal });
+			const how = { ...found, waited: true, signal: ahead.signal };
+			const { bytes, size, revision } = await readRange(sandboxId, path, range, how);
 			return { bytes, size, revision };
 		};
 		// Read before it is answered, so a file that can't be is refused, not cut short.
@@ -234,7 +240,7 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 		mode: number | undefined,
 		{ signal, moved }: FileWatch,
 	): Promise<{ readonly size: number }> {
-		const hostId = await requireStreamingHost(sandboxId);
+		const at = await requireStreamingHost(sandboxId);
 		let settle: (reason: string) => void = () => undefined;
 		const ended = new Promise<string>((resolve) => {
 			settle = resolve;
@@ -257,7 +263,7 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 					if (!finished) reader?.cancel().catch(() => undefined);
 				},
 			},
-			hostId,
+			at,
 		);
 		const source = body.getReader();
 		reader = source;
@@ -342,11 +348,10 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 			async read(sandboxId, path) {
 				const leave = await place(sandboxId, "stream");
 				try {
-					const hostId = await requireStreamingHost(sandboxId);
-					const file = await openFileRead(hosts.sandboxes, sandboxId, path, hostId).catch((error: unknown) => {
+					const at = await requireStreamingHost(sandboxId);
+					const file = await openFileRead(hosts.sandboxes, sandboxId, path, at).catch((error: unknown) => {
 						// Its host's link is another replica's, which relays calls and no file streams.
-						if (error instanceof KantelError && error.code === "not_supported")
-							return readInParts(sandboxId, path, hostId);
+						if (error instanceof KantelError && error.code === "not_supported") return readInParts(sandboxId, path, at);
 						throw error;
 					});
 					const watch = watched(idleMs);
@@ -363,22 +368,22 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 			async size(sandboxId, path) {
 				const leave = await place(sandboxId, "stream");
 				try {
-					const hostId = await requireStreamingHost(sandboxId);
+					const at = await requireStreamingHost(sandboxId);
 					// A byte of it: a host takes a length of 0 for the whole file.
-					const read = await readRange(sandboxId, path, { offset: 0, length: 1 }, { hostId });
-					if (!hosts.sandboxes.streamsHere(hostId)) requireTellable(read);
+					const read = await readRange(sandboxId, path, { offset: 0, length: 1 }, at);
+					if (!hosts.sandboxes.streamsHere(at.hostId)) requireTellable(read);
 					return read.size;
 				} finally {
 					leave();
 				}
 			},
 			async extractArchive(sandboxId, archive, target) {
-				const { hostId } = await tierOf(sandboxId);
+				const { hostId, placed } = await tierOf(sandboxId);
 				if (!(await featuresOf(hostId)).includes(HOST_FEATURES.filesExtract)) {
 					throw new KantelError("not_supported", "This sandbox's host can't extract archives; upgrade kantel-host");
 				}
 				// As long as a large archive takes to write out.
-				await call(sandboxId, HostMethods.fileExtract, { archive, target }, { timeoutMs: 30 * 60_000, hostId });
+				await call(sandboxId, HostMethods.fileExtract, { archive, target }, { timeoutMs: 30 * 60_000, placed });
 			},
 			async write(sandboxId, path, body, mode, signal) {
 				const leave = await place(sandboxId, "stream", signal);
@@ -394,10 +399,11 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 		},
 		fileParts: {
 			async write(sandboxId, path, upload, offset, body, signal) {
-				const hostId = await partsHost(sandboxId);
+				const at = await partsHost(sandboxId);
 				// The host's binary file stream (`sandbox.files.open`) writes a whole file only (no upload ID or offset), so
 				// parts stay on `sandbox.files.part` calls of at most FILE_PART_CALL_MAX_BYTES — relayed between replicas as any
-				// call is — with the sandbox's host looked up once and up to FILE_PART_IN_FLIGHT calls under way at once. Each
+				// call is — with up to FILE_PART_IN_FLIGHT calls under way at once, each only while the sandbox is still where it was as
+				// the part began: its bytes may have been waited for since, for as long as their sender took. Each
 				// has its place from before its bytes are kept until its host has them, so what parts hold is what is counted.
 				let filling: { readonly buffer: Uint8Array; readonly leave: () => void } | undefined;
 				let filled = 0;
@@ -442,7 +448,8 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 					buffers.push(buffer);
 					filling = undefined;
 					const pending = call<{ readonly size: number }>(sandboxId, HostMethods.filePart, params, {
-						hostId,
+						...at,
+						waited: true,
 						signal: watch.signal,
 					})
 						.then((answer) => {
@@ -496,19 +503,19 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 				return { size: written };
 			},
 			async complete(sandboxId, path, upload, size, sha256, mode) {
-				const hostId = await partsHost(sandboxId);
+				const at = await partsHost(sandboxId);
 				const params: HostFilePart = { sandboxId, path, upload, size, sha256, ...(mode === undefined ? {} : { mode }) };
 				// As long as reading a large file through for its SHA-256 takes.
 				const answer = await call<{ readonly size: number }>(sandboxId, HostMethods.fileComplete, params, {
 					timeoutMs: 30 * 60_000,
-					hostId,
+					...at,
 				});
 				return { name: path.split("/").pop() ?? path, path, kind: "file", size: answer.size, modifiedAt: now() };
 			},
 			async abort(sandboxId, path, upload) {
-				const hostId = await partsHost(sandboxId);
+				const at = await partsHost(sandboxId);
 				const params: HostFilePart = { sandboxId, path, upload };
-				await call(sandboxId, HostMethods.fileAbort, params, { hostId });
+				await call(sandboxId, HostMethods.fileAbort, params, at);
 			},
 		},
 		async deleteFile(sandboxId, path) {

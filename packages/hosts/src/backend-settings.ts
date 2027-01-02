@@ -136,7 +136,7 @@ export function createBackendSettings(options: BackendSettingsOptions): BackendS
 					await call(sandboxId, HostMethods.secrets, { sandboxId, version });
 				},
 				async signing(sandboxId, signing: BackendGitSigning | null, version: number, taken) {
-					const { hostId, tier } = await tierOf(sandboxId);
+					const { hostId, tier, placed } = await tierOf(sandboxId);
 					if (tier !== "microvm") return;
 					if (!(await featuresOf(hostId)).includes(HOST_FEATURES.gitSigning)) {
 						if (signing === null) return;
@@ -147,25 +147,25 @@ export function createBackendSettings(options: BackendSettingsOptions): BackendS
 					}
 					const hostSigning: HostGitSigning | null = signing === null ? null : { ...signing };
 					const params: HostSigningParams = { sandboxId, signing: hostSigning, version };
-					await call(sandboxId, HostMethods.signing, params, { hostId, ...onTaken(taken) });
+					await call(sandboxId, HostMethods.signing, params, { placed, ...onTaken(taken) });
 				},
 			},
 			async updateEnv(sandboxId, env, taken) {
 				// A host from before it could has the sandbox take its new env with its next boot, which sends it.
-				const { hostId } = await tierOf(sandboxId);
+				const { hostId, placed } = await tierOf(sandboxId);
 				if (!(await featuresOf(hostId)).includes(HOST_FEATURES.sandboxEnv)) return;
 				const params: HostEnvParams = { sandboxId, env: { ...env } };
-				await call(sandboxId, HostMethods.env, params, { hostId, ...onTaken(taken) });
+				await call(sandboxId, HostMethods.env, params, { placed, ...onTaken(taken) });
 			},
 			// Asked only of a host that promises a refresh is current when it answers (`mountsSync`): one with bucket mounts
 			// from before it would answer with whatever listing it had from the last few seconds.
 			async refreshMounts(sandboxId, path): Promise<BackendMountRefresh[]> {
-				const { hostId } = await tierOf(sandboxId);
+				const { hostId, placed } = await tierOf(sandboxId);
 				if (!(await featuresOf(hostId)).includes(HOST_FEATURES.mountsSync)) {
 					throw new KantelError("not_supported", "This sandbox's host can't refresh its mounts: update kantel-host");
 				}
 				const params: HostMountsRefresh = { sandboxId, ...(path === undefined ? {} : { path }), sync: true };
-				const statuses = await call<HostMountStatus[] | null>(sandboxId, HostMethods.mountsRefresh, params, { hostId });
+				const statuses = await call<HostMountStatus[] | null>(sandboxId, HostMethods.mountsRefresh, params, { placed });
 				return (statuses ?? []).map(({ path, status, error, objects, listedAt }) => ({
 					path,
 					status,

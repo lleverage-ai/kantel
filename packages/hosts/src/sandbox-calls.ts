@@ -1,5 +1,4 @@
 /** What is asked of a placed sandbox on its host: any method, a port and a file as streams. */
-import { goneFromHost } from "@kantel/compute";
 import { KantelError } from "@kantel/contracts";
 import type { OnHost } from "./checked-calls.ts";
 import type { LinkedCompute } from "./compute-link.ts";
@@ -8,10 +7,10 @@ import { kantelErrorFromHost, leftOnHost } from "./host-errors.ts";
 import type { CallOptions } from "./hub-calls.ts";
 import type { PortStream } from "./hub-streams.ts";
 import { shortId } from "./ids.ts";
-import type { PlacementRecords, SpokenOn } from "./placement-records.ts";
+import { type PlacementRecords, requirePlaced, type SandboxAt, type SpokenOn } from "./placement-records.ts";
 import { HostMethods } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
-import type { HostStore, SaidOn } from "./store.ts";
+import type { HostStore, PlacementRecord, SaidOn } from "./store.ts";
 
 /** The calls a host answers with the sandbox as it is then, or (a stop) that it is stopped. */
 const STATED: ReadonlySet<string> = new Set([HostMethods.get, HostMethods.start, HostMethods.resume, HostMethods.stop]);
@@ -20,24 +19,40 @@ export function createSandboxCalls({
 	store,
 	hub,
 	onHost,
-	records: { placementOf, applyReport },
+	records: { placementOf, sendsBy, readAt, applyReport },
 	spokenOn,
 	compute,
 }: {
 	readonly store: HostStore;
 	readonly hub: ReliableHub;
 	readonly onHost: OnHost;
-	readonly records: Pick<PlacementRecords, "placementOf" | "applyReport">;
+	readonly records: Pick<PlacementRecords, "placementOf" | "sendsBy" | "readAt" | "applyReport">;
 	readonly spokenOn: SpokenOn;
 	readonly compute: LinkedCompute;
 }): Pick<HostsService["sandboxes"], "call" | "openPort" | "openFile"> {
+	/**
+	 * Where a sandbox is, for a call or a stream: as its caller has read it (`at`), or as read now, and what refuses each
+	 * send once it is no longer that. Refused at once where it isn't there already, but to what only `asks` whether it is.
+	 * With `stated`, it is read now whatever the caller has read, for the answer to be applied to, and must still be that.
+	 */
+	const sending = async (
+		sandboxId: string,
+		{ hostId, placed, waited }: SandboxAt = {},
+		{ asks = false, stated = false } = {},
+	) => {
+		const named = placed ?? (hostId === undefined ? undefined : { hostId });
+		const placement = named === undefined || stated ? await placementOf(sandboxId) : undefined;
+		const at = named ?? (placement as PlacementRecord);
+		if (placement !== undefined) requirePlaced(placement, at, asks);
+		// Whoever names the host alone, or what it read elsewhere, has done so just now.
+		const since = readAt(placement ?? at) ?? Infinity;
+		const sent = { sandboxId, hostId: at.hostId, since, waited: waited === true && placement === undefined };
+		const onSend = sendsBy(sent, (latest) => requirePlaced(latest, at, asks));
+		return { hostId: at.hostId, placement, onSend };
+	};
+
 	return {
-		async call<T>(
-			sandboxId: string,
-			method: string,
-			params: object = {},
-			callOptions?: CallOptions & { readonly hostId?: string },
-		) {
+		async call<T>(sandboxId: string, method: string, params: object = {}, callOptions?: CallOptions & SandboxAt) {
 			if (
 				method === HostMethods.create ||
 				method === HostMethods.fork ||
@@ -47,21 +62,20 @@ export function createSandboxCalls({
 				throw new KantelError("invalid", `${method} has its own entry point`);
 			}
 			if (method.startsWith("host.")) throw new KantelError("forbidden", "Host methods aren't a sandbox's");
-			const { hostId: knownHostId, ...hubOptions } = callOptions ?? {};
-			const placement = knownHostId === undefined ? await placementOf(sandboxId) : undefined;
-			// A host that said it has nothing of it is sent nothing of it until it says otherwise, and is only asked whether it
-			// has. Whoever names the host has just read that it is there, but it may say so as the call waits for it to be back.
-			const refuseGone = ({ state }: { readonly state?: string } = {}) => {
-				if (state === "lost" && method !== HostMethods.get) throw goneFromHost();
-			};
-			refuseGone(placement);
-			const hostId = knownHostId ?? placement!.hostId;
+			const { hostId: knownHostId, placed: known, waited, ...hubOptions } = callOptions ?? {};
+			const sent = await sending(
+				sandboxId,
+				{ hostId: knownHostId, placed: known, waited },
+				{ asks: method === HostMethods.get, stated: STATED.has(method) },
+			);
+			const { hostId, placement } = sent;
 			/** What its host was on as it was last sent the call, which its answer comes on. */
 			let on: SaidOn | undefined;
 			const onSend = async (waited: boolean) => {
-				if (waited && method !== HostMethods.get) refuseGone(await store.getPlacement(sandboxId));
-				// Where that can't be read, the call goes all the same, and its host's event says what came of it.
-				if (STATED.has(method)) on = await spokenOn(hostId).catch(() => undefined);
+				// Where that can't be read, the call goes all the same, and its host's event says what came of it. One not connected
+				// answers nothing.
+				if (STATED.has(method) && hub.connected(hostId)) on = await spokenOn(hostId).catch(() => undefined);
+				await sent.onSend(waited);
 			};
 			const extra = method === HostMethods.stop && !("snapshotId" in params) ? { snapshotId: shortId("snap") } : {};
 			const applied = async (
@@ -94,20 +108,21 @@ export function createSandboxCalls({
 		},
 		async openPort(sandboxId, port, sink) {
 			if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new KantelError("invalid", "Not a port");
-			const placement = await placementOf(sandboxId);
+			const { hostId, onSend } = await sending(sandboxId);
 			// Every relayed stream is someone using the sandbox: its opening, and its bytes either way, count toward its
 			// idle stop. An open stream that carries nothing (an SSH session left alone) doesn't.
 			const used = () => compute.link?.activity?.(sandboxId);
 			let stream: PortStream;
 			try {
-				stream = await hub.openPort(placement.hostId, sandboxId, port, {
+				const counted = {
 					...(sink.acks === true ? { acks: true } : {}),
-					data(bytes) {
+					data(bytes: Uint8Array) {
 						used();
 						sink.data(bytes);
 					},
-					end: (reason) => sink.end(reason),
-				});
+					end: (reason: string) => sink.end(reason),
+				};
+				stream = await hub.openPort(hostId, sandboxId, port, counted, { onSend });
 			} catch (error) {
 				throw kantelErrorFromHost(error);
 			}
@@ -122,11 +137,11 @@ export function createSandboxCalls({
 				ack: (taken) => stream.ack?.(taken),
 			};
 		},
-		async openFile(sandboxId, params, sink, knownHostId) {
+		async openFile(sandboxId, params, sink, at) {
 			if (params.op !== "read" && params.op !== "write") throw new KantelError("invalid", "op is read or write");
-			const hostId = knownHostId ?? (await placementOf(sandboxId)).hostId;
+			const { hostId, onSend } = await sending(sandboxId, at);
 			try {
-				return await hub.openFile(hostId, { ...params, sandboxId }, sink);
+				return await hub.openFile(hostId, { ...params, sandboxId }, sink, { onSend });
 			} catch (error) {
 				throw kantelErrorFromHost(error);
 			}

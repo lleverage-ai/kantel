@@ -126,7 +126,7 @@ export function createBackendAccess(options: BackendAccessOptions): BackendAcces
 			await options.ports?.hide(sandboxId, port);
 		},
 		async openSsh(sandboxId, { publicKey, ttlMinutes, grantee }) {
-			const { tier } = await tierOf(sandboxId);
+			const { tier, placed } = await tierOf(sandboxId);
 			if (tier !== "microvm") throw new KantelError("not_supported", "An isolate has no SSH");
 			const key = publicKey?.trim();
 			if (key !== undefined && !PUBLIC_KEY.test(key))
@@ -135,13 +135,12 @@ export function createBackendAccess(options: BackendAccessOptions): BackendAcces
 			type Run = { exitCode: number; stdout: string; stderr: string };
 			// An injected agent serves SSH itself, with its own host key, and needs neither a shell nor ssh-keygen: its
 			// ssh-access step first. An image that ships its agent (and sshd) has no /.kantel, so the script runs.
-			const injected = await call<Run>(sandboxId, "sandbox.exec", { argv: [INJECTED_AGENT, "ssh-access"], env }).catch(
-				() => undefined,
-			);
+			const argv = [INJECTED_AGENT, "ssh-access"];
+			const injected = await call<Run>(sandboxId, "sandbox.exec", { argv, env }, { placed }).catch(() => undefined);
 			const run =
 				injected?.exitCode === 0
 					? injected
-					: await call<Run>(sandboxId, "sandbox.exec", { command: SSH_ACCESS_SCRIPT, env });
+					: await call<Run>(sandboxId, "sandbox.exec", { command: SSH_ACCESS_SCRIPT, env }, { placed, waited: true });
 			if (run.exitCode !== 0)
 				throw new KantelError("unavailable", `The sandbox could not let the key in: ${run.stderr}`);
 			const [privateKey = "", fingerprint = ""] = run.stdout.split(`${FINGERPRINT_MARK}\n`);
@@ -167,14 +166,18 @@ export function createBackendAccess(options: BackendAccessOptions): BackendAcces
 			return { url, embedUrl: url };
 		},
 		async openBrowser(sandboxId, { ttlMinutes, viewOnly, grantee }) {
-			const { tier } = await tierOf(sandboxId);
+			const { tier, placed } = await tierOf(sandboxId);
 			if (tier !== "microvm") throw new KantelError("not_supported", "An isolate has no browser");
 			// Chromium's browser-wide DevTools target, passed through the tunnel with its path. The same command says where
 			// this machine's Chromium runs now (BROWSER_SURFACE_CHECK): the image's report is from one boot of it, and this
 			// machine's display follows its own boot, its memory's and its setup.
-			const version = await call<{ exitCode: number; stdout: string }>(sandboxId, "sandbox.exec", {
-				command: `${BROWSER_SURFACE_CHECK}curl -fsS --max-time 5 http://127.0.0.1:9222/json/version`,
-			});
+			const command = `${BROWSER_SURFACE_CHECK}curl -fsS --max-time 5 http://127.0.0.1:9222/json/version`;
+			const version = await call<{ exitCode: number; stdout: string }>(
+				sandboxId,
+				"sandbox.exec",
+				{ command },
+				{ placed },
+			);
 			const ownDisplay = version.stdout.startsWith(BROWSER_SURFACE_MARK);
 			let target: string | undefined;
 			try {

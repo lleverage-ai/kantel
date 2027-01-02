@@ -115,11 +115,12 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 		params: HostExecRef | HostExecOutputParams,
 		options?: BackendCallOptions,
 	): Promise<T> {
-		const placed = options?.hostId === undefined ? await placedOn(sandboxId) : undefined;
-		if (placed?.gone === true) throw goneFromHost();
-		const asked = options?.hostId ?? placed?.hostId;
+		const read = options?.hostId === undefined ? await placedOn(sandboxId) : undefined;
+		if (read?.gone === true) throw goneFromHost();
+		const asked = options?.hostId ?? read?.hostId;
+		const placed = options?.placed ?? read?.placed;
 		try {
-			return await call<T>(sandboxId, method, params, { ...options, hostId: asked });
+			return await call<T>(sandboxId, method, params, { ...options, hostId: asked, placed });
 		} catch (error) {
 			if (isKantelError(error) && error.code === "not_found" && (await placedOn(sandboxId))?.hostId !== asked) {
 				throw new KantelError("unavailable", `${error.message}; the sandbox moved to another host meanwhile`);
@@ -129,15 +130,15 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 	}
 
 	/**
-	 * The sandbox's host (`read`, where the caller has just read it) and whether it runs commands by Kantel's ID
+	 * Where the sandbox is (`read`, where the caller has just read it) and whether its host runs commands by Kantel's ID
 	 * (`execControl`): detached ones, and kills.
 	 */
 	async function commandHost(
 		sandboxId: string,
-		read?: string,
-	): Promise<{ readonly hostId: string; readonly controls: boolean }> {
-		const hostId = read ?? (await tierOf(sandboxId)).hostId;
-		return { hostId, controls: (await featuresOf(hostId)).includes(HOST_FEATURES.execControl) };
+		read: Pick<ExecRequest, "hostId" | "placed"> = {},
+	): Promise<{ readonly at: Pick<BackendCallOptions, "hostId" | "placed">; readonly controls: boolean }> {
+		const { hostId, placed } = read.hostId === undefined ? await tierOf(sandboxId) : { ...read, hostId: read.hostId };
+		return { at: { hostId, placed }, controls: (await featuresOf(hostId)).includes(HOST_FEATURES.execControl) };
 	}
 
 	/**
@@ -241,9 +242,9 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 
 	return {
 		async exec(sandboxId, request): Promise<ExecResult> {
-			const checked = request.commandId !== undefined ? await commandHost(sandboxId, request.hostId) : undefined;
+			const checked = request.commandId !== undefined ? await commandHost(sandboxId, request) : undefined;
 			const controls = checked?.controls === true;
-			const hostId = checked?.hostId ?? request.hostId;
+			const at = checked?.at ?? { hostId: request.hostId, placed: request.placed };
 			const params: HostExecParams = {
 				command: request.command,
 				...(request.cwd === undefined ? {} : { cwd: request.cwd }),
@@ -262,7 +263,7 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 						sandboxId,
 						HostMethods.exec,
 						{ ...params, detached: true },
-						{ signal: request.signal, hostId },
+						{ signal: request.signal, ...at },
 					);
 				} catch (error) {
 					if (request.signal?.aborted) throw new DetachedWaitEnded();
@@ -284,7 +285,7 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 					signal: request.signal,
 					// The command's own limit, and some for the answer to come back; with none, an hour.
 					timeoutMs: request.timeoutMs === undefined ? 3_600_000 : request.timeoutMs + 10_000,
-					hostId,
+					...at,
 				});
 			} catch (error) {
 				// Only the wait ended (the gateway closing, or a kill already recorded): a host that runs commands by ID runs it on
@@ -319,13 +320,13 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 			return ended;
 		},
 		async killCommand(sandboxId, commandId) {
-			const { hostId, controls } = await commandHost(sandboxId);
+			const { at, controls } = await commandHost(sandboxId);
 			if (!controls) throw new KantelError("not_supported", OLD_HOST_KILL);
-			await callForCommand<{ killed: boolean }>(sandboxId, HostMethods.execKill, { commandId }, { hostId });
+			await callForCommand<{ killed: boolean }>(sandboxId, HostMethods.execKill, { commandId }, at);
 		},
 		keptCommands: {
 			async result(sandboxId, commandId, how) {
-				const { hostId, controls } = await commandHost(sandboxId, how?.hostId);
+				const { at, controls } = await commandHost(sandboxId, how);
 				if (!controls) {
 					throw new KantelError("not_supported", "This sandbox's host keeps no command results");
 				}
@@ -346,7 +347,7 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 											return;
 										onOutput({ stdout, stderr });
 									},
-						hostId,
+						...at,
 					},
 				);
 				if (status.state === "exited" && status.result !== undefined) return execResult(status.result);
@@ -360,7 +361,7 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 				} satisfies CommandProgress;
 			},
 			async output(sandboxId, commandId, stream, range, signal) {
-				const { hostId } = await tierOf(sandboxId);
+				const { hostId, placed } = await tierOf(sandboxId);
 				if (!(await featuresOf(hostId)).includes(HOST_FEATURES.execOutput)) {
 					throw new KantelError("not_supported", "This sandbox's host keeps no command output past its result");
 				}
@@ -368,7 +369,7 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 					sandboxId,
 					HostMethods.execOutput,
 					{ commandId, stream, offset: range.offset, length: Math.min(range.length, HOST_EXEC_OUTPUT_MAX_READ) },
-					{ signal, hostId },
+					{ signal, hostId, placed },
 				);
 				// Decode only if a caller reads `.bytes` (e.g. UTF-8); `encoding=base64` and `follow` pass `answer.data` through.
 				let decoded: Uint8Array | undefined;
@@ -389,11 +390,11 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 		// Asked of a host that says it lists them; one from before it could isn't asked. An isolate's, and a sandbox's
 		// whose guest agent is older, are the host's `unsupported`, so `not_supported` here too.
 		async processes(sandboxId, limit): Promise<BackendProcessList> {
-			const { hostId } = await tierOf(sandboxId);
+			const { hostId, placed } = await tierOf(sandboxId);
 			if (!(await featuresOf(hostId)).includes(HOST_FEATURES.processes)) {
 				throw new KantelError("not_supported", "This sandbox's host can't list its processes");
 			}
-			const list = await call<HostProcessList>(sandboxId, HostMethods.processes, { limit }, { hostId });
+			const list = await call<HostProcessList>(sandboxId, HostMethods.processes, { limit }, { placed });
 			return {
 				processes: (list.processes ?? []).map(({ pid, command, cpuPercent, memoryBytes }) => ({
 					pid,
@@ -405,7 +406,7 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 			};
 		},
 		async usage(sandboxId, signal) {
-			const { tier, hostId } = await tierOf(sandboxId, signal);
+			const { tier, placed } = await tierOf(sandboxId, signal);
 			if (tier !== "microvm") throw new KantelError("not_supported", "An isolate reports no usage");
 			if (signal?.aborted) throw new KantelError("aborted", "The usage reading was aborted");
 			const { stdout } = await call<{ stdout: string }>(
@@ -414,7 +415,7 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 				{
 					command: "cat /proc/loadavg; nproc; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo",
 				},
-				{ hostId, signal },
+				{ placed, signal },
 			);
 			const lines = stdout.trim().split("\n");
 			const load = Number(lines[0]?.split(" ")[0] ?? 0);

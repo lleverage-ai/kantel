@@ -25,7 +25,7 @@ export function createBackendDisks({ hosts, calls, warn }: BackendDisksOptions):
 
 	return {
 		async commitStickyDisk(sandboxId, diskId, version) {
-			const { hostId } = await tierOf(sandboxId);
+			const { hostId, placed } = await tierOf(sandboxId);
 			if (!(await featuresOf(hostId)).includes(HOST_FEATURES.stickyDisks)) {
 				throw new KantelError("not_supported", "This sandbox's host has no sticky disks; upgrade kantel-host");
 			}
@@ -36,7 +36,8 @@ export function createBackendDisks({ hosts, calls, warn }: BackendDisksOptions):
 					diskId,
 					version,
 				},
-				{ hostId },
+				// Later sandboxes start from what this commits, so it is looked at again that this is still the one asked of.
+				{ hostId, placed, waited: true },
 			);
 			return {
 				hostId,

@@ -8,6 +8,13 @@ import { type ComputeApi, createComputeApi, isUpgradeOutcomeUnknown, joinTokenSp
 import { KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
+import {
+	createHostCluster,
+	createMemoryClusterStore,
+	createReplicaKey,
+	type HostCluster,
+	type PeerTransport,
+} from "../src/cluster.ts";
 import { GUEST_FEATURES, HOST_FEATURES, type HostFacts, type HostMessage } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
@@ -2296,6 +2303,81 @@ describe("an upgrade to another host, its gateway slow or its store failing at a
 			expect([...came].sort()).toEqual(fails ? ["failed"] : ["done", "failed"]);
 		},
 	);
+
+	it("its files are sent nowhere once it is undone as the host they go to was away", async () => {
+		const { service, store, first, other, id, whole } = await copying(false);
+		const sent: string[] = [];
+		first.hold = async (method, when) => {
+			if (method !== "sandbox.files.read" || when !== "before") return;
+			first.hold = undefined;
+			await store.updatePlacement(id, ({ upgrade, ...latest }) => ({
+				...latest,
+				upgrade: upgrade && { ...upgrade, rollingBack: true },
+			}));
+			service.hub.disconnect(other.hostId, 1001, "gone");
+			await other.connect();
+			other.hold = async (method) => void sent.push(method);
+		};
+		await expect(service.sandboxes.upgrade(id, { operationId: "upg_1" })).rejects.toThrow("undone meanwhile");
+		expect(new Set(sent)).toEqual(new Set(["sandbox.delete"]));
+		expect(await whole()).toBe("isolate");
+	});
+
+	it("its files are sent nowhere once it is undone, to a host another replica holds", async () => {
+		const store = createMemoryHostStore();
+		const shared = createMemoryClusterStore();
+		const nodes = new Map<string, HostCluster>();
+		const transport = {
+			call: (to, hostId, method, params, options) => nodes.get(to.id)?.local().call(hostId, method, params, options),
+			disconnect: async () => undefined,
+			rewelcome: async () => undefined,
+			openPort: () => Promise.reject(new Error("not used")),
+		} as PeerTransport;
+		const node = async (replicaId: string) => {
+			const url = `http://${replicaId}.internal`;
+			const key = await createReplicaKey();
+			const made = createHostCluster({ store: shared, transport, replicaId, url, key, log: () => undefined });
+			nodes.set(replicaId, made);
+			closers.push(() => made.stop().catch(() => undefined));
+			return made;
+		};
+		const [a, b] = [await node("rep_a"), await node("rep_b")];
+		const vms = factsOf(["microvm"], [HOST_FEATURES.egressPolicy, HOST_FEATURES.filesExtract]);
+		const { service, root, hosts } = await setup(
+			[
+				{ name: "isolates", facts: factsOf(["isolate"], [HOST_FEATURES.egressPolicy, HOST_FEATURES.isolateFreeze]) },
+				{ name: "vms", facts: vms },
+			],
+			{ store, cluster: a },
+		);
+		const [first, was] = hosts as [Host, Host];
+		// The host its files go to connects to the other replica.
+		const peer = createHostsService({ store, publicUrl: "https://kantel.test", cluster: b, log: () => undefined });
+		closers.push(() => peer.close());
+		await a.start();
+		await b.start();
+		const other = new Host(peer, was.hostId, vms);
+		a.local().disconnect(was.hostId, 1001, "gone");
+		await other.connect();
+		await vi.waitFor(() => expect(b.local().connected(was.hostId)).toBe(true));
+		await a.tick();
+		expect(a.local().connected(was.hostId)).toBe(false);
+		const { id } = await root.createSandbox({ type: "isolate", wait: true });
+		first.sandboxes.get(id)?.files?.set("a.txt", { kind: "file", data: enc("a\n") });
+		const sent: string[] = [];
+		first.hold = async (method, when) => {
+			if (method !== "sandbox.files.read" || when !== "before") return;
+			first.hold = undefined;
+			await store.updatePlacement(id, ({ upgrade, ...latest }) => ({
+				...latest,
+				upgrade: upgrade && { ...upgrade, rollingBack: true },
+			}));
+			other.hold = async (method) => void sent.push(method);
+		};
+		await expect(service.sandboxes.upgrade(id, { operationId: "upg_1" })).rejects.toThrow("undone meanwhile");
+		expect(new Set(sent)).toEqual(new Set(["sandbox.delete"]));
+		expect(await store.getPlacement(id)).toMatchObject({ tier: "isolate", hostId: first.hostId });
+	});
 
 	it("its extraction late on a host that takes what is for any placement, finds nothing in the next one's microVM", async () => {
 		const { service, time, other, id, whole, workOn } = await copying(true);

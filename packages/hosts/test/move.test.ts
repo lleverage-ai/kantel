@@ -775,6 +775,31 @@ describe("moving a stopped sandbox to another host", () => {
 		expect(await service.sandboxes.placement(sandbox.id)).toBeUndefined();
 	});
 
+	it("is never started on its target by a move undone as that host connected again", async () => {
+		const { root, api, service, store, join } = await setup();
+		const a = await join();
+		const b = await join();
+		const sandbox = await stoppedOn(root, a, "disk");
+		await unpinned(api, sandbox.id);
+		const update = store.updatePlacement.bind(store);
+		store.updatePlacement = async (id, change, on) => {
+			const written = await update(id, change, on);
+			if (written?.move?.phase === "start" && written.move.rollingBack !== true) {
+				store.updatePlacement = update;
+				// Another gateway begins to undo it, as its target's link drops and is back.
+				await update(id, ({ move, ...latest }) => ({ ...latest, move: move && { ...move, rollingBack: true } }));
+				service.hub.disconnect(b.hostId, 1001, "gone");
+				b.connect();
+				await vi.waitFor(() => expect(service.hub.connected(b.hostId)).toBe(true));
+			}
+			return written;
+		};
+		await failure(root.moveSandbox(sandbox.id, {}));
+		await vi.waitFor(async () => expect((await service.sandboxes.placement(sandbox.id))?.move).toBeUndefined());
+		expect(methodsOf(b, sandbox.id)).toEqual(["sandbox.import", "sandbox.import.cancel"]);
+		expect(await service.sandboxes.placement(sandbox.id)).toMatchObject({ hostId: a.hostId, state: "stopped" });
+	});
+
 	it("deletes a source's copy only as the copy its move exported, so a late cleanup never removes a later move's", async () => {
 		const { root, api, service, join } = await setup();
 		const a = await join();

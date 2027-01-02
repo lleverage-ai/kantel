@@ -3,6 +3,13 @@
  */
 import type { FileRange } from "./files.ts";
 
+/** Where a backend has a sandbox: on that host, and as what it was placed there, by what it was admitted as. */
+export interface BackendPlaced {
+	readonly hostId: string;
+	readonly createdAt: number;
+	readonly admission?: string;
+}
+
 export interface ExecRequest {
 	readonly command: string;
 	/** Absolute. Default the sandbox user's home. */
@@ -20,6 +27,8 @@ export interface ExecRequest {
 	readonly commandId?: string;
 	/** The host the sandbox is on, where the backend routing the call has just read it: not looked up again. */
 	readonly hostId?: string;
+	/** What it read to say so, as the backend answered it (`RoutedBackendOptions.hostOf`): the call is for that alone. */
+	readonly placed?: BackendPlaced;
 	/**
 	 * Started to run in the background, so its end, not one call, is what `exec` waits for: it runs with no limit but
 	 * `timeoutMs`, and `keptCommands.result` can fetch its result later, from any gateway, where the backend keeps it.
@@ -130,6 +139,8 @@ export interface BackendKeptCommands {
 			readonly onOutput?: (sizes: { readonly stdout: number; readonly stderr: number }) => void;
 			/** As `ExecRequest.hostId`. */
 			readonly hostId?: string;
+			/** As `ExecRequest.placed`. */
+			readonly placed?: BackendPlaced;
 		},
 	): Promise<ExecResult | CommandProgress | undefined>;
 	/**

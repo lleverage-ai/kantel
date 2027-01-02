@@ -138,7 +138,8 @@ export type SeatQuestion =
 	| "env"
 	| "signing"
 	| "bucketSource"
-	| "diskLocate";
+	| "diskLocate"
+	| "placedOn";
 
 /** The control plane's side: what the holder tells it. Each is refused once the seat is over. */
 export type Seat = {

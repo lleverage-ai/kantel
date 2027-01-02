@@ -4,12 +4,21 @@
  */
 import { UPGRADE_MOVE_LIMITS, UPGRADE_WORKSPACE, upgradeOutcomeUnknown } from "@kantel/compute";
 import { isKantelError, KantelError, placementError } from "@kantel/contracts";
-import { DISK_COPY_TIMEOUT_MS } from "./checked-calls.ts";
+import { DISK_COPY_TIMEOUT_MS, type OnHost } from "./checked-calls.ts";
 import { GUEST_FEATURES, HOST_FEATURES, type HostExecResult, HostMethods, type HostSandbox } from "./protocol.ts";
 import { sane } from "./reported-host.ts";
 import type { Placement } from "./scheduler.ts";
 import { admits, type HostRecord, type PlacementRecord } from "./store.ts";
-import { failedCopy, handedOver, type Intent, messageOf, named, nameOf, takingOver } from "./upgrade-outcomes.ts";
+import {
+	failedCopy,
+	handedOver,
+	type Intent,
+	messageOf,
+	named,
+	nameOf,
+	requireUpgrading,
+	takingOver,
+} from "./upgrade-outcomes.ts";
 import { type UpgradeRecords, type Upgrading, unsure } from "./upgrade-records.ts";
 import type { UpgradedSandbox, UpgradesOptions } from "./upgrades.ts";
 import { createWorkspaceFiles } from "./workspace-files.ts";
@@ -52,11 +61,10 @@ export function createUpgradeCopies(
 		Pick<UpgradeRecords, "clearUpgrade" | "intend" | "rollBackCopy">,
 ) {
 	const { store, onHost, clock, log, clearUpgrade, intend, rollBackCopy } = options;
-	const { settle } = options.records;
+	const { settle, sendsBy, moment } = options.records;
 	const { reserve } = options.room;
 	const { cleanUpSource, oweCleanup } = options.copies;
 	const moveLimits = options.upgradeMoveLimits ?? UPGRADE_MOVE_LIMITS;
-	const { listWorkspace, moveFiles } = createWorkspaceFiles({ onHost, moveLimits, place: options.filePlace });
 
 	/**
 	 * Has another host make the microVM, under the same ID while the isolate, held still on its own host, stays the
@@ -128,7 +136,18 @@ export function createUpgradeCopies(
 	const copyTo = async (upgrading: Upgrading, from: HostRecord, chosen: Placement, intent: Intent) => {
 		const { sandboxId, input, source } = upgrading;
 		const target = chosen.host;
-		await onHost(
+		const { operationId } = input;
+		// Each only while this copy is under way: one settled by another gateway meanwhile is sent nothing more. All but the
+		// first have waited for the ones before.
+		const since = moment();
+		const send: OnHost = (hostId, method, params, how, known) => {
+			const onSend = sendsBy({ sandboxId, hostId, since, waited: true }, (latest) =>
+				requireUpgrading(latest, operationId),
+			);
+			return onHost(hostId, method, params, { ...how, onSend }, known);
+		};
+		const { listWorkspace, moveFiles } = createWorkspaceFiles({ onHost: send, moveLimits, place: options.filePlace });
+		await send(
 			source.hostId,
 			HostMethods.upgradeFreeze,
 			{ sandboxId, operationId: input.operationId },
@@ -137,7 +156,7 @@ export function createUpgradeCopies(
 		// Listed before the microVM is made: too much to move is refused without one.
 		const listing = await listWorkspace(sandboxId, source.hostId);
 		// From a snapshot, as long as its disk takes to copy, as a create from it.
-		const sandbox = await onHost<HostSandbox>(
+		const sandbox = await send<HostSandbox>(
 			target.id,
 			HostMethods.create,
 			createParams(upgrading, chosen, nameOf(intent, source)),
@@ -156,7 +175,7 @@ export function createUpgradeCopies(
 			},
 		);
 		if (done) return { sandbox, moved };
-		const linked = await onHost<HostExecResult>(target.id, HostMethods.exec, {
+		const linked = await send<HostExecResult>(target.id, HostMethods.exec, {
 			sandboxId,
 			...named(admission),
 			argv: ["sh", "-c", UPGRADE_LINK],

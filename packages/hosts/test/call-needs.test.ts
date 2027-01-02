@@ -165,7 +165,7 @@ describe("a host that comes back while its record is read", () => {
 			if (!swapped) {
 				swapped = true;
 				host.connection.closed(1006, "gone");
-				older.connect();
+				older.connect([...host.sandboxes.values()]);
 				await vi.waitFor(() => expect(service.hub.connected(hostId)).toBe(true));
 			}
 			return read;

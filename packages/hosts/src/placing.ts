@@ -388,6 +388,15 @@ export function createPlacing(options: PlacingOptions): Placing {
 		return latest !== undefined && ours(latest);
 	};
 
+	/** Refuses a create or fork that waited for its host, never sent, where its admission went meanwhile. */
+	const requireStarting = async (admitted: PlacementRecord): Promise<void> => {
+		if (await stillStarting(admitted)) return;
+		throw new KantelError(
+			"conflict",
+			"The sandbox was deleted, or made again, before its host could be asked to make it",
+		);
+	};
+
 	/** Leaves the placement of a create that made a lost host's sandbox again, and failed, as `putBackLost` says. */
 	const putBack = async (written: PlacementRecord, previous: PlacementRecord | undefined): Promise<void> => {
 		const outcome = (latest: PlacementRecord) => putBackLost(latest, written, previous, clock.now());
@@ -515,7 +524,8 @@ export function createPlacing(options: PlacingOptions): Placing {
 								? { timeoutMs: DISK_COPY_TIMEOUT_MS }
 								: {}),
 						onAskAgain: () => stillStarting(placement),
-						async onSend(waited) {
+						async onSend(waited, again) {
+							if (waited && !again) await requireStarting(placement);
 							on = await spokenOn(chosen.host.id, waited ? undefined : chosen.host);
 						},
 					},
@@ -601,7 +611,8 @@ export function createPlacing(options: PlacingOptions): Placing {
 					{
 						timeoutMs: DISK_COPY_TIMEOUT_MS,
 						onAskAgain: () => stillStarting(placement),
-						async onSend() {
+						async onSend(waited, again) {
+							if (waited && !again) await requireStarting(placement);
 							on = await spokenOn(source.hostId);
 						},
 					},

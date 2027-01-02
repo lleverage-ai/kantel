@@ -151,7 +151,7 @@ export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsO
 
 	return {
 		async takeSnapshot(sandboxId, options): Promise<TakenSnapshot> {
-			const { hostId } = await tierOf(sandboxId);
+			const { hostId, placed } = await tierOf(sandboxId);
 			const id = savedIdOn(await featuresOf(hostId));
 			await options?.reserve?.({ ref: snapshotRef(hostId, id), hostId });
 			// As long as a fork: a live save writes the machine's memory and copies its whole disk. Given up on sooner, it
@@ -161,7 +161,7 @@ export function createBackendSnapshots({ hosts, calls, warn }: BackendSnapshotsO
 				sandboxId,
 				"snapshot.save",
 				{ snapshotId: id, ...(options?.memory === true ? { memory: true } : {}) },
-				{ timeoutMs: DISK_COPY_TIMEOUT_MS, hostId },
+				{ timeoutMs: DISK_COPY_TIMEOUT_MS, hostId, placed, waited: true },
 			);
 			requireAsked(snap, id);
 			return takenOn(hostId, snap);

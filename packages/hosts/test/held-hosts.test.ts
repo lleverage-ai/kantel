@@ -384,6 +384,18 @@ describe("a client's stream on the holder", () => {
 		await vi.waitFor(() => expect(told).toContain("used sbx"), { timeout: 8_000 });
 		expect(told.filter((each) => each === "used sbx")).toHaveLength(1);
 	});
+
+	it("isn't opened where the host it waited for is back without its sandbox", async () => {
+		const { plane, service, hostId, host } = await setup();
+		await service.sandboxes.create({ tier: "microvm", sandboxId: "sbx" });
+		host.connection.closed(1006, "");
+		const opening = plane.holder(hostId).openPort("sbx", 22, { data: () => undefined, end: () => undefined });
+		const before = host.calls.length;
+		host.sandboxes.clear();
+		host.connect();
+		await expect(opening).rejects.toThrow("no longer has it");
+		expect(host.calls.slice(before).map(({ method }) => method)).not.toContain(HostMethods.portOpen);
+	});
 });
 
 describe("what an opened stream holds of its holder's session", () => {
