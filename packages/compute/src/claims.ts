@@ -10,43 +10,100 @@
  *
  * Either is renewed by `keepRenewed`, the one timer.
  */
+import { loggedAs } from "@kantel/contracts/failure-log";
 import { STOP_LEASE_MS, UPGRADE_STALE_MS } from "./due.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { StoredSandbox } from "./store.ts";
 
 /** How often a gateway at a sandbox's lifecycle work says it is: well within the time after which that is stale. */
 export const UPGRADE_HEARTBEAT_MS = 20_000;
+/**
+ * Consecutive renewal failures before logging once: a claim outlasts a single blip, but several in a row put it near
+ * takeover.
+ */
+export const RENEWAL_LOG_AFTER_FAILURES = 2;
 
 /** A claim renewed while its holder works. */
 export interface Renewal {
 	/** Whether a renewal has found the claim no longer the holder's (taken over, or its work ended by another call). */
 	lost(): boolean;
+	/** How many consecutive renewal attempts have failed since the last successful renewal. */
+	consecutiveFailures(): number;
+	/** When the claim was last renewed (`undefined` before the first successful renewal). */
+	lastRenewedAt(): number | undefined;
 	/** Stops renewing it. */
 	end(): void;
 	/** Does `work`, renewing the claim until it ends, however it ends. */
 	over<T>(work: () => Promise<T>): Promise<T>;
 }
 
+/** Optional observability and clock settings for `keepRenewed`. */
+export interface KeepRenewedOptions {
+	/** Short description of the claim being renewed, used in the failure log. */
+	readonly what?: string;
+	/** Record ID being renewed, used in the failure log (must be a Kantel ID, never user input). */
+	readonly about?: string;
+	/** Clock used to stamp `lastRenewedAt` (default `Date.now`). */
+	readonly now?: () => number;
+	/** Called once per failure streak when consecutive failures reach `RENEWAL_LOG_AFTER_FAILURES`. */
+	readonly onFailure?: (error: unknown) => void;
+}
+
 /**
- * Renews a claim every `everyMs` from now with `renew`, which answers whether it is still its holder's. One that fails
- * is made again at the next turn, as the claim outlasts several; one answered `false` is the last.
+ * Renews a claim every `everyMs` from now with `renew`, which answers whether it is still its holder's. At most one
+ * renewal runs at a time, so a stalled store never piles up overlapping updates. A single failure is retried on the
+ * next turn; `RENEWAL_LOG_AFTER_FAILURES` consecutive failures are logged once until a renewal succeeds again. One
+ * answered `false` is the last.
  */
-export function keepRenewed(renew: () => Promise<boolean>, everyMs: number): Renewal {
+export function keepRenewed(renew: () => Promise<boolean>, everyMs: number, options?: KeepRenewedOptions): Renewal {
 	let lost = false;
+	let ended = false;
+	let renewing = false;
+	let failures = 0;
+	let logged = false;
+	let renewedAt: number | undefined;
+	const now = options?.now ?? Date.now;
+	const onFailure = options?.onFailure ?? loggedAs(options?.what ?? "renewing a claim", options?.about);
+	const end = () => {
+		ended = true;
+		clearInterval(timer);
+	};
 	const timer = setInterval(() => {
-		renew().then(
+		if (ended || renewing) return;
+		renewing = true;
+		let attempt: Promise<boolean>;
+		try {
+			attempt = renew();
+		} catch (error) {
+			attempt = Promise.reject(error);
+		}
+		attempt.then(
 			(mine) => {
-				if (mine) return;
+				renewing = false;
+				if (mine) {
+					failures = 0;
+					logged = false;
+					renewedAt = now();
+					return;
+				}
 				lost = true;
 				end();
 			},
-			() => undefined,
+			(error: unknown) => {
+				renewing = false;
+				failures += 1;
+				if (!ended && !logged && failures >= RENEWAL_LOG_AFTER_FAILURES) {
+					logged = true;
+					onFailure(error);
+				}
+			},
 		);
 	}, everyMs);
 	(timer as { unref?: () => void }).unref?.();
-	const end = () => clearInterval(timer);
 	return {
 		lost: () => lost,
+		consecutiveFailures: () => failures,
+		lastRenewedAt: () => renewedAt,
 		end,
 		async over(work) {
 			try {
@@ -202,7 +259,14 @@ export function createSandboxClaims(options: {
 		keep(work, began) {
 			const kind: ClaimKind = KINDS[work];
 			const mine = (current: StoredSandbox) => kind.same(began, current);
-			return { ...keepRenewed(() => renew(kind, began.id, mine, now()), UPGRADE_HEARTBEAT_MS), mine };
+			return {
+				...keepRenewed(() => renew(kind, began.id, mine, now()), UPGRADE_HEARTBEAT_MS, {
+					what: "renewing a sandbox claim",
+					about: began.id,
+					now,
+				}),
+				mine,
+			};
 		},
 
 		async takeOver(work, read, still = () => true) {
@@ -219,13 +283,17 @@ export function createSandboxClaims(options: {
 			// lost, may have landed.
 			const said = new Set([takenAt]);
 			const mine = (current: StoredSandbox) => under(current) && said.has(kind.saidAt(current) ?? Number.NaN);
-			const renewal = keepRenewed(async () => {
-				const at = now();
-				said.add(at);
-				const renewed = await renew(kind, read.id, mine, at);
-				if (!renewed) said.clear();
-				return renewed;
-			}, UPGRADE_HEARTBEAT_MS);
+			const renewal = keepRenewed(
+				async () => {
+					const at = now();
+					said.add(at);
+					const renewed = await renew(kind, read.id, mine, at);
+					if (!renewed) said.clear();
+					return renewed;
+				},
+				UPGRADE_HEARTBEAT_MS,
+				{ what: "renewing a sandbox claim", about: read.id, now },
+			);
 			return {
 				...renewal,
 				sandbox,

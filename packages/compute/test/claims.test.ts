@@ -1,7 +1,7 @@
 // The claim a gateway keeps on a sandbox's lifecycle work: renewed while it works, however a renewal goes; taken over
 // once it has gone quiet, by one gateway; and lost to whoever holds it since.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSandboxClaims, keepRenewed, UPGRADE_HEARTBEAT_MS } from "../src/claims.ts";
+import { createSandboxClaims, keepRenewed, RENEWAL_LOG_AFTER_FAILURES, UPGRADE_HEARTBEAT_MS } from "../src/claims.ts";
 import { STOP_LEASE_MS, UPGRADE_STALE_MS } from "../src/due.ts";
 import { createSandboxRecords } from "../src/sandbox-records.ts";
 import { type ComputeStore, createMemoryStore, type StoredSandbox } from "../src/store.ts";
@@ -195,5 +195,88 @@ describe("keepRenewed", () => {
 		await vi.advanceTimersByTimeAsync(1_000);
 		expect(await work).toBe("done");
 		expect(renewal.lost()).toBe(true);
+	});
+
+	it("starts at most one renewal at a time when the store stalls across multiple intervals", async () => {
+		let calls = 0;
+		let resolveAttempt: ((mine: boolean) => void) | undefined;
+		const renewal = keepRenewed(
+			() => {
+				calls += 1;
+				return new Promise<boolean>((resolve) => {
+					resolveAttempt = resolve;
+				});
+			},
+			1_000,
+			{ now: () => Date.now() },
+		);
+		expect(renewal.lastRenewedAt()).toBeUndefined();
+		expect(renewal.consecutiveFailures()).toBe(0);
+		await vi.advanceTimersByTimeAsync(5_500);
+		expect(calls).toBe(1);
+		resolveAttempt?.(true);
+		await Promise.resolve();
+		expect(renewal.lastRenewedAt()).toBe(START + 5_500);
+		expect(renewal.consecutiveFailures()).toBe(0);
+		// Once the stalled call finishes, the next interval starts a new renewal.
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(calls).toBe(2);
+		resolveAttempt?.(true);
+		renewal.end();
+	});
+
+	it("logs once per streak of consecutive failures, resets on recovery, and stays silent after end", async () => {
+		let fail = true;
+		const logged: unknown[] = [];
+		const renewal = keepRenewed(
+			async () => {
+				if (fail) throw new Error("store unavailable");
+				return true;
+			},
+			1_000,
+			{ now: () => Date.now(), onFailure: (error) => logged.push(error) },
+		);
+		// First failure is not logged yet.
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(renewal.consecutiveFailures()).toBe(1);
+		expect(logged).toHaveLength(0);
+		// Reaching the threshold logs once, and subsequent failures in the same streak do not repeat it.
+		await vi.advanceTimersByTimeAsync(1_000 * (RENEWAL_LOG_AFTER_FAILURES + 2));
+		expect(renewal.consecutiveFailures()).toBe(RENEWAL_LOG_AFTER_FAILURES + 3);
+		expect(logged).toHaveLength(1);
+		expect(renewal.lastRenewedAt()).toBeUndefined();
+		// A successful renewal resets the failure count and re-arms the log for a later outage.
+		fail = false;
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(renewal.consecutiveFailures()).toBe(0);
+		expect(renewal.lastRenewedAt()).toBe(START + 1_000 * (RENEWAL_LOG_AFTER_FAILURES + 4));
+		fail = true;
+		await vi.advanceTimersByTimeAsync(1_000 * RENEWAL_LOG_AFTER_FAILURES);
+		expect(logged).toHaveLength(2);
+		renewal.end();
+
+		// A synchronous throw counts as a failure without wedging future ticks, and a rejection after `end()` does not log.
+		let rejectStalled: ((error: Error) => void) | undefined;
+		let step = 0;
+		const loggedAfter = vi.fn();
+		const second = keepRenewed(
+			() => {
+				step += 1;
+				if (step === 1) throw new Error("sync failure");
+				return new Promise<boolean>((_resolve, reject) => {
+					rejectStalled = reject;
+				});
+			},
+			1_000,
+			{ onFailure: loggedAfter },
+		);
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(second.consecutiveFailures()).toBe(1);
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(step).toBe(2);
+		second.end();
+		rejectStalled?.(new Error("late failure"));
+		await Promise.resolve();
+		expect(loggedAfter).not.toHaveBeenCalled();
 	});
 });

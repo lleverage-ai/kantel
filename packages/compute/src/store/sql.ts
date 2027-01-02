@@ -171,7 +171,12 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 	const matchPredicate = (
 		where: Partial<T> | undefined,
 		options?: Parameters<Collection<T>["hasAny"]>[1],
-	): { readonly predicate: string; readonly params: SqlValue[]; readonly exactInSql: boolean } => {
+	): {
+		readonly predicate: string;
+		readonly params: SqlValue[];
+		readonly exactInSql: boolean;
+		readonly empty: boolean;
+	} => {
 		const clauses: string[] = [];
 		const params: SqlValue[] = [];
 		let exactInSql = true;
@@ -189,6 +194,30 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 			}
 			clauses.push(`${column} = ?`);
 			params.push(value);
+		}
+		for (const [name, values] of Object.entries(options?.anyOf ?? {}) as [string, readonly unknown[] | undefined][]) {
+			if (values === undefined) continue;
+			if (values.length === 0) return { predicate: "", params: [], exactInSql: true, empty: true };
+			const column = field(name);
+			if (!values.every((value): value is string => typeof value === "string")) {
+				exactInSql = false;
+				continue;
+			}
+			if (postgres && values.some(hasUncastableJsonChar)) {
+				exactInSql = false;
+				continue;
+			}
+			const distinct = [...new Set(values)];
+			if (distinct.length === 1) {
+				clauses.push(`${column} = ?`);
+				params.push(distinct[0]!);
+			} else if (params.length + distinct.length > SQL_IN_CHUNK) {
+				clauses.push(`${column} ${inJson(postgres)}`);
+				params.push(JSON.stringify(distinct));
+			} else {
+				clauses.push(`${column} IN (${distinct.map(() => "?").join(", ")})`);
+				params.push(...distinct);
+			}
 		}
 		for (const [name, values] of Object.entries(options?.exclude ?? {}) as [string, readonly unknown[] | undefined][]) {
 			if (values === undefined || values.length === 0) continue;
@@ -214,7 +243,7 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 			const column = field(name);
 			clauses.push(`${column} IS NULL`);
 		}
-		return { predicate: [ofKind, ...clauses].join(" AND "), params, exactInSql };
+		return { predicate: [ofKind, ...clauses].join(" AND "), params, exactInSql, empty: false };
 	};
 	return {
 		async get(id) {
@@ -306,7 +335,8 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 			return rows.map((row) => parse<T>(row)).filter(keep);
 		},
 		async hasAny(where, options) {
-			const { predicate, params, exactInSql } = matchPredicate(where, options);
+			const { predicate, params, exactInSql, empty } = matchPredicate(where, options);
+			if (empty) return false;
 			if (exactInSql) {
 				const rows = await driver.query(`SELECT 1 FROM compute_api_records WHERE ${predicate} LIMIT 1`, params);
 				return rows.length > 0;
@@ -316,7 +346,8 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 			return rows.some((row) => keep(parse<T>(row)));
 		},
 		async count(where, options) {
-			const { predicate, params, exactInSql } = matchPredicate(where, options);
+			const { predicate, params, exactInSql, empty } = matchPredicate(where, options);
+			if (empty) return 0;
 			if (exactInSql) {
 				const [row] = await driver.query(
 					`SELECT COUNT(*) AS count FROM compute_api_records WHERE ${predicate}`,
