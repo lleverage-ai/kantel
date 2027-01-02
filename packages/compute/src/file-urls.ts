@@ -66,15 +66,15 @@ function endingOnce(body: ReadableStream<Uint8Array>, mayEnd: () => Promise<void
 /** How often whoever made a download's URL is asked about again while it is sent. */
 export const DOWNLOAD_ASK_MS = 5_000;
 /**
- * How long a download goes on while that can't be told, as an open connection to a port does (`RELAY_RENEW_WITHIN_MS`):
- * a database's restart cuts nobody off.
+ * How many times in a row that may go untold before the download ends: a minute's, as long as an open connection to a
+ * port goes on (`RELAY_RENEW_WITHIN_MS`), so a database's restart cuts nobody off.
  */
-export const DOWNLOAD_UNTOLD_MS = 60_000;
+export const DOWNLOAD_UNTOLD = 12;
 
 /**
  * `body`, which fails as soon as `may` refuses it (a `KantelError`), whatever is being read or waited for then. That is
- * asked every `DOWNLOAD_ASK_MS` beside the bytes, which wait for no answer, and only as they are taken: nothing is sent to
- * a reader that has stopped.
+ * asked every `DOWNLOAD_ASK_MS` beside the bytes, which wait for no answer, and only as they are taken: a reader that has
+ * stopped is sent nothing, and its pause counts for nothing.
  */
 function whileAllowed(
 	body: ReadableStream<Uint8Array>,
@@ -84,10 +84,8 @@ function whileAllowed(
 	const reader = body.getReader();
 	let askedAt = now();
 	let asking = false;
-	/** When the first question since the last yes was asked, while there is one: later by each pause of its reader's since. */
-	let untoldSince: number | undefined;
-	/** When the last bytes were handed on. */
-	let sentAt = askedAt;
+	/** How many times it came to be asked since the last yes. */
+	let untold = 0;
 	let ended = false;
 	const fail = (controller: ReadableStreamDefaultController, why: KantelError) => {
 		if (ended) return;
@@ -95,15 +93,23 @@ function whileAllowed(
 		controller.error(why);
 		void reader.cancel(why).catch(() => undefined);
 	};
+	const failUntold = (controller: ReadableStreamDefaultController) =>
+		fail(controller, new KantelError("unavailable", "Access to this file couldn't be checked: download it again"));
 	const ask = async (controller: ReadableStreamDefaultController) => {
-		asking = true;
 		askedAt = now();
-		untoldSince ??= askedAt;
+		untold++;
+		// The last question has had no answer yet: it is asked no second time beside it.
+		if (asking) {
+			if (untold > DOWNLOAD_UNTOLD) failUntold(controller);
+			return;
+		}
+		asking = true;
 		try {
 			await may();
-			untoldSince = undefined;
+			untold = 0;
 		} catch (error) {
 			if (error instanceof KantelError) fail(controller, error);
+			else if (untold >= DOWNLOAD_UNTOLD) failUntold(controller);
 		} finally {
 			asking = false;
 		}
@@ -111,23 +117,14 @@ function whileAllowed(
 	return new ReadableStream<Uint8Array>(
 		{
 			async pull(controller) {
-				const paused = now() - sentAt;
-				// Nothing was asked while its reader took nothing, so none of that counts as not being told.
-				if (untoldSince !== undefined && paused > DOWNLOAD_ASK_MS) untoldSince += paused;
-				if (untoldSince !== undefined && now() - untoldSince >= DOWNLOAD_UNTOLD_MS) {
-					return fail(
-						controller,
-						new KantelError("unavailable", "Access to this file couldn't be checked: download it again"),
-					);
-				}
-				if (!asking && now() - askedAt >= DOWNLOAD_ASK_MS) void ask(controller);
+				if (now() - askedAt >= DOWNLOAD_ASK_MS) void ask(controller);
+				if (ended) return;
 				const { done, value } = await reader.read();
 				// Refused meanwhile: what came since isn't sent, nor is the end of it taken for the file's.
 				if (ended) return;
 				ended = done;
-				if (done) return controller.close();
-				controller.enqueue(value);
-				sentAt = now();
+				if (done) controller.close();
+				else controller.enqueue(value);
 			},
 			cancel(reason) {
 				ended = true;
