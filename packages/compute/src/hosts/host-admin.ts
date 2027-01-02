@@ -12,7 +12,7 @@ import { offered } from "../capabilities.ts";
 import { GRANT_KEY_UNAVAILABLE, type GrantKeyring } from "../disks/disk-grant-keys.ts";
 import type { DiskHolders } from "../disks/disk-holders.ts";
 import { ANY_TIME, NEVER, SWEEP_AGAIN_MS } from "../due.ts";
-import { errorCauseOf, inErrorFor } from "../error-causes.ts";
+import { inErrorFor, mayChangeCause } from "../error-causes.ts";
 import type { Events } from "../events.ts";
 import type { Idempotency } from "../idempotency.ts";
 import { portsAfter } from "../ports-kept.ts";
@@ -548,12 +548,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 					});
 				}
 				// In `error` already, for what a resume could have mended until now: no event, as its state is as it was.
-				if (
-					current.hostId === hostId &&
-					current.state === "error" &&
-					errorCauseOf(current) !== "host_revoked" &&
-					[current.deleteOwed, current.moving, current.upgrading].every((work) => work === undefined)
-				) {
+				if (current.hostId === hostId && mayChangeCause(current)) {
 					return { ...current, ...inErrorFor("host_revoked") };
 				}
 				if (current.hostId === undefined && current.state === "starting") {

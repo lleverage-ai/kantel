@@ -257,6 +257,7 @@ describe("that a host has a sandbox again", () => {
 		expect(await returned()).toBeDefined();
 		await connects();
 		expect(await returned()).toBeUndefined();
+		expect(await now()).toMatchObject({ state: "error", reason: GONE_FROM_HOST_REASON, nextStep: "wait" });
 	});
 });
 
