@@ -198,6 +198,19 @@ func placeIn(ctx context.Context, client *api.Client, sandboxID, command string,
 	return true, commandFailure(sandboxID, result)
 }
 
+// writePart writes a part of something in a file of its own, which a clean-up takes away when the whole isn't sent.
+// Cancelling a request doesn't stop a write Kantel has begun, which could then land after that clean-up: a part under way
+// is waited for, and once ctx is cancelled no other starts.
+func writePart(ctx context.Context, client *api.Client, sandboxID, path string, part []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := client.WriteFile(context.WithoutCancel(ctx), sandboxID, api.WriteFileBody{
+		Path: path, Content: base64.StdEncoding.EncodeToString(part), Encoding: api.Ptr(api.FileEncodingBase64),
+	})
+	return err
+}
+
 // untilStopped does work that may wait on this computer for as long as it likes, such as on a pipe nobody reads, which a
 // context doesn't end: once ctx is cancelled it is waited for no more, and ends with kantel.
 func untilStopped[T any](ctx context.Context, work func() (T, error)) (T, error) {
