@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -103,8 +102,8 @@ func newCommand() *cli.Command {
 // hostedPort is --port's port[:public].
 func hostedPort(value string) (api.ExposePortBody, error) {
 	port, public, _ := strings.Cut(value, ":")
-	n, err := strconv.ParseInt(port, 10, 64)
-	if err != nil || n < 1 || n > 65535 || (public != "" && public != "public") {
+	n, ok := portNumber(port)
+	if !ok || (public != "" && public != "public") {
 		return api.ExposePortBody{}, cli.Usage(`--port takes a port, or port:public, not "` + value + `" (--on names the host to run it on)`)
 	}
 	body := api.ExposePortBody{Port: n}
