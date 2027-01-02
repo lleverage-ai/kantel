@@ -22,6 +22,11 @@ host ──WebSocket──► Worker ──► KantelHostLink ◄── Worker �
   The object reads the path, cookies and the rest off the request. One whose way it can't read (from a Worker of another
   version, during a deploy) it answers 503 with `Retry-After`: hosts dial again on it.
 
+- A page, tunnel or WebSocket is opened only where its sandbox is still placed as it was when the stack sent the client
+  on. The way names that placement and the host's *seat* (below) as it was read. Every hello of a host's takes a new seat,
+  so the object opens the port at once while the link still has that one, and otherwise asks the stack first. A sandbox its
+  host no longer has is refused by the stack, and never reaches the object.
+
 **The replicas' seams.** Reused: `HostHub`, `createReliableHub`, `createRelayAccess` and their tests, which run over both
 kinds of link. Not reused: `ClusterStore`'s claims and heartbeats, and signed requests. Replicas are equals that meet
 through a database. Here the stack is the one authority, and only this Worker's bindings reach either side.
@@ -114,7 +119,8 @@ An old host or CLI sees nothing. After a stack reset a host gets one more welcom
 
 A deploy reaches the Worker at once, and the stack and each host's object some minutes later, each in its own time. So once
 the class has been deployed, a change to `wayTo`, to `HostWay` or to what an object asks of the stack takes two deploys: the
-first reads the new form beside the old, and the second writes it. A rollback is the same in reverse.
+first reads the new form beside the old, and the second writes it. A rollback is the same in reverse. A field that the other
+side may pass over, and does as it did without, takes one: `HostWay.sent` is one.
 
 ## Measured
 

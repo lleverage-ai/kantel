@@ -28,7 +28,7 @@ import type { FileOpenParams, OpenedFile, PortSink, PortStream } from "./hub-str
 import { createJoining, type Joining } from "./joining.ts";
 import { createLeftCopies, type LeftCopies } from "./left-copies.ts";
 import { createMoves, type Moves } from "./moves.ts";
-import { createPlacementRecords, isPlaced, type SandboxAt, type SpokenOn } from "./placement-records.ts";
+import { createPlacementRecords, isPlaced, type SandboxAt, type SpokenOn, samePlacement } from "./placement-records.ts";
 import { createPlacing, type Placing } from "./placing.ts";
 import { type HostHello, HostMethods, SANDBOX_MEMORY_KIND } from "./protocol.ts";
 import type { HostReleases } from "./releases.ts";
@@ -384,9 +384,10 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			if (located === undefined) throw new KantelError("not_found", "This host is revoked");
 			return located.answer;
 		},
-		async placedOn(hostId, sandboxId) {
+		async placedOn(hostId, sandboxId, placed) {
 			const placement = await store.getPlacement(sandboxId);
-			return placement !== undefined && isPlaced(placement, { hostId });
+			if (placement === undefined || !isPlaced(placement, { hostId })) return false;
+			return placed === undefined || samePlacement(placement, placed);
 		},
 		onUsage: usageTicks.onUsage,
 		onDisconnected(hostId) {
