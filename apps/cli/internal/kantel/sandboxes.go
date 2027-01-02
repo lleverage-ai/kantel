@@ -122,6 +122,9 @@ func wholeShape(ctx context.Context, client *api.Client, hosts *api.GetSandboxSh
 	if m == nil {
 		return cli.Fail("no host this sandbox may use offers microVMs now, and --vcpus and --memory are a microVM's")
 	}
+	if !m.Custom {
+		return presetShape(m, shape)
+	}
 	if shape.VCPUs == nil {
 		least, most := roundUp(*shape.MemoryMb, m.MemoryMbPerVCPU.Max), *shape.MemoryMb/max(m.MemoryMbPerVCPU.Min, 1)
 		shape.VCPUs = api.Ptr(max(1, least, min(m.VCPUs.Default, most)))
@@ -130,6 +133,28 @@ func wholeShape(ctx context.Context, client *api.Client, hosts *api.GetSandboxSh
 	step := max(m.MemoryMb.Step, 1)
 	least, most := roundUp(*shape.VCPUs*m.MemoryMbPerVCPU.Min, step)*step, *shape.VCPUs*m.MemoryMbPerVCPU.Max/step*step
 	shape.MemoryMb = api.Ptr(max(least, min(m.MemoryMb.Default, most)))
+	return nil
+}
+
+// presetShape is wholeShape where the hosts make only the machines they name: of those with what was given, the nearest
+// to the default.
+func presetShape(m *api.MicrovmShapes, shape *api.SandboxShapeInput) error {
+	var nearest *api.ShapePreset
+	var best int64
+	for _, p := range m.Presets {
+		off := max(p.VCPUs-m.VCPUs.Default, m.VCPUs.Default-p.VCPUs)
+		if shape.VCPUs != nil {
+			off = max(p.MemoryMb-m.MemoryMb.Default, m.MemoryMb.Default-p.MemoryMb)
+		}
+		fits := shape.VCPUs != nil && *shape.VCPUs == p.VCPUs || shape.MemoryMb != nil && *shape.MemoryMb == p.MemoryMb
+		if fits && (nearest == nil || off < best) {
+			nearest, best = &p, off
+		}
+	}
+	if nearest == nil {
+		return cli.Fail("these hosts make only their named sizes, and none has that: kantel sizes lists them, and --size takes one")
+	}
+	shape.VCPUs, shape.MemoryMb = &nearest.VCPUs, &nearest.MemoryMb
 	return nil
 }
 

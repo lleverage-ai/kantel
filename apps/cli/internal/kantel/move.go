@@ -179,12 +179,15 @@ func upgradeCommand() *cli.Command {
 			if err != nil {
 				return err
 			}
-			account, err := AccountPtr(c)
-			if err != nil {
-				return err
-			}
-			if err := wholeShape(c.Ctx, client, &api.GetSandboxShapesQuery{Account: account}, resources); err != nil {
-				return err
+			if halfShape(resources) {
+				// The default is that of the hosts it may go on: its own account's, in the pool it stays in.
+				isolate, err := client.GetSandbox(c.Ctx, c.Arg(0))
+				if err != nil {
+					return err
+				}
+				if err := wholeShape(c.Ctx, client, &api.GetSandboxShapesQuery{Account: &isolate.AccountID, Pool: isolate.PoolID}, resources); err != nil {
+					return err
+				}
 			}
 			var raw json.RawMessage
 			var sandbox *api.Sandbox

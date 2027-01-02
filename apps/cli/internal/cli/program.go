@@ -187,8 +187,10 @@ func (c *Context) Bool(name string) bool { return c.Parsed.Bool(name) }
 func (c *Context) List(name string) []string { return c.Parsed.List(name) }
 
 // AfterDashes is what was typed with a -- before the command it is to run, for one whose arguments but the last name what
-// it runs in: kantel exec web -- ls -la. It is "" where there is no telling where that command starts: none was given
-// before any --, or what comes before it has a mistake of its own, such as a mistyped flag, whose value would be taken for it.
+// it runs in: kantel exec web -- ls -la. A flag of the program's own typed after that command, by its whole name, is read
+// as the program's and so goes before the --, where a letter such as -d or -e stays with the command, whose it mostly is.
+// A secret flag's value isn't shown. It is "" where there is no telling where the command starts: none was given before any
+// --, or what comes before it has a mistake of its own, such as a mistyped flag, whose value would be taken for it.
 func (c *Context) AfterDashes() string {
 	first := 0
 	for _, a := range c.Command.Args {
@@ -203,8 +205,26 @@ func (c *Context) AfterDashes() string {
 	if _, err := Parse(c.argv[:at], c.Program.flagsOf(c.Command)); err != nil {
 		return ""
 	}
+	argv := slices.Clone(c.argv)
+	var own, command []string
+	next := 0
+	for _, given := range c.Parsed.long {
+		if last := given.to - 1; given.flag.Secret {
+			if name, _, inline := strings.Cut(argv[last], "="); inline && last == given.from {
+				argv[last] = name + "=" + given.flag.Value
+			} else {
+				argv[last] = given.flag.Value
+			}
+		}
+		if given.from >= at {
+			command = append(command, argv[max(next, at):given.from]...)
+			own = append(own, argv[given.from:given.to]...)
+			next = given.to
+		}
+	}
+	command = append(command, argv[max(next, at):]...)
 	words := append([]string{c.Program.Name}, strings.Fields(c.Command.Name)...)
-	for _, word := range slices.Concat(c.argv[:at], []string{"--"}, c.argv[at:]) {
+	for _, word := range slices.Concat(argv[:at], own, []string{"--"}, command) {
 		words = append(words, ShellQuote(word))
 	}
 	return strings.Join(words, " ")
