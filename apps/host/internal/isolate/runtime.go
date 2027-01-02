@@ -87,7 +87,7 @@ const (
 	// maxExecAnswer is for /exec's: the command's output (at most 64 MiB, a message's to Kantel), the files it leaves, whose
 	// list the runtime takes back with the next command (at most 128 MiB, server.rs's DefaultBodyLimit), and which changed.
 	maxExecAnswer = 256 << 20
-	// maxAnswer is for every other, which has a few numbers and names.
+	// maxAnswer is for every other, and any error, which have a few numbers and names.
 	maxAnswer = 64 << 10
 )
 
@@ -106,7 +106,7 @@ func (r *runtime) ask(ctx context.Context, method, path string, body []byte) (st
 	}
 	defer res.Body.Close()
 	most := int64(maxAnswer)
-	if path == "/exec" {
+	if path == "/exec" && res.StatusCode < 300 {
 		most = maxExecAnswer
 	}
 	answer, err = io.ReadAll(io.LimitReader(res.Body, most+1))

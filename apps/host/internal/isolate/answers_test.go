@@ -67,6 +67,10 @@ func TestAnAnswerThatIsntWholeIsAnError(t *testing.T) {
 			w.(http.Flusher).Flush()
 			breakOff()
 		}, true},
+		"an error, larger than one may be": {func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = fmt.Fprintf(w, `{"error":%q}`, strings.Repeat("x", 1<<20))
+		}, true},
 		"without an end": {func(w http.ResponseWriter, r *http.Request) {
 			// More than any may be, whoever reads on.
 			part := strings.Repeat(" ", 1<<20)
@@ -87,6 +91,9 @@ func TestAnAnswerThatIsntWholeIsAnError(t *testing.T) {
 				err := ask(ctx, runtimeThat(t, c.answer))
 				if (err != nil) != c.fails || ctx.Err() != nil {
 					t.Errorf("answered %v", err)
+				}
+				if err != nil && len(err.Error()) > 1000 {
+					t.Errorf("the error has %d bytes of the answer", len(err.Error()))
 				}
 			})
 		}

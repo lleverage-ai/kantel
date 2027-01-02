@@ -20,14 +20,21 @@ func TestANativeHostDoesntRunWorkerd(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cfg := Config{Root: root, Tiers: []string{"isolate"}, IsolateRuntime: "native", Egress: "open"}
-	cfg.Defaults()
-	h, err := New(cfg, "test", slog.New(slog.DiscardHandler))
-	if err == nil {
-		h.Close()
-		t.Fatal("it started")
-	}
-	if !strings.Contains(err.Error(), "install command") {
-		t.Errorf("it doesn't say what to do: %v", err)
+	// Whether the operator asked for isolates by name, or for every tier the host can run.
+	for _, tiers := range [][]string{{"isolate"}, nil} {
+		var said strings.Builder
+		cfg := Config{Root: root, Tiers: tiers, IsolateRuntime: "native", Egress: "open"}
+		cfg.Defaults()
+		h, err := New(cfg, "test", slog.New(slog.NewTextHandler(&said, nil)))
+		if err == nil {
+			h.Close()
+			t.Fatalf("tiers %v: it started", tiers)
+		}
+		if !strings.Contains(err.Error(), "install command") {
+			t.Errorf("tiers %v: it doesn't say what to do: %v", tiers, err)
+		}
+		if !strings.Contains(said.String(), "isolate tier off") || !strings.Contains(said.String(), "install command") {
+			t.Errorf("tiers %v: the log doesn't say that it runs no isolates: %s", tiers, said.String())
+		}
 	}
 }

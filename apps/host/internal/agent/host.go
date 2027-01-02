@@ -192,7 +192,7 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 		if err := h.startIsolates(runtime, confine); err != nil {
 			return nil, err
 		}
-	} else if want[isolate.Tier] {
+	} else if want[isolate.Tier] || all && cfg.IsolateRuntime == "native" {
 		log.Warn("isolate tier off: its runtime isn't installed; run the install command again", "runtime", cfg.IsolateRuntime)
 	}
 	if len(h.tiers) == 0 {
