@@ -4,7 +4,6 @@
  */
 import { environmentIdsOf } from "../environments/environment-resolution.ts";
 import type { EnvironmentSetup } from "../environments/environment-setup.ts";
-import { leftForNextStart } from "../environments/pending-set-up.ts";
 import type { ComputeStore, StoredSandbox } from "../store.ts";
 import type { GatewayWork } from "../work.ts";
 import type { Scan } from "./scan.ts";
@@ -52,9 +51,10 @@ export function createSetUps(options: SetUpsOptions): SetUps {
 		for (const sandbox of some) {
 			if (setUpDue(sandbox) <= at) setUpWaiting(sandbox);
 			// One that no longer runs isn't known to have none: a stop or an upgrade begun since may be undone, and its run go on.
+			// Nor is one whose repositories nobody has said anything of for a while: a slow gateway may yet take them.
 			const left =
 				sandbox.state === "running" &&
-				sandbox.pendingProvision?.every((work) => leftForNextStart(sandbox, work, at)) === true;
+				sandbox.pendingProvision?.every(({ leftIn }) => leftIn !== undefined && leftIn === sandbox.startedAt) === true;
 			if (left) runs.set(sandbox.id, runOf(sandbox));
 			else runs.delete(sandbox.id);
 		}

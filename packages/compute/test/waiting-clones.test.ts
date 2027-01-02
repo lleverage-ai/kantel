@@ -603,7 +603,10 @@ describe.each(STORES)("what a sandbox starts with, %s", timeout, (_name, open) =
 		expect([clones, await pieces(id)]).toEqual([["app"], []]);
 	});
 
-	it("is looked at again where a sweep found its set-up before its gateway had taken it", async () => {
+	it.each([
+		["soon after its start", 0],
+		["once it seemed to have gone", SET_UP_LEASE_MS],
+	])("is looked at again where a sweep found its set-up before its gateway had taken it, %s", async (_, after) => {
 		const { clock, first, store, gateway, clones } = await given([], ["app"]);
 		const update = store.sandboxes.update.bind(store.sandboxes);
 		let take = () => {};
@@ -620,6 +623,7 @@ describe.each(STORES)("what a sandbox starts with, %s", timeout, (_name, open) =
 		await first.tom.createSandbox(box);
 		await vi.waitFor(() => expect(waiting).toBe(true));
 		const other = gateway();
+		clock.at += after;
 		await other.sweep();
 		take();
 		spy.mockRestore();
