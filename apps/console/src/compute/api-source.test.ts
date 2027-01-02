@@ -1328,6 +1328,33 @@ describe("snapshots", () => {
 		expect(asked.sort()).toEqual([`/v1/sandboxes/${one.id}`, `/v1/sandboxes/${two.id}`].sort());
 	});
 
+	it("shows a multi-page saved snapshots list's first page once and preserves row references when names are present", async () => {
+		const { api, fetchApi } = setup();
+		const made = await open(fetchApi);
+		const accountId = await personalAccount(made);
+		const sandbox = await made.sandboxes.create({ accountId, kind: "isolate" });
+		await api.service.idle();
+		await made.snapshots.save(sandbox.id, "golden");
+
+		const source = await open(async (input, init) => {
+			const url = new URL(input instanceof Request ? input.url : input, ORIGIN);
+			if (url.pathname !== "/v1/snapshots") return fetchApi(input, init);
+			const at = Number(url.searchParams.get("cursor") ?? 0);
+			url.searchParams.delete("cursor");
+			const { items } = (await (await fetchApi(url, init)).json()) as { items: Record<string, unknown>[] };
+			return Response.json({
+				items: items.slice(0, 1).map((item) => ({ ...item, id: `${String(item.id)}_${at}` })),
+				...(at === 4 ? {} : { nextCursor: String(at + 1) }),
+			});
+		});
+
+		const shown: (readonly unknown[])[] = [];
+		const listed = await source.snapshots.saved(accountId, (soFar) => shown.push(soFar));
+		expect(listed).toHaveLength(5);
+		expect(shown.map((soFar) => soFar.length)).toEqual([1]);
+		expect(shown[0]?.[0]).toBe(listed[0]);
+	});
+
 	it("says what kind of sandbox a snapshot is of, for a link to its files, and refuses a folder that isn't there", async () => {
 		const { api, fetchApi } = setup();
 		const source = await open(fetchApi);
@@ -2478,6 +2505,54 @@ describe("hosts", () => {
 		const listed = await pending;
 		expect(listed).toHaveLength(3);
 		expect(listed[2]?.environments).toEqual([{ id: envId, name: "late-env" }]);
+	});
+
+	it("forwards abort signal to environment name fetches and skips them when aborted during page 1", async () => {
+		const { api, fetchApi } = setup();
+		const plain = await open(fetchApi);
+		const accountId = await personalAccount(plain);
+		const environment = await plain.environments?.create({ accountId, name: "web" });
+		const envId = environment?.id ?? "";
+		await plain.sandboxes.create({ accountId, kind: "isolate", environmentIds: [envId] });
+		await api.service.idle();
+
+		let envCalls = 0;
+		const signals: (AbortSignal | undefined)[] = [];
+		const paged: typeof fetch = async (input, init) => {
+			const url = new URL(input instanceof Request ? input.url : input, ORIGIN);
+			if (url.pathname === "/v1/environments") {
+				envCalls += 1;
+				signals.push(init?.signal ?? undefined);
+				init?.signal?.throwIfAborted();
+				return fetchApi(input, init);
+			}
+			if (url.pathname !== "/v1/sandboxes") return fetchApi(input, init);
+			init?.signal?.throwIfAborted();
+			const at = Number(url.searchParams.get("cursor") ?? 0);
+			url.searchParams.delete("cursor");
+			const { items } = (await (await fetchApi(url, { headers: init?.headers ?? {} })).json()) as {
+				items: { id: string }[];
+			};
+			return Response.json({
+				items: items.map((item) => ({ ...item, id: `${item.id}_${at}` })),
+				...(at === 2 ? {} : { nextCursor: String(at + 1) }),
+			});
+		};
+
+		// Aborting inside page 1's show callback prevents learnNames from fetching /v1/environments.
+		const aborted = await open(paged);
+		const controller = new AbortController();
+		await expect(aborted.sandboxes.list(accountId, () => controller.abort(), controller.signal)).rejects.toThrow();
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(envCalls).toBe(0);
+
+		// A live load passes the caller's AbortSignal through to /v1/environments.
+		const active = await open(paged);
+		const liveController = new AbortController();
+		const listed = await active.sandboxes.list(accountId, undefined, liveController.signal);
+		expect(listed).toHaveLength(3);
+		expect(envCalls).toBe(1);
+		expect(signals).toEqual([liveController.signal]);
 	});
 
 	it("reads a sandbox's metrics over an hour, a day or a week, leaving out what nothing measured", async () => {

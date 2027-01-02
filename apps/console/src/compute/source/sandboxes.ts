@@ -27,14 +27,19 @@ async function listSandboxes(
 ): Promise<UiSandbox[]> {
 	const { api } = context;
 	const view = (sandbox: Sandbox) => sandboxOf(sandbox, context);
-	// The first page is shown at once so rows appear without waiting on the rest; later pages gather and land together
-	// rather than sorting and filtering every page so far again. Names are asked for while pages are read: only where
-	// some were is the final list mapped again, once they are known.
-	const shown: UiSandbox[] = [];
-	const showSoFar = () => show?.([...shown]);
+	// The first page is shown at once so rows appear without waiting on the rest; later pages gather unmapped and map
+	// once after names settle, avoiding double-mapping every page when environment or bucket names are fetched.
+	const raw: Sandbox[] = [];
+	let firstPage: UiSandbox[] | undefined;
+	let mappedRest: UiSandbox[] | undefined;
 	let firstShown = false;
 	let asked = false;
 	let names = Promise.resolve();
+	const mappedSoFar = (items: readonly Sandbox[]): UiSandbox[] => {
+		if (firstPage === undefined) return items.map(view);
+		if (mappedRest === undefined) mappedRest = items.slice(firstPage.length).map(view);
+		return [...firstPage, ...mappedRest];
+	};
 	const sandboxes = await allPages(
 		(cursor) =>
 			api.listSandboxes(
@@ -42,20 +47,22 @@ async function listSandboxes(
 				signal === undefined ? {} : { signal },
 			),
 		(page, more) => {
-			shown.push(...page.map(view));
+			raw.push(...page);
 			if (more && !firstShown) {
 				firstShown = true;
-				showSoFar();
+				firstPage = page.map(view);
+				show?.([...firstPage]);
 			}
 			const waiting = () => {
 				asked = true;
-				if (!more) showSoFar();
+				if (!more) show?.(mappedSoFar(raw));
 			};
-			names = names.then(() => learnNames(context, accountId, page, waiting));
+			names = names.then(() => learnNames(context, accountId, page, waiting, signal));
 		},
 	);
 	await names;
-	return asked ? sandboxes.map(view) : shown;
+	signal?.throwIfAborted();
+	return asked ? sandboxes.map(view) : mappedSoFar(sandboxes);
 }
 
 /** What a create asks the API for. */
