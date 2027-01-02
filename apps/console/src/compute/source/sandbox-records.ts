@@ -337,6 +337,7 @@ export function commandOf(command: Command): UiCommand {
 	return {
 		id: command.id,
 		command: command.command,
+		...(command.cwd === undefined ? {} : { cwd: command.cwd }),
 		startedAt: command.startedAt,
 		...endOf(command),
 		by: command.createdBy === undefined ? "" : actorName(command.createdBy),

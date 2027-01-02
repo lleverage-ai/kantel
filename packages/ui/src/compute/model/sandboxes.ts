@@ -61,10 +61,15 @@ export interface SandboxEvent {
 	readonly reason?: string;
 }
 
-/** A command that ran in a sandbox, for its history. */
-export interface SandboxCommand {
-	readonly id: string;
+/** A command line to run, and the folder to run it in: the sandbox's home folder where it names none. */
+export interface CommandLine {
 	readonly command: string;
+	readonly cwd?: string;
+}
+
+/** A command that ran in a sandbox, for its history. */
+export interface SandboxCommand extends CommandLine {
+	readonly id: string;
 	readonly startedAt: number;
 	readonly state: CommandEnd["state"];
 	readonly durationMs?: number;
@@ -290,11 +295,11 @@ export interface SandboxesSource {
 	events(id: string, accountId: string): Promise<HistoryPage<SandboxEvent>>;
 	readonly commandOutput: CommandOutputSource;
 	/**
-	 * Starts a command line in its shell, in its home folder, and answers it as it starts: it runs on whoever looks. One
-	 * starting runs it once it is up. Asked again for the same after no answer (`gotNoAnswer`), it is answered the one that
-	 * started, if it did. Absent: the console runs none.
+	 * Starts a command line in its shell, and answers it as it starts: it runs on whoever looks. One starting runs it once
+	 * it is up. `key` is this run's own (`newRequestKey`): asked again under it, for the same line, it is answered the one
+	 * that started, if it did, and never runs a second. Absent: the console runs none.
 	 */
-	runCommand?(id: string, command: string): Promise<SandboxCommand>;
+	runCommand?(id: string, line: CommandLine, key: string): Promise<SandboxCommand>;
 	/**
 	 * Ends a running command and what it started, or tells its host again (`mayBeRunning`); one that has ended answers how
 	 * it did. Absent: the console offers no Stop.

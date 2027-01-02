@@ -1,0 +1,105 @@
+import { describe, expect, it } from "vitest";
+import type { CommandLine, SandboxCommand } from "../compute-model.ts";
+import { folderOf, recentLines, startRun, TRIED_AGAIN_FOR_MS, type UnansweredRun } from "./command-runs.ts";
+
+const line: CommandLine = { command: "make deploy", cwd: "/home/user/app" };
+const commandOf = (from: CommandLine, startedAt = 0): SandboxCommand => ({
+	...{ id: `cmd_${startedAt}`, startedAt, state: "running", by: "", stdout: "", stderr: "", outputCut: false },
+	...from,
+});
+const noAnswer = new TypeError("Failed to fetch");
+const answered = (status: number, details?: object) => Object.assign(new Error("Said so."), { status, details });
+
+/** A gateway that runs each key once. `fails` is what the page gets in place of an answer, one for each call. */
+function gateway(...fails: (Error | undefined)[]) {
+	const ran = new Map<string, SandboxCommand>();
+	const start = async (asked: CommandLine, key: string) => {
+		const fail = fails.shift();
+		const command = ran.get(key) ?? commandOf(asked, ran.size);
+		ran.set(key, command);
+		if (fail !== undefined) throw fail;
+		return command;
+	};
+	return { ran, start };
+}
+
+async function unansweredAt(start: Parameters<typeof startRun>[0], now = 0, earlier?: UnansweredRun) {
+	const outcome = await startRun(start, line, earlier, now);
+	if (!("unanswered" in outcome)) throw new Error("It was answered.");
+	return outcome.unanswered;
+}
+
+describe("a run whose answer was lost", () => {
+	it("is answered the one it started when tried again, whatever ran meanwhile and however often it is lost", async () => {
+		const { ran, start } = gateway(noAnswer, undefined, answered(502));
+		const first = await unansweredAt(start);
+		await startRun(start, { command: "ls" }, undefined, 1);
+		const second = await unansweredAt(start, 20 * 60_000, first);
+		expect(second).toMatchObject({ key: first.key, firstAt: 0 });
+		const outcome = await startRun(start, line, second, 21 * 60_000);
+		expect(outcome).toMatchObject({ started: { command: "make deploy" } });
+		expect([...ran.values()].map(({ command }) => command)).toEqual(["make deploy", "ls"]);
+	});
+
+	it("isn't sent again once Kantel may have forgotten its key", async () => {
+		const { ran, start } = gateway(noAnswer);
+		const first = await unansweredAt(start, 5);
+		const late = await startRun(start, line, first, 5 + TRIED_AGAIN_FOR_MS + 1);
+		expect(late).toMatchObject({ refused: expect.stringContaining("Check the list before you run it again") });
+		expect(ran.size).toBe(1);
+	});
+
+	it.each([401, 403, 404, 429])("stays unanswered where the next try is turned away with %s", async (status) => {
+		const { start } = gateway(noAnswer, answered(status));
+		const first = await unansweredAt(start);
+		expect(await unansweredAt(start, 1, first)).toMatchObject({ key: first.key, why: "Said so." });
+	});
+
+	it("stays so while the first try is still at work, and is let go once Kantel can't say", async () => {
+		const { start } = gateway(
+			noAnswer,
+			answered(409, { idempotencyKey: "in_progress" }),
+			answered(409, { idempotencyKey: "held" }),
+		);
+		const second = await unansweredAt(start, 1, await unansweredAt(start));
+		expect(await startRun(start, line, second, 2)).toEqual({ refused: "Said so." });
+	});
+
+	it("says what Kantel did, and not what the browser did", async () => {
+		expect((await unansweredAt(gateway(noAnswer).start)).why).toBe("Kantel didn't answer.");
+		expect((await unansweredAt(gateway(answered(503)).start)).why).toBe("Said so.");
+	});
+});
+
+it("is refused, with nothing to find out, where Kantel says no at once", async () => {
+	expect(await startRun(gateway(answered(403)).start, line, undefined, 0)).toEqual({ refused: "Said so." });
+});
+
+it("goes back through the last commands, newest first, each once for each folder", () => {
+	const ran = [
+		commandOf({ command: "npm test", cwd: "/a" }, 1),
+		commandOf({ command: "npm test", cwd: "/b" }, 2),
+		commandOf({ command: "npm test", cwd: "/a" }, 4),
+		commandOf({ command: "ls" }, 3),
+	];
+	expect(recentLines(ran)).toEqual([
+		{ command: "npm test", cwd: "/a" },
+		{ command: "ls" },
+		{ command: "npm test", cwd: "/b" },
+	]);
+});
+
+it.each([
+	["", "/home/user"],
+	[" ~ ", "/home/user"],
+	["~/app/", "/home/user/app"],
+	["app", "/home/user/app"],
+	["app/./api/../web", "/home/user/app/web"],
+	["../other", "/home/other"],
+	["/srv//www/", "/srv/www"],
+	["/..", "/"],
+	["/", "/"],
+	["~app", "/home/user/~app"],
+])("takes %j as %s", (typed, folder) => {
+	expect(folderOf(typed, "/home/user")).toBe(folder);
+});

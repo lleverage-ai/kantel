@@ -188,6 +188,7 @@ export { CommandBlock, OneTimeSecret, type OneTimeSecretProps } from "./primitiv
 export { OrderedSelectField, type OrderedSelectFieldProps } from "./primitives/ordered-select.tsx";
 export { afterOnScreen, onPageShown, pageShown } from "./primitives/page-shown.ts";
 export { type PageTab, PageTabs, type PageTabsProps } from "./primitives/page-tabs.tsx";
+export { newRequestKey } from "./primitives/request-key.ts";
 export { SideScroll, type SideScrollSurface } from "./primitives/side-scroll.tsx";
 export {
 	Sidebar,

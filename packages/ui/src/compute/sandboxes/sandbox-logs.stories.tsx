@@ -67,6 +67,20 @@ export const Default: Story = () => <Scenario />;
 export const RunMobile: Story = () => <Scenario narrow />;
 RunMobile.meta = { width: 390 };
 
+/** Each line but `ls` starts, and the answer to its first run is lost. */
+const losingFirst = (source: SandboxesSource): SandboxesSource => {
+	const lost = new Set<string>();
+	return {
+		...source,
+		runCommand: async (id, line, key) => {
+			const started = (await source.runCommand?.(id, line, key)) as SandboxCommand;
+			if (lost.has(line.command) || line.command === "ls") return started;
+			lost.add(line.command);
+			throw new TypeError("Failed to fetch");
+		},
+	};
+};
+
 /** One that has just been made: what is run waits for it to be up, and is its first. */
 export const RunFirst: Story = () => (
 	<Scenario
@@ -97,20 +111,25 @@ export const RunRefused: Story = () => (
 			let asked = 0;
 			return {
 				...source,
-				runCommand: (id, command) => {
+				runCommand: (...one) => {
 					asked += 1;
 					if (asked === 1) return Promise.reject(new Error("The sandbox is running as many commands as it may."));
-					return source.runCommand?.(id, command) as Promise<SandboxCommand>;
+					return source.runCommand?.(...one) as Promise<SandboxCommand>;
 				},
 			};
 		}}
 	/>
 );
 
-/** Its first run gets no answer: it may have started, and the page says so. */
-export const RunUnanswered: Story = () => (
-	<Scenario change={(source) => ({ ...source, runCommand: () => Promise.reject(new TypeError("Failed to fetch")) })} />
-);
+/**
+ * Each line's first run starts, and its answer is lost: the page says it may have, and keeps offering to find out while
+ * others run. Any later try, by Try again or by running the same line, is answered the one that started.
+ */
+export const RunUnanswered: Story = () => <Scenario change={losingFirst} />;
+
+/** The same on a phone. */
+export const RunUnansweredMobile: Story = () => <Scenario narrow change={losingFirst} />;
+RunUnansweredMobile.meta = { width: 390 };
 
 /** Someone else's starts just before one run from here does, and is there with the next read of what is new. */
 export const RunBetween: Story = () => (
@@ -123,9 +142,9 @@ export const RunBetween: Story = () => (
 			};
 			return {
 				...source,
-				runCommand: (id, command) => {
+				runCommand: (...one) => {
 					ran = true;
-					return source.runCommand?.(id, command) as Promise<SandboxCommand>;
+					return source.runCommand?.(...one) as Promise<SandboxCommand>;
 				},
 				history: async (id, newer) => {
 					const read = await source.history(id, newer);
