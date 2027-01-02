@@ -41,7 +41,7 @@ export interface Uploads {
 	readonly add: (folder: string, files: readonly Dropped[]) => void;
 	/** Sends one that asks, in place of what is there. */
 	readonly replace: (key: number) => void;
-	/** Sends one that failed again. */
+	/** Sends one that failed again, asking again before it replaces anything. */
 	readonly retry: (key: number) => void;
 	/** Lets go of one, whatever has become of it, and takes it off the list. */
 	readonly remove: (key: number) => void;
@@ -114,7 +114,8 @@ export function createUploads(send: SendFile, settled: (folder: string) => void)
 	const again = (key: number, was: UploadState["is"], replace?: true) => {
 		const held = files.get(key);
 		if (held === undefined || list.find((upload) => upload.key === key)?.state.is !== was) return;
-		if (replace) held.replace = true;
+		// For this go alone: what is there by the next may be another's.
+		held.replace = replace === true;
 		become(key, { is: "waiting" });
 		void go();
 	};

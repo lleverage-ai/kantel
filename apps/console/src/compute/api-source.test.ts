@@ -1077,9 +1077,14 @@ describe("a file put in a running sandbox", () => {
 	};
 	async function running(backend: SandboxBackend) {
 		const { api, fetchApi } = setup({ backend, publicUrl: "https://elsewhere.test" });
-		const source = await open(fetchApi);
+		const asked: string[] = [];
+		const source = await open((input, init) => {
+			asked.push(String(input instanceof Request ? input.url : input));
+			return fetchApi(input, init);
+		});
 		const { id } = await source.sandboxes.create({ accountId: await personalAccount(source), kind: "microvm" });
 		await api.service.idle();
+		const sdk = createKantelClient({ baseUrl: "/v1", token: "person-ada", fetch: fetchApi });
 		const sent: number[] = [];
 		const letGo = new AbortController();
 		const put = (path: string, file: Blob, replace = false) =>
@@ -1092,12 +1097,12 @@ describe("a file put in a running sandbox", () => {
 			const part = await source.sandboxes.files?.read(id, path, { offset: 0, length: 16 });
 			return { size: part?.size, start: new TextDecoder().decode(part?.bytes) };
 		};
-		return { fetchApi, put, read, sent, letGo };
+		return { fetchApi, put, read, sent, letGo, sdk, id, asked };
 	}
 	afterEach(() => void vi.unstubAllGlobals());
 
 	it("goes whole, by a signed URL on this page's gateway where it is large, and replaces nothing unless told to", async () => {
-		const { fetchApi, put, read, sent } = await running(streaming());
+		const { fetchApi, put, read, sent, sdk, id } = await running(streaming());
 		const requests = uploading(fetchApi);
 		const bytes = new Uint8Array([0, 255, 128, 10]);
 		await put("home/user/new folder/small.bin", new Blob([bytes]));
@@ -1118,7 +1123,27 @@ describe("a file put in a running sandbox", () => {
 			expect((await read("home/user/large.bin")).size).toBe(again.size);
 		}
 		// A folder of that name is no file to replace.
-		await expect(put("home/user/new folder", new Blob(["x"]))).rejects.toThrow("is a directory");
+		await expect(put("home/user/new folder", new Blob(["x"]))).rejects.toThrow("There's a folder called new folder");
+		// Nor is a link free to take that leads nowhere, which a read of it says isn't there.
+		await sdk.runCommand(id, { command: "ln -s /nowhere /home/user/link" });
+		const link = async () =>
+			(await sdk.listFiles(id, { path: "/home/user" })).items.find(({ name }) => name === "link")?.kind;
+		expect(await link()).toBe("symlink");
+		await expect(put("home/user/link", new Blob(["x"]))).rejects.toBeInstanceOf(FileThereError);
+		expect(await link()).toBe("symlink");
+	});
+
+	it("finds one of its name however far down a long folder it is, reading no further", async () => {
+		const { put, sdk, id, asked } = await running(createStubBackend());
+		await sdk.runCommand(id, { command: "mkdir many; for i in $(seq 1000 2200); do echo x > many/f$i; done" });
+		const lists = () => asked.splice(0).filter((url) => url.includes("/files/list")).length;
+		lists();
+		await expect(put("home/user/many/f2200", new Blob(["y"]))).rejects.toBeInstanceOf(FileThereError);
+		expect(lists()).toBe(3);
+		await put("home/user/many/a", new Blob(["y"]));
+		expect(lists()).toBe(1);
+		await put("home/user/many/z", new Blob(["y"]));
+		expect(lists()).toBe(3);
 	});
 
 	it("is left to the CLI where it is large and its host, or a proxy on the way, takes no such file", async () => {
@@ -1132,6 +1157,9 @@ describe("a file put in a running sandbox", () => {
 		await expect(put("home/user/a", large)).rejects.toBeInstanceOf(FileTooLargeError);
 		answer = async () => Response.json({ error: { code: "exhausted", message: "The disk is full" } }, { status: 429 });
 		await expect(put("home/user/a", large)).rejects.toMatchObject({ status: 429, message: "The disk is full" });
+		// A host connected to another of the deployment's gateways: the URL is given, and refused once it is used.
+		answer = async () => Response.json({ error: { code: "not_supported", message: "Not here" } }, { status: 501 });
+		await expect(put("home/user/a", large)).rejects.toBeInstanceOf(FileTooLargeError);
 		answer = () => Promise.reject(new TypeError("Failed to fetch"));
 		await expect(put("home/user/a", large)).rejects.toBeInstanceOf(TypeError);
 		answer = () => new Promise<Response>(() => {});

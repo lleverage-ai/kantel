@@ -22,8 +22,9 @@ export const cliCopyOutCommand = (sandboxId: string, path: string): string =>
 
 /** The CLI's command that copies a file or a folder, by its name in the folder it is run in, into a sandbox's folder. */
 export const cliCopyInCommand = (sandboxId: string, name: string, folder: string, isFolder = false): string => {
+	// The folder it goes in, by its slash, and not what it will be there: the CLI would put it inside one that is.
 	const into = `${sandboxId}:/${folder === "" ? "" : `${folder}/`}`;
-	return `kantel scp ${isFolder ? "-r " : ""}${shellWord(`./${name}`)} ${shellWord(isFolder ? `${into}${name}` : into)}`;
+	return `kantel scp ${isFolder ? "-r " : ""}${shellWord(`./${name}`)} ${shellWord(into)}`;
 };
 
 /** SSH without the CLI: a key let in for a while, and the plain `ssh` command that connects with it. */

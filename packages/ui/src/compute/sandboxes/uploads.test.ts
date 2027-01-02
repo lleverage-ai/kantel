@@ -54,6 +54,15 @@ describe("files on their way into a sandbox", () => {
 		await vi.waitFor(() => expect(states()).toEqual(["a sending", "b done"]));
 		expect(sent).toHaveLength(3);
 		expect(sent.map(({ how }) => how.replace)).toEqual([false, false, true]);
+		// That was for that go: what is there by the next may be another's.
+		sent[2]?.fail(Object.assign(new Error("Its host went away"), { status: 503 }));
+		await vi.waitFor(() => expect(states()).toEqual(["a failed", "b done"]));
+		uploads.retry(a);
+		uploads.retry(a);
+		expect(sent).toHaveLength(4);
+		expect(sent[3]?.how.replace).toBe(false);
+		sent[3]?.fail(new FileThereError());
+		await vi.waitFor(() => expect(states()).toEqual(["a asks", "b done"]));
 	});
 
 	it("are let go of when taken off, the next going on, and the folder read again in case it had arrived", async () => {
@@ -100,6 +109,6 @@ describe("files on their way into a sandbox", () => {
 		await vi.waitFor(() => expect(states()).toEqual(["site by-cli", "big by-cli"]));
 		expect(sent).toHaveLength(1);
 		expect(cliCopyInCommand("sbx_1", "my file", "home/user")).toBe("kantel scp './my file' sbx_1:/home/user/");
-		expect(cliCopyInCommand("sbx_1", "site", "", true)).toBe("kantel scp -r ./site sbx_1:/site");
+		expect(cliCopyInCommand("sbx_1", "site", "", true)).toBe("kantel scp -r ./site sbx_1:/");
 	});
 });
