@@ -8,22 +8,27 @@ import { kantelErrorFromHost, leftOnHost } from "./host-errors.ts";
 import type { CallOptions } from "./hub-calls.ts";
 import type { PortStream } from "./hub-streams.ts";
 import { shortId } from "./ids.ts";
-import type { PlacementRecords } from "./placement-records.ts";
+import type { PlacementRecords, SpokenOn } from "./placement-records.ts";
 import { HostMethods } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
-import type { HostStore } from "./store.ts";
+import type { HostStore, SaidOn } from "./store.ts";
+
+/** The calls a host answers with the sandbox as it is then, or (a stop) that it is stopped. */
+const STATED: ReadonlySet<string> = new Set([HostMethods.get, HostMethods.start, HostMethods.resume, HostMethods.stop]);
 
 export function createSandboxCalls({
 	store,
 	hub,
 	onHost,
 	records: { placementOf, applyReport },
+	spokenOn,
 	compute,
 }: {
 	readonly store: HostStore;
 	readonly hub: ReliableHub;
 	readonly onHost: OnHost;
 	readonly records: Pick<PlacementRecords, "placementOf" | "applyReport">;
+	readonly spokenOn: SpokenOn;
 	readonly compute: LinkedCompute;
 }): Pick<HostsService["sandboxes"], "call" | "openPort" | "openFile"> {
 	return {
@@ -50,19 +55,24 @@ export function createSandboxCalls({
 				if (state === "lost" && method !== HostMethods.get) throw goneFromHost();
 			};
 			refuseGone(placement);
+			const hostId = knownHostId ?? placement!.hostId;
+			/** What its host was on as it was last sent the call, which its answer comes on. */
+			let on: SaidOn | undefined;
 			const onSend = async (waited: boolean) => {
 				if (waited && method !== HostMethods.get) refuseGone(await store.getPlacement(sandboxId));
+				// Where that can't be read, the call goes all the same, and its host's event says what came of it.
+				if (STATED.has(method)) on = await spokenOn(hostId).catch(() => undefined);
 			};
-			const hostId = knownHostId ?? placement!.hostId;
 			const extra = method === HostMethods.stop && !("snapshotId" in params) ? { snapshotId: shortId("snap") } : {};
 			const applied = async (
 				state: string,
 				{ size, tier }: { readonly size?: unknown; readonly tier?: unknown } = {},
 			) => {
+				if (on === undefined) return;
 				const placed = placement ?? (await placementOf(sandboxId));
 				// Its host is read, as it is after the call, only for a size other than the one placed: the host's own sizes name it.
 				const host = size === undefined || size === placed.size ? undefined : await store.getHost(placed.hostId);
-				await applyReport(placed, tier ?? placed.tier, { state, size }, host);
+				await applyReport(placed, tier ?? placed.tier, { state, size }, host, on, false);
 			};
 			// What a host says is the answer whether or not its placement could be written too: the host's event writes it as
 			// well, or its next hello.
@@ -77,8 +87,9 @@ export function createSandboxCalls({
 			}
 			const said = (result ?? {}) as { [field in "id" | "state" | "size" | "tier"]?: unknown };
 			if (method === HostMethods.stop) await applied("stopped", said).catch(unwritten);
-			else if (typeof said.state === "string" && said.id === sandboxId)
+			else if (STATED.has(method) && typeof said.state === "string" && said.id === sandboxId) {
 				await applied(said.state, said).catch(unwritten);
+			}
 			return result;
 		},
 		async openPort(sandboxId, port, sink) {

@@ -51,6 +51,21 @@ export interface HostRecord {
 	 * one held up can't undo a later one. Absent until one is ordered.
 	 */
 	readonly drainEpoch?: number;
+	/**
+	 * The connection it last said hello on, by a name of its own, written with what the hello says of it: what it said on
+	 * one before changes no placement from then on (`SaidOn`). Absent until it says hello to a gateway that writes it.
+	 */
+	readonly connection?: string;
+}
+
+/**
+ * The connection a host said something on, as its record had it then (`HostRecord.connection`). A placement write given
+ * it is made only while that is still the host's last, judged in the same write. As a hello names its own before it reads
+ * the host's placements, an earlier connection's word is either there for it to read, or never written.
+ */
+export interface SaidOn {
+	readonly hostId: string;
+	readonly connection: string | undefined;
 }
 
 /** States in which a placement's microVM books its host's CPUs. */
@@ -284,9 +299,10 @@ export interface HostStore {
 	insertPlacement(placement: PlacementRecord): Promise<boolean>;
 	/**
 	 * Puts a placement only over its own, judged in the same write: its sandbox's placement on the same host, written at
-	 * the same `createdAt`, by the same name (`admission`). Whether it did.
+	 * the same `createdAt`, by the same name (`admission`), no fence holding it, and `on` as `updatePlacement`
+	 * has it. Whether it did.
 	 */
-	replacePlacement(placement: PlacementRecord): Promise<boolean>;
+	replacePlacement(placement: PlacementRecord, on?: SaidOn): Promise<boolean>;
 	/**
 	 * Puts a new sandbox's placement only while its host admits it (`admits`: neither draining nor revoked, and in
 	 * `poolId` where that is given and the host's pool is known), as one write. A create that read its host before a
@@ -319,12 +335,14 @@ export interface HostStore {
 	/**
 	 * Changes a placement as it is now, atomically, as `updateHost` does a host: `change` is given the stored record and
 	 * answers the next (undefined leaves it), and a write that raced another is redone on the newer record. A host's
-	 * report goes through it, so one read before an upgrade's handover never writes back the placement it read. Resolves
-	 * what was written, or undefined.
+	 * report goes through it, so one read before an upgrade's handover never writes back the placement it read. With `on`,
+	 * only while that is still its host's last connection (`SaidOn`). Resolves what was written, or undefined. A `change`
+	 * that answers the record it was given writes nothing, and that is resolved, as long as `on` holds.
 	 */
 	updatePlacement(
 		sandboxId: string,
 		change: (placement: PlacementRecord) => PlacementRecord | undefined,
+		on?: SaidOn,
 	): Promise<PlacementRecord | undefined>;
 	/**
 	 * Changes a placement as `updatePlacement` does, only while the record of `hostId` still says it was last seen at
@@ -348,8 +366,8 @@ export interface HostStore {
 	/** Each host's booked microVM vCPUs (`BOOKING_STATES`) and isolate owners, in one read: a host with neither is absent. */
 	placementSummaries(hostIds: readonly string[]): Promise<Map<string, HostPlacementSummary>>;
 	removePlacement(sandboxId: string): Promise<void>;
-	/** Removes a placement only if, as it is now, `should` says so: whether it did. */
-	removePlacementIf(sandboxId: string, should: (placement: PlacementRecord) => boolean): Promise<boolean>;
+	/** Removes a placement only if, as it is now, `should` says so, and `on` as `updatePlacement` has it: whether it did. */
+	removePlacementIf(sandboxId: string, should: (placement: PlacementRecord) => boolean, on?: SaidOn): Promise<boolean>;
 }
 
 /**
@@ -393,6 +411,8 @@ export function createMemoryHostStore(): HostStore {
 	const hosts = new Map<string, HostRecord>();
 	const placements = new Map<string, PlacementRecord>();
 	const copy = <T>(value: T): T => structuredClone(value);
+	const isLast = (on: SaidOn | undefined) =>
+		on === undefined || (hosts.has(on.hostId) && hosts.get(on.hostId)?.connection === on.connection);
 	return {
 		async insertJoinToken(token) {
 			tokens.set(token.hash, copy(token));
@@ -441,10 +461,10 @@ export function createMemoryHostStore(): HostStore {
 			placements.set(placement.sandboxId, copy(placement));
 			return true;
 		},
-		async replacePlacement(placement) {
+		async replacePlacement(placement, on) {
 			const current = placements.get(placement.sandboxId);
 			if (current?.hostId !== placement.hostId || current.createdAt !== placement.createdAt) return false;
-			if (current.admission !== placement.admission) return false;
+			if (current.admission !== placement.admission || current.fenced !== undefined || !isLast(on)) return false;
 			placements.set(placement.sandboxId, copy(placement));
 			return true;
 		},
@@ -473,12 +493,12 @@ export function createMemoryHostStore(): HostStore {
 			placements.set(placement.sandboxId, copy(placement));
 			return host.poolId === undefined ? {} : { poolId: host.poolId };
 		},
-		async updatePlacement(sandboxId, change) {
+		async updatePlacement(sandboxId, change, on) {
 			// Read, change and write with no await between them: nothing else runs in between.
 			const current = placements.get(sandboxId);
 			if (current === undefined) return undefined;
 			const next = change(copy(current));
-			if (next === undefined) return undefined;
+			if (next === undefined || !isLast(on)) return undefined;
 			placements.set(sandboxId, copy(next));
 			return copy(next);
 		},
@@ -534,9 +554,9 @@ export function createMemoryHostStore(): HostStore {
 		async removePlacement(sandboxId) {
 			placements.delete(sandboxId);
 		},
-		async removePlacementIf(sandboxId, should) {
+		async removePlacementIf(sandboxId, should, on) {
 			const current = placements.get(sandboxId);
-			if (current === undefined || !should(copy(current))) return false;
+			if (current === undefined || !should(copy(current)) || !isLast(on)) return false;
 			return placements.delete(sandboxId);
 		},
 	};
@@ -642,6 +662,34 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 					params: [JSON.stringify(over)],
 				};
 	const hostIsnt = (table: string, ...flags: HostFlag[]) => hostIsntSql(driver.dialect, table, ...flags);
+	const pg = driver.dialect === "postgres";
+	const fenced = pg ? "(data::jsonb -> 'fenced')" : "json_extract(data, '$.fenced')";
+	/**
+	 * What has a placement's write made only while `on` is its host's last connection: `first` goes before the statement,
+	 * and `and` ends its conditions. On Postgres the host's row is locked against a hello writing it (`FOR SHARE`, so two
+	 * reports don't wait for each other), and read as it then is: a hello's write waits for this one, and the placements it
+	 * reads after have it. SQLite (D1 too) has one writer at a time.
+	 */
+	const whileLast = (on: SaidOn | undefined) => {
+		if (on === undefined) return { first: { sql: "", params: [] }, and: { sql: "", params: [] } };
+		const connection = pg ? "(host.data::jsonb ->> 'connection')" : "json_extract(host.data, '$.connection')";
+		return {
+			first: {
+				sql: `WITH host AS (SELECT data FROM compute_hosts WHERE id = ?${pg ? " FOR SHARE" : ""}) `,
+				params: [on.hostId],
+			},
+			and: {
+				sql: ` AND EXISTS (SELECT 1 FROM host WHERE COALESCE(${connection}, '') = ?)`,
+				params: [on.connection ?? ""],
+			},
+		};
+	};
+	/** Whether `on` is its host's last connection: why a write of `whileLast` didn't land, or not. */
+	const isLast = async (on: SaidOn | undefined): Promise<boolean> => {
+		if (on === undefined) return true;
+		const [row] = await driver.query("SELECT data FROM compute_hosts WHERE id = ?", [on.hostId]);
+		return row !== undefined && parse<HostRecord>(row).connection === on.connection;
+	};
 	/**
 	 * A capped microVM's admission (`placeOnTakingHost` with `maxVcpus`): the placement is inserted only while its host
 	 * admits it and the vCPUs its live microVMs book (`bookedOn`, but its own ID's), with its own, are at most `maxVcpus`,
@@ -792,17 +840,20 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 			);
 			return rows.length > 0;
 		},
-		async replacePlacement(placement) {
+		async replacePlacement(placement, on) {
+			const { first, and } = whileLast(on);
 			const rows = await driver.query(
-				`UPDATE compute_placements SET data = ?
-				WHERE sandbox_id = ? AND host_id = ? AND created_at = ? AND COALESCE(${admission}, '') = ?
+				`${first.sql}UPDATE compute_placements SET data = ?
+				WHERE sandbox_id = ? AND host_id = ? AND created_at = ? AND COALESCE(${admission}, '') = ? AND ${fenced} IS NULL${and.sql}
 				RETURNING sandbox_id`,
 				[
+					...first.params,
 					JSON.stringify(placement),
 					placement.sandboxId,
 					placement.hostId,
 					placement.createdAt,
 					placement.admission ?? "",
+					...and.params,
 				],
 			);
 			return rows.length > 0;
@@ -890,19 +941,23 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 				)
 				.sort((a, b) => a.createdAt - b.createdAt || a.sandboxId.localeCompare(b.sandboxId));
 		},
-		async updatePlacement(sandboxId, change) {
+		async updatePlacement(sandboxId, change, on) {
+			const { first, and } = whileLast(on);
 			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt += 1) {
 				const [row] = await driver.query("SELECT data FROM compute_placements WHERE sandbox_id = ?", [sandboxId]);
 				if (row === undefined) return undefined;
 				const read = String(row.data);
-				const next = change(JSON.parse(read) as PlacementRecord);
+				const current = JSON.parse(read) as PlacementRecord;
+				const next = change(current);
 				if (next === undefined) return undefined;
+				if (next === current) return (await isLast(on)) ? current : undefined;
 				// Its host and when it was written kept in their columns too (a late copy's fence has its own, `fenceOrphan`).
 				const won = await driver.query(
-					"UPDATE compute_placements SET host_id = ?, created_at = ?, data = ? WHERE sandbox_id = ? AND data = ? RETURNING sandbox_id",
-					[next.hostId, next.createdAt, JSON.stringify(next), sandboxId, read],
+					`${first.sql}UPDATE compute_placements SET host_id = ?, created_at = ?, data = ? WHERE sandbox_id = ? AND data = ?${and.sql} RETURNING sandbox_id`,
+					[...first.params, next.hostId, next.createdAt, JSON.stringify(next), sandboxId, read, ...and.params],
 				);
 				if (won.length > 0) return next;
+				if (!(await isLast(on))) return undefined;
 			}
 			throw new KantelError("unavailable", `The placement of ${sandboxId} kept changing; try again`);
 		},
@@ -1012,17 +1067,19 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 		async removePlacement(sandboxId) {
 			await driver.query("DELETE FROM compute_placements WHERE sandbox_id = ?", [sandboxId]);
 		},
-		async removePlacementIf(sandboxId, should) {
+		async removePlacementIf(sandboxId, should, on) {
+			const { first, and } = whileLast(on);
 			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt += 1) {
 				const [row] = await driver.query("SELECT data FROM compute_placements WHERE sandbox_id = ?", [sandboxId]);
 				if (row === undefined) return false;
 				const read = String(row.data);
 				if (!should(JSON.parse(read) as PlacementRecord)) return false;
 				const won = await driver.query(
-					"DELETE FROM compute_placements WHERE sandbox_id = ? AND data = ? RETURNING sandbox_id",
-					[sandboxId, read],
+					`${first.sql}DELETE FROM compute_placements WHERE sandbox_id = ? AND data = ?${and.sql} RETURNING sandbox_id`,
+					[...first.params, sandboxId, read, ...and.params],
 				);
 				if (won.length > 0) return true;
+				if (!(await isLast(on))) return false;
 			}
 			throw new KantelError("unavailable", `The placement of ${sandboxId} kept changing; try again`);
 		},

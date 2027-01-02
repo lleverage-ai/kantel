@@ -5,7 +5,7 @@
 import { type Clock, KantelError } from "@kantel/contracts";
 import type { HostSandbox } from "./protocol.ts";
 import { hostSizeNamed } from "./scheduler.ts";
-import { BOOKING_STATES, type HostRecord, type HostStore, type PlacementRecord } from "./store.ts";
+import { BOOKING_STATES, type HostRecord, type HostStore, type PlacementRecord, type SaidOn } from "./store.ts";
 
 /** States that hold the sandbox's vCPUs and memory on its host; a stopped one holds only its disk. */
 export const LIVE = new Set(BOOKING_STATES);
@@ -51,6 +51,9 @@ export const madeFor = (placement: PlacementRecord, sandbox: { readonly admissio
 export const samePlacement = (latest: PlacementRecord, read: PlacementRecord): boolean =>
 	latest.hostId === read.hostId && latest.createdAt === read.createdAt && latest.admission === read.admission;
 
+/** The connection a host is on as it is asked, for its answer to be said on. `known` is its record, just read. */
+export type SpokenOn = (hostId: string, known?: HostRecord) => Promise<SaidOn>;
+
 export interface PlacementRecordsOptions {
 	readonly store: HostStore;
 	readonly clock: Clock;
@@ -59,12 +62,18 @@ export interface PlacementRecordsOptions {
 export interface PlacementRecords {
 	hostOf(hostId: string): Promise<HostRecord>;
 	placementOf(sandboxId: string): Promise<PlacementRecord>;
-	/** Applies a host's report of a sandbox to `read`, its placement as read for it, as that is now: false once it isn't. */
+	/**
+	 * Applies a host's report of a sandbox, said `on` that connection, to `read`, its placement as read for it, as that is
+	 * now: false where it may change nothing any more. With `heeded` false, its caller doesn't go by that, and the
+	 * connection isn't read for a report the placement says already.
+	 */
 	applyReport(
 		read: PlacementRecord,
 		tier: unknown,
 		reported: { readonly state: string; readonly size?: unknown; readonly admission?: unknown },
 		host: HostRecord | undefined,
+		on: SaidOn,
+		heeded?: boolean,
 	): Promise<boolean>;
 	/**
 	 * Writes what a sandbox's placement `becomes`, with what its host answered of it, judged on the placement as it is in
@@ -97,23 +106,30 @@ export function createPlacementRecords(options: PlacementRecordsOptions): Placem
 	 * A host's report of a sandbox (an event, its hello, a call's answer), applied to its placement as it is now, never to
 	 * the one read before: only while it is still that placement (`samePlacement`), and of the tier reported (`tier`, or
 	 * the one read for a report that doesn't say), so a report read before an upgrade's handover can't write back the
-	 * isolate, its host or its upgrade, and one of an earlier attempt's machine never touches a later one's. Only its
-	 * state and size change. Answers whether it was still that placement.
+	 * isolate, its host or its upgrade, and one of an earlier attempt's machine never touches a later one's. Nor is it
+	 * taken of one a lost host's fence holds, or from a connection (`on`) its host has said hello since on another: what
+	 * it said there is newer. Only its state and size change. Answers whether it was taken.
 	 */
 	const applyReport = async (
 		read: PlacementRecord,
 		tier: unknown,
 		reported: { readonly state: string; readonly size?: unknown; readonly admission?: unknown },
 		host: HostRecord | undefined,
+		on: SaidOn,
+		heeded = true,
 	): Promise<boolean> => {
-		let ours = false;
-		await store.updatePlacement(read.sandboxId, (latest) => {
-			ours = samePlacement(latest, read) && madeFor(latest, reported) && latest.tier === tier;
-			if (!ours) return undefined;
-			const next = asReported(latest, reported, host, clock.now());
-			return next === latest ? undefined : next;
-		});
-		return ours;
+		// One that says it already is answered as it is, by the same check of the connection.
+		const taken = await store.updatePlacement(
+			read.sandboxId,
+			(latest) => {
+				if (!samePlacement(latest, read) || !madeFor(latest, reported)) return undefined;
+				if (latest.tier !== tier || latest.fenced !== undefined) return undefined;
+				const next = asReported(latest, reported, host, clock.now());
+				return next === latest && !heeded ? undefined : next;
+			},
+			on,
+		);
+		return taken !== undefined;
 	};
 
 	const settle: PlacementRecords["settle"] = (sandboxId, becomes, sandbox, host) =>

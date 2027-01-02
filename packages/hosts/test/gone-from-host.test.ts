@@ -19,6 +19,7 @@ import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
 import { createTunnelTickets } from "../src/tunnel.ts";
+import { heldStore } from "./barrier.ts";
 import { FakeHost } from "./fake-host.ts";
 
 const ROOT = { userId: "usr_root", name: "Root", superAdmin: true };
@@ -46,18 +47,12 @@ async function setup(...features: readonly string[]) {
 		},
 	};
 	const hosts = createMemoryHostStore();
-	/** What a hello waits for before anything is made of it. */
-	const hellos: { wait?: Promise<void> } = {};
+	const { store: through, hold, quiet } = heldStore(hosts);
+	const logged: string[] = [];
 	const service = createHostsService({
-		store: {
-			...hosts,
-			async updateHost(...args) {
-				await hellos.wait;
-				return hosts.updateHost(...args);
-			},
-		},
+		store: through,
 		publicUrl: "https://kantel.test",
-		log: () => undefined,
+		log: (line) => logged.push(line),
 	});
 	const backend = createHostBackend({
 		hosts: service,
@@ -126,7 +121,10 @@ async function setup(...features: readonly string[]) {
 		root,
 		host,
 		failing,
-		hellos,
+		hosts,
+		hold,
+		quiet,
+		logged,
 		connectsWith,
 		beats,
 		id: sandbox.id,
@@ -350,7 +348,7 @@ describe("a sandbox its host no longer has", () => {
 	});
 
 	it("is said again by the later of two hellos, though the earlier one's report fails after it", async () => {
-		const { api, connectsWith, beats, now } = await setup();
+		const { api, logged, connectsWith, beats, now } = await setup();
 		const real = api.service.reportGone;
 		const said: ((error?: Error) => void)[] = [];
 		const reports = vi.spyOn(api.service, "reportGone").mockImplementation(
@@ -368,27 +366,41 @@ describe("a sandbox its host no longer has", () => {
 		await later;
 		said[0]?.(away);
 		await earlier;
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		await vi.waitFor(() => expect(logged.filter((line) => line.includes("couldn't report"))).toHaveLength(2));
 		reports.mockImplementation(real);
 		expect((await now()).state).toBe("running");
 		beats();
 		await vi.waitFor(async () => expect(await now()).toMatchObject({ state: "error", reason: GONE_FROM_HOST_REASON }));
 	});
 
+	it("stays gone where an earlier hello, that had it again, is only then written", async () => {
+		const { root, hosts, host, hold, quiet, connectsWith, beats, id, stopped, given, now } = await setup();
+		await connectsWith();
+		const earlier = hold("updatePlacement");
+		host.connect([stopped]);
+		await earlier.entered;
+		await connectsWith();
+		earlier.open();
+		await quiet();
+		beats();
+		await quiet();
+		expect(await hosts.getPlacement(id)).toMatchObject({ state: "lost" });
+		expect(await now()).toMatchObject({ state: "error", reason: GONE_FROM_HOST_REASON });
+		expect(await given()).toBeUndefined();
+		await connectsWith(stopped);
+		expect((await root.resumeSandbox(id, { wait: true })).state).toBe("running");
+	});
+
 	it("is said again by the later of two hellos, though the earlier one is only then looked at", async () => {
-		const { host, hellos, failing, connectsWith, beats, now } = await setup();
-		let go: () => void = () => undefined;
-		hellos.wait = new Promise((resolve) => {
-			go = resolve;
-		});
+		const { host, hold, quiet, failing, connectsWith, beats, now } = await setup();
+		const earlier = hold("updateHost");
 		host.connect([]);
-		await new Promise((resolve) => setTimeout(resolve, 20));
-		hellos.wait = undefined;
+		await earlier.entered;
 		failing.writes = 1;
 		await connectsWith();
 		expect(failing.writes).toBe(0);
-		go();
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		earlier.open();
+		await quiet();
 		expect((await now()).state).toBe("running");
 		beats();
 		await vi.waitFor(async () => expect(await now()).toMatchObject({ state: "error", reason: GONE_FROM_HOST_REASON }));

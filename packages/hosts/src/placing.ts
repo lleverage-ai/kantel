@@ -13,7 +13,7 @@ import type { HostRoom } from "./host-room.ts";
 import { shortId } from "./ids.ts";
 import { deletionOf, type LeftCopies, orphanOf } from "./left-copies.ts";
 import { mountHandoff, mountsParam } from "./mount-handoff.ts";
-import { asReported, type PlacementRecords, samePlacement } from "./placement-records.ts";
+import { asReported, type PlacementRecords, type SpokenOn, samePlacement } from "./placement-records.ts";
 import { admissionOf, type Chosen, chosenHost, createParams, type Takers, takersOf } from "./placing-choice.ts";
 import { failedPlacing, lostCopyOf, putBackLost, refuseTaken, strayToDelete, taken } from "./placing-outcomes.ts";
 import {
@@ -29,7 +29,7 @@ import {
 	type SandboxTier,
 } from "./protocol.ts";
 import type { Candidate, Shape } from "./scheduler.ts";
-import { type HostRecord, type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
+import { type HostRecord, type HostStore, isLeftover, type PlacementRecord, type SaidOn } from "./store.ts";
 
 export interface CreateSandboxInput {
 	readonly sandboxId?: string;
@@ -134,6 +134,7 @@ export interface PlacingOptions {
 	readonly hub: Pick<ReliableHub, "connected" | "expected" | "reached">;
 	readonly onHost: OnHost;
 	readonly placementOf: PlacementRecords["placementOf"];
+	readonly spokenOn: SpokenOn;
 	readonly room: Pick<HostRoom, "reservedOn" | "reserve">;
 	readonly copies: Pick<LeftCopies, "fenceConnected" | "fenceSoon">;
 	readonly compute: LinkedCompute;
@@ -177,7 +178,7 @@ export interface Placing {
 const EMPTY_OWNERS: ReadonlySet<string> = new Set();
 
 export function createPlacing(options: PlacingOptions): Placing {
-	const { store, hub, onHost, placementOf, compute, clock, log, report } = options;
+	const { store, hub, onHost, placementOf, spokenOn, compute, clock, log, report } = options;
 	const { reservedOn, reserve } = options.room;
 	const { fenceConnected, fenceSoon } = options.copies;
 
@@ -191,7 +192,8 @@ export function createPlacing(options: PlacingOptions): Placing {
 	 * newer admission, a move, or a removal owed this host (`cleanup`) is left to that. Deleted meanwhile (a delete took
 	 * its placement before its host made it, leaving none, or only another host's copy to remove, `isLeftover`), the
 	 * copy it made is recorded fenced on its host (`fenceOrphan`), so its fence deletes it, now or when the host is back,
-	 * on any gateway (LLE-19700).
+	 * on any gateway (LLE-19700). Where its host has said hello since it answered (`on`), what it said then stands, the
+	 * answer's outcome unknown (`answerLost`) if that was that it has none.
 	 */
 	const settleAdmitted = async (...made: Parameters<typeof recordAdmitted>): Promise<PlacementRecord> => {
 		try {
@@ -211,19 +213,28 @@ export function createPlacing(options: PlacingOptions): Placing {
 		sandbox: HostSandbox,
 		host: HostRecord | undefined,
 		replacing: boolean,
+		on: SaidOn | undefined,
 	): Promise<PlacementRecord> => {
 		const name = host?.name ?? admitted.hostId;
 		if (!replacing) {
 			// As `settle` writes it, over its own admission only, in one statement.
 			const settled = { ...asReported(admitted, sandbox, host, clock.now()), updatedAt: clock.now() };
-			if (await store.replacePlacement(settled)) return settled;
+			if (await store.replacePlacement(settled, on)) return settled;
 		} else {
-			const written = await store.updatePlacement(admitted.sandboxId, (latest) =>
-				samePlacement(latest, admitted) && latest.fenced === undefined
-					? { ...asReported(latest, sandbox, host, clock.now()), updatedAt: clock.now() }
-					: undefined,
+			const written = await store.updatePlacement(
+				admitted.sandboxId,
+				(latest) =>
+					samePlacement(latest, admitted) && latest.fenced === undefined
+						? { ...asReported(latest, sandbox, host, clock.now()), updatedAt: clock.now() }
+						: undefined,
+				on,
 			);
 			if (written !== undefined) return written;
+		}
+		const now = await store.getPlacement(admitted.sandboxId);
+		if (now !== undefined && samePlacement(now, admitted) && now.fenced === undefined) {
+			if (now.state !== "lost") return now;
+			throw new Error(`the host ${name} connected again since, and says it has none`);
 		}
 		const fenced = await fenceOrphan(admitted);
 		if (!fenced) await deleteStray(admitted);
@@ -488,6 +499,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 			if (over.owed?.fenced === true) fenceSoon(over.owed.hostId);
 			const release = reserve(chosen.host.id, chosen.size.memoryMiB, chosen.size.diskGiB);
 			const mounts = mountHandoff(chosen.host.facts?.features, input.mounts);
+			let on: SaidOn | undefined;
 			try {
 				await replacing?.onAdmitted?.();
 				const sandbox = await onHost<HostSandbox>(
@@ -503,10 +515,13 @@ export function createPlacing(options: PlacingOptions): Placing {
 								? { timeoutMs: DISK_COPY_TIMEOUT_MS }
 								: {}),
 						onAskAgain: () => stillStarting(placement),
+						async onSend(waited) {
+							on = await spokenOn(chosen.host.id, waited ? undefined : chosen.host);
+						},
 					},
 					chosen.host,
 				);
-				const settled = await settleAdmitted(placement, sandbox, chosen.host, replacing !== undefined);
+				const settled = await settleAdmitted(placement, sandbox, chosen.host, replacing !== undefined, on);
 				const statuses = mounts.status(sandbox);
 				return {
 					sandbox,
@@ -561,6 +576,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 						? undefined
 						: storedFacts((await store.getHost(source.hostId))?.facts)?.features;
 				const mounts = mountHandoff(features, input.mounts);
+				let on: SaidOn | undefined;
 				const sandbox = await onHost<HostSandbox>(
 					source.hostId,
 					HostMethods.fork,
@@ -582,13 +598,19 @@ export function createPlacing(options: PlacingOptions): Placing {
 						...(input.env === undefined ? {} : { env: input.env }),
 						...mountsParam(mounts),
 					},
-					{ timeoutMs: DISK_COPY_TIMEOUT_MS, onAskAgain: () => stillStarting(placement) },
+					{
+						timeoutMs: DISK_COPY_TIMEOUT_MS,
+						onAskAgain: () => stillStarting(placement),
+						async onSend() {
+							on = await spokenOn(source.hostId);
+						},
+					},
 				);
 				const statuses = mounts.status(sandbox);
 				return {
 					sandbox,
 					hostId: source.hostId,
-					placement: await settleAdmitted(placement, sandbox, undefined, false),
+					placement: await settleAdmitted(placement, sandbox, undefined, false, on),
 					...(statuses === undefined ? {} : { mounts: statuses }),
 					...admitted,
 				};

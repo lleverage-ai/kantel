@@ -28,7 +28,7 @@ import type { FileOpenParams, OpenedFile, PortSink, PortStream } from "./hub-str
 import { createJoining, type Joining } from "./joining.ts";
 import { createLeftCopies, type LeftCopies } from "./left-copies.ts";
 import { createMoves, type Moves } from "./moves.ts";
-import { createPlacementRecords } from "./placement-records.ts";
+import { createPlacementRecords, type SpokenOn } from "./placement-records.ts";
 import { createPlacing, type Placing } from "./placing.ts";
 import { type HostHello, HostMethods, SANDBOX_MEMORY_KIND } from "./protocol.ts";
 import type { HostReleases } from "./releases.ts";
@@ -36,7 +36,7 @@ import { createSandboxCalls } from "./sandbox-calls.ts";
 import { createSandboxDeletes } from "./sandbox-deletes.ts";
 import { createSandboxReports, type SandboxReports, type Words } from "./sandbox-reports.ts";
 import { sizeOn } from "./scheduler.ts";
-import type { HostStore, PlacementRecord } from "./store.ts";
+import type { HostRecord, HostStore, PlacementRecord } from "./store.ts";
 import { createTemplateBuilds, type TemplateBuilds } from "./template-builds.ts";
 import { createUpgrades, type Upgrades } from "./upgrades.ts";
 import { createUsageTicks } from "./usage-ticks.ts";
@@ -248,15 +248,36 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	const compute: { link?: HostComputeLink } = {};
 	// Room given out on hosts that their reports don't count yet (`host-room.ts`).
 	const room = createHostRoom({ clock });
+	/** Writes what a host's hello says of it, and that `connection` is its last: only while that is still so (`heldStill`). */
+	const recordHello = async (
+		hostId: string,
+		connection: string,
+		heldStill: () => Promise<boolean>,
+		says: (latest: HostRecord) => HostRecord,
+	): Promise<{ readonly before: HostRecord; readonly reported: HostRecord }> => {
+		for (;;) {
+			const before = await store.getHost(hostId);
+			if (before === undefined || before.revoked) throw new Error("This host is revoked");
+			// Asked once its record is read: another connection since has yet to write its own there, or the write finds it has.
+			if (!(await heldStill())) throw new Error("A newer connection for the host took over");
+			let changed = false;
+			const reported = await store.updateHost(hostId, (latest) => {
+				changed = latest.connection !== before.connection;
+				return changed ? undefined : { ...says(latest), connection };
+			});
+			if (changed) continue;
+			if (reported === undefined || reported.revoked) throw new Error("This host is revoked");
+			return { before, reported };
+		}
+	};
 	/** `heldStill`: whether the connection it came on is still the host's last. `unsaid`: what `reports.onHello` gave it. */
 	const hello = async (
 		hostId: string,
+		connection: string,
 		message: HostHello,
 		heldStill: () => Promise<boolean>,
 		unsaid: Words,
 	): Promise<void> => {
-		const host = await store.getHost(hostId);
-		if (host === undefined || host.revoked) throw new Error("This host is revoked");
 		const facts = parseHostFacts(message.facts);
 		if (!facts.ok) throw new Error(`The hello's facts aren't valid: ${facts.reason}`);
 		const capacity = parseHostCapacity(message.capacity);
@@ -266,15 +287,13 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		}
 		const now = clock.now();
 		// Only what the host reports: what an operator set meanwhile (its name, labels, drain) stands.
-		const before = host;
-		const reported = await store.updateHost(hostId, (latest) => ({
+		const { before, reported } = await recordHello(hostId, connection, heldStill, (latest) => ({
 			...latest,
 			facts: facts.value,
 			capacity: capacity.value,
 			capacityAt: now,
 			lastSeenAt: now,
 		}));
-		if (reported === undefined || reported.revoked) throw new Error("This host is revoked");
 		heartbeats.onHello(hostId, capacity.value, now);
 		holdings.onHello(hostId, capacity.value, now);
 		await welcomes.onHello(before, reported, now);
@@ -300,7 +319,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	};
 
 	const cluster = options.cluster;
-	const { linked, stillHolds, unlinked } = createHostLinks({ cluster, report });
+	const { linked, linkOf, stillHolds, unlinked } = createHostLinks({ cluster, report });
 	// What hosts say they use (`usage-ticks.ts`).
 	const usageTicks = createUsageTicks({ compute, cluster, clock, log, report });
 	const local = (options.hub ?? createHostHub)({
@@ -313,10 +332,15 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			const link = linked(hostId);
 			const heldStill = stillHolds(hostId, link);
 			const unsaid = reports.onHello(hostId);
-			const claim = await link.claim;
+			const claim = await link.claim.catch((error: unknown) => {
+				link.settle(false);
+				throw error;
+			});
 			try {
-				await hello(hostId, message, heldStill, unsaid);
+				await hello(hostId, link.connection, message, heldStill, unsaid);
+				link.settle(true);
 			} catch (error) {
+				link.settle(false);
 				// Its own: a later connection, which may be why it is refused, keeps the host.
 				cluster?.release(hostId, claim);
 				throw error;
@@ -456,6 +480,14 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	cluster?.onRemoteChange((hostId) => compute.link?.hostConnection?.(hostId, hub.connected(hostId)));
 
 	const onHost = createCheckedCalls({ store, hub });
+	// A host connected here answers on the link it has here, if on any. One connected to another replica is on the one its
+	// record names before the call: an answer that comes on a later one is left to that one's events.
+	const spokenOn: SpokenOn = async (hostId, known) => ({
+		hostId,
+		connection: local.connected(hostId)
+			? linkOf(hostId)?.connection
+			: (known ?? (await store.getHost(hostId)))?.connection,
+	});
 	const records = createPlacementRecords({ store, clock });
 	const { hostOf, placementOf, applyReport } = records;
 
@@ -479,6 +511,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		hub,
 		onHost,
 		placementOf,
+		spokenOn,
 		room,
 		copies,
 		compute,
@@ -538,6 +571,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	});
 	// What hosts say of their sandboxes (`sandbox-reports.ts`).
 	const reports = createSandboxReports({
+		linkOf,
 		stillHolds,
 		store,
 		onHost,
@@ -572,7 +606,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	// What an operator changes of a host (`host-changes.ts`).
 	const changes = createHostChanges({ store, hub, hostOf, view, welcomes, clock });
 	// Calls to placed sandboxes, and their deletes (`sandbox-calls.ts`, `sandbox-deletes.ts`).
-	const calls = createSandboxCalls({ store, hub, onHost, records, compute });
+	const calls = createSandboxCalls({ store, hub, onHost, records, spokenOn, compute });
 	const deleteSandbox = createSandboxDeletes({ store, hub, onHost, placementOf, copies, reports, log });
 
 	return {

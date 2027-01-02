@@ -11,7 +11,7 @@ import { kantelErrorFromHost } from "./host-errors.ts";
 import { shortId } from "./ids.ts";
 import { samePlacement } from "./placement-records.ts";
 import { HostMethods, type HostSandbox } from "./protocol.ts";
-import { type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
+import { type HostStore, isLeftover, type PlacementRecord, type SaidOn } from "./store.ts";
 
 /**
  * How often a connected host's placements are looked at for a fence (`sandboxes.fence`), on a heartbeat: one written by
@@ -95,8 +95,8 @@ export interface LeftCopies {
 	): Promise<PlacementRecord | undefined>;
 	/** Has a host asked on its next heartbeat to delete what a sandbox left there. */
 	oweCleanup(hostId: string, sandboxId: string): void;
-	/** Removes a placement while `should` says so, all but a copy it still owes another host. */
-	forgetPlacement(sandboxId: string, should: (placement: PlacementRecord) => boolean): Promise<boolean>;
+	/** Removes a placement while `should` says so, all but a copy it still owes another host; by a host's word, said `on` that. */
+	forgetPlacement(sandboxId: string, should: (placement: PlacementRecord) => boolean, on?: SaidOn): Promise<boolean>;
 	/** Deletes a host's fenced sandboxes with `call`: how many had to be left for a later try. */
 	runFences(hostId: string, call: FenceCall): Promise<number>;
 	/**
@@ -197,8 +197,9 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 	const forgetPlacement = async (
 		sandboxId: string,
 		should: (placement: PlacementRecord) => boolean,
+		on?: SaidOn,
 	): Promise<boolean> => {
-		const left = await store.updatePlacement(sandboxId, (latest) => {
+		const made = (latest: PlacementRecord): PlacementRecord | undefined => {
 			const owed = latest.cleanup;
 			if (!should(latest) || owed === undefined || owed.hostId === latest.hostId) return undefined;
 			// A lost host's fence (`fenced`) was this host's: what is owed the other is deleted as any leftover is.
@@ -217,7 +218,8 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 				state: "deleting",
 				updatedAt: clock.now(),
 			};
-		});
+		};
+		const left = await store.updatePlacement(sandboxId, made, on);
 		if (left !== undefined) {
 			const owedHost = left.hostId;
 			oweCleanup(owedHost, sandboxId);
@@ -225,7 +227,7 @@ export function createLeftCopies(options: LeftCopiesOptions): LeftCopies {
 			return true;
 		}
 		// Never what is left: only `cleanUpSource`, once the isolate is gone, removes that.
-		return store.removePlacementIf(sandboxId, (latest) => !isLeftover(latest) && should(latest));
+		return store.removePlacementIf(sandboxId, (latest) => !isLeftover(latest) && should(latest), on);
 	};
 
 	/**
