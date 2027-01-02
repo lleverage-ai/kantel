@@ -135,6 +135,7 @@ export function createBackendHosts({ hosts }: { readonly hosts: HostsService }):
 				};
 			},
 			holds: async (hostId) => hosts.holds(hostId),
+			placedIdsOn: (hostId) => hosts.sandboxes.placedIdsOn(hostId),
 		},
 		async hostConnected(hostId) {
 			if (hosts.hub.connected(hostId)) return true;

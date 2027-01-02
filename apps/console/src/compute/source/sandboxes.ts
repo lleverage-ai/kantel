@@ -17,6 +17,7 @@ import {
 	shapesOf,
 } from "./sandbox-records.ts";
 import { after, allPages, type Context, historyPage, isCode, LIST_PAGE, type UiSandbox } from "./shared.ts";
+import { uploadFile } from "./upload.ts";
 
 /** Every sandbox of the account, `show` getting the first page at once while any further pages load. */
 async function listSandboxes(
@@ -260,6 +261,8 @@ export function sandboxesSource(context: Context): SandboxesSource {
 				};
 			},
 		},
+		// Detached: it is no call of this page's, so it runs on once the page is closed.
+		runCommand: async (id, command) => commandOf(await api.runCommand(id, { command, detached: true })),
 		stopCommand: async (id, commandId) => endOf(await api.killCommand(id, commandId)),
 		environments: {
 			list: async (sandboxId) => sandboxEnvironmentsOf(await api.listSandboxEnvironments(sandboxId), context),
@@ -301,6 +304,7 @@ export function sandboxesSource(context: Context): SandboxesSource {
 			list: (id, path) => folderPages(path, (query) => api.listFiles(id, query)),
 			read: (id, path, range) => refusing(() => readSandboxFile(context, id, path, range)),
 			downloadLink: (id, path) => fileLink(api, id, path),
+			upload: (id, path, file, how) => uploadFile(api, id, path, file, how),
 		},
 	};
 }

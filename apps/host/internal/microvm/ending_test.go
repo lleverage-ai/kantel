@@ -1,0 +1,126 @@
+package microvm
+
+import (
+	"errors"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
+	"github.com/lleverage-ai/kantel/apps/host/internal/fc/fctest"
+	"github.com/lleverage-ai/kantel/apps/host/internal/network"
+	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
+)
+
+// Each VM a start ends, in the directory its run left it in, with the files beside it.
+var endedAtAStart = map[string]struct {
+	// dir is what the VM is in, in the state directory, and files what else is there.
+	dir   string
+	files map[string]string
+	// slot is the network slot its record names, and kept whether its directory stays once it has gone.
+	slot int
+	kept bool
+}{
+	"a sandbox whose record can't be read": {dir: "sandboxes/sbx_a", files: map[string]string{"meta.json": `{"id": "sbx_`}, kept: true},
+	"a stopped sandbox":                    {dir: "sandboxes/sbx_a", files: map[string]string{"meta.json": `{"id":"sbx_a","size":"default","state":"stopped"}`}, kept: true},
+	"an unfinished create":                 {dir: "sandboxes/sbx_a", files: map[string]string{"meta.json": `{"id":"sbx_a","size":"default","state":"starting","slot":1}`}, slot: 1},
+	"a create with no record":              {dir: "sandboxes/sbx_a"},
+	"a template's boot":                    {dir: "templates/default.building", files: map[string]string{buildSlotFile: "1"}, slot: 1},
+	"a template's build":                   {dir: "images/templates/key.builder", files: map[string]string{buildSlotFile: "1"}, slot: 1},
+}
+
+// The host's start ends each VM the run before left with nothing to take it on, though no file names its process.
+func TestAStartEndsAVMWhosePIDIsntNoted(t *testing.T) {
+	for name, left := range endedAtAStart {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, left.dir)
+			pid := fctest.Left(t, filepath.Join(dir, "vm"))
+			writeFiles(t, dir, left.files)
+			startOver(t, root, dryNetwork(t))
+			if !fctest.Gone(pid) {
+				t.Error("it runs on")
+			}
+			if fileExists(dir) != left.kept {
+				t.Errorf("its directory is there: %v", fileExists(dir))
+			}
+		})
+	}
+}
+
+// One that was killed and hasn't gone keeps what it has: its memory is counted, its slot is given to no other, and its
+// directory stays, with nothing made in it, until it has gone. Then all of it is free, with no restart.
+func TestAStartCountsAVMThatDoesntGo(t *testing.T) {
+	shorter(t, &fc.LeftoverExit, 200*time.Millisecond)
+	for name, left := range endedAtAStart {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, left.dir)
+			vm := filepath.Join(dir, "vm")
+			pid, letGo := fctest.Stuck(t, vm)
+			fctest.Note(t, vm, pid)
+			writeFiles(t, dir, left.files)
+			netm := dryNetwork(t)
+			m := startOver(t, root, netm)
+			if used, _, _ := m.Usage(); used == 0 {
+				t.Error("its memory isn't counted")
+			}
+			if held := m.MemoryVMs(); len(held) != 1 || held[0].SizeMiB == 0 {
+				t.Errorf("over-commit counts %+v", held)
+			}
+			if !fileExists(vm) {
+				t.Error("its directory was removed from under it")
+			}
+			link, err := netm.Add(network.EgressNone)
+			if err != nil || link.Slot == left.slot {
+				t.Errorf("another was given its slot: %+v %v", link, err)
+			}
+			if _, known := m.sandboxes["sbx_a"]; !known && filepath.Base(dir) == "sbx_a" {
+				var refused *proto.Error
+				if _, err := m.Create(t.Context(), proto.CreateParams{SandboxID: "sbx_a", Size: "default"}); !errors.As(err, &refused) || refused.Code != proto.ErrUnavailable {
+					t.Errorf("a create over it: %v", err)
+				}
+			}
+			letGo()
+			waitFor(t, "its end", func() bool { return !m.ending.Has(vm) })
+			if used, _, _ := m.Usage(); used != 0 {
+				t.Errorf("%d MiB still counted", used)
+			}
+			if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) == left.kept {
+				t.Errorf("its directory afterwards: %v", err)
+			}
+			if left.slot != 0 && !netm.Hold(left.slot) {
+				t.Error("its slot isn't free")
+			}
+			netm.Remove(link)
+		})
+	}
+}
+
+// A slot that a sandbox taken over running has isn't freed with another VM whose stale record names it.
+func TestAStaleSlotLeavesARunningSandboxsLink(t *testing.T) {
+	shorter(t, &fc.LeftoverExit, 200*time.Millisecond)
+	root := leftRunning(t, "sbx_a")
+	_, letGo := fctest.Stuck(t, filepath.Join(root, "sandboxes", "sbx_b", "vm"))
+	writeFiles(t, filepath.Join(root, "sandboxes", "sbx_b"), map[string]string{"meta.json": `{"id":"sbx_b","size":"default","state":"starting","slot":1}`})
+	netm := dryNetwork(t)
+	m := startOver(t, root, netm)
+	letGo()
+	waitFor(t, "its end", func() bool { return !m.ending.Has(filepath.Join(root, "sandboxes", "sbx_b", "vm")) })
+	if netm.Hold(1) {
+		t.Error("the running sandbox's slot was given up")
+	}
+}
+
+func startOver(t *testing.T, root string, netm *network.Manager) *Manager {
+	t.Helper()
+	m, err := New(Config{Root: root, Sizes: DefaultSizes, SpoolMaxMiB: -1, Network: netm, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	return m
+}

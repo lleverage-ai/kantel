@@ -207,9 +207,10 @@ func (f *follower) ask(once func(ctx context.Context, retry bool) error, final f
 		if c.Ctx.Err() != nil || (final != nil && final(err)) {
 			return err
 		}
-		why := transient(err)
+		why, note := transient(err), briefly(err)
 		if deadline {
 			why = "Kantel didn't answer within " + cli.Duration(limit.Seconds())
+			note = why
 		}
 		if why == "" {
 			return err
@@ -217,7 +218,7 @@ func (f *follower) ask(once func(ctx context.Context, retry bool) error, final f
 		if outageFrom.IsZero() {
 			outageFrom = lookFrom
 			if !c.JSON {
-				noteRetry(c, why)
+				noteRetry(c, note)
 			}
 		}
 		// A Kantel that says when to come back isn't asked sooner.

@@ -41,6 +41,19 @@ function entryOf(node) {
 	return { kind: "dir" };
 }
 
+const ORIGIN = Symbol("origin");
+
+/** True when a manifest key is a canonical relative path (no leading/trailing slash, no empty or dot segments, no NUL),
+ * so `${ROOT}/${path}` is already normalised for InMemoryFs's `data` map. */
+function isCanonicalRel(path) {
+	if (path === "" || path.startsWith("/") || path.endsWith("/") || path.includes("//") || path.includes("\0")) {
+		return false;
+	}
+	if (path === "." || path === ".." || path.startsWith("./") || path.startsWith("../")) return false;
+	if (path.endsWith("/.") || path.endsWith("/..") || path.includes("/./") || path.includes("/../")) return false;
+	return true;
+}
+
 /** Kantel's shell filesystem over the runtime's workspace ops (op_kt_blob_read, op_kt_stage, op_kt_commit). */
 export function manifestFilesystem(ops) {
 	const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -116,7 +129,7 @@ export function manifestFilesystem(ops) {
 				return bytes;
 			};
 			origin.load = load;
-			origins.set(load, origin);
+			load[ORIGIN] = origin;
 			return load;
 		};
 		/** The SHA-256 of a manifest file's bytes as the command found them, or undefined if they can't be read. */
@@ -133,30 +146,96 @@ export function manifestFilesystem(ops) {
 		const fs = new InMemoryFs();
 		const entryAt = entries(fs);
 		await fs.mkdir(ROOT, { recursive: true });
+		const baseDataSize = fs.data.size;
+		const now = new Date();
+		const ensureDir = (dir) => {
+			if (fs.data.has(dir)) return;
+			const slash = dir.lastIndexOf("/");
+			if (slash > 0) ensureDir(dir.slice(0, slash));
+			fs.data.set(dir, { type: "directory", mode: 0o755, mtime: now });
+		};
 		let manifestCount = 0;
+		let dirty = false;
 		const nonFiles = [];
 		for (const path in manifest) {
 			if (!Object.hasOwn(manifest, path)) continue;
 			manifestCount++;
 			const entry = manifest[path];
+			const canonical = isCanonicalRel(path);
+			if (!canonical) dirty = true;
 			if (entry.kind === "file") {
-				fs.writeFileLazy(abs(path), lazy(entry.sha, entry.size, { path, name: path }), {
-					mode: entry.mode ?? 0o644,
-				});
+				const load = lazy(entry.sha, entry.size, { path, name: path });
+				const mode = entry.mode ?? 0o644;
+				if (canonical) {
+					const full = `${ROOT}/${path}`;
+					const slash = full.lastIndexOf("/");
+					if (slash > ROOT.length) ensureDir(full.slice(0, slash));
+					if (fs.data.has(full)) dirty = true;
+					fs.data.set(full, { type: "file", lazy: load, mode, mtime: now });
+				} else {
+					fs.writeFileLazy(abs(path), load, { mode, mtime: now });
+				}
 			} else if (entry.kind === "dir" || entry.kind === "symlink") {
-				nonFiles.push([path, entry]);
+				nonFiles.push([path, entry, canonical]);
+			} else {
+				dirty = true;
 			}
 		}
-		for (const [path, entry] of nonFiles) {
-			if (entry.kind === "dir") await fs.mkdir(abs(path), { recursive: true });
-			else await fs.symlink(entry.target, abs(path));
+		for (const [path, entry, canonical] of nonFiles) {
+			if (entry.kind === "dir") {
+				if (canonical) ensureDir(`${ROOT}/${path}`);
+				else await fs.mkdir(abs(path), { recursive: true });
+			} else {
+				await fs.symlink(entry.target, abs(path));
+			}
 		}
+		// If every manifest entry was a canonical distinct key and no implicit parent dir was added by ensureDir,
+		// fs.data holds exactly the starting manifest (plus `/` and `/workspace`); otherwise finish() must scan.
+		if (!dirty && fs.data.size !== baseDataSize + manifestCount) dirty = true;
+
+		// Track filesystem mutations directly on fs.data and chmod so read-only commands skip the finish() scan
+		// without guessing. Lazy materialisation and letGo() swap between `{ lazy }` and `{ content }` of the exact
+		// same origin and mode and are not mutations; every other set, delete, clear, or chmod marks dirty.
+		const origSet = fs.data.set.bind(fs.data);
+		const origDelete = fs.data.delete.bind(fs.data);
+		const origClear = fs.data.clear.bind(fs.data);
+		const isSameOriginSwap = (prev, next) => {
+			if (prev?.type !== "file" || next?.type !== "file" || prev.mode !== next.mode) return false;
+			if ("lazy" in prev && "content" in next) {
+				const o = prev.lazy?.[ORIGIN];
+				return o !== undefined && origins.get(next.content) === o;
+			}
+			if ("content" in prev && "lazy" in next) {
+				const o = origins.get(prev.content);
+				return o !== undefined && next.lazy?.[ORIGIN] === o;
+			}
+			return false;
+		};
+		const inWorkspace = (key) => typeof key === "string" && key.startsWith(`${ROOT}/`);
+		fs.data.set = (key, value) => {
+			if (!dirty && inWorkspace(key) && !isSameOriginSwap(fs.data.get(key), value)) dirty = true;
+			return origSet(key, value);
+		};
+		fs.data.delete = (key) => {
+			const removed = origDelete(key);
+			if (removed && inWorkspace(key)) dirty = true;
+			return removed;
+		};
+		fs.data.clear = () => {
+			if (fs.data.size > 0) dirty = true;
+			return origClear();
+		};
+		const origChmod = fs.chmod.bind(fs);
+		fs.chmod = async (target, mode) => {
+			await origChmod(target, mode);
+			dirty = true;
+		};
 
 		/** Where the file at `full` came from, and its mode, if its entry still holds a body this command was given (see
 		 * `origins`). Never loads a lazy file. */
 		const originOfEntry = (entry) => {
 			if (entry?.type !== "file") return undefined;
-			const origin = origins.get("lazy" in entry ? entry.lazy : entry.content);
+			const origin = "lazy" in entry ? entry.lazy?.[ORIGIN] : origins.get(entry.content);
 			// Its mode as the manifest has it (special bits too): an untouched setuid or sticky file is still untouched.
 			return origin && { ...origin, mode: entry.mode & 0o7777 };
 		};
@@ -205,6 +284,7 @@ export function manifestFilesystem(ops) {
 		 * it, and named by the commit by its blob wherever it then is. Anything that replaces its body makes it an
 		 * ordinary file again. */
 		function adoptStaged(path, staged, mode) {
+			dirty = true;
 			// Its SHA-256, to tell it from the file it replaces: on a content-addressed workspace, its blob id.
 			const hash = staged.hash ?? (capabilities.contentAddressed ? staged.blob : undefined);
 			const origin = { staged: { blob: staged.blob, size: staged.size, hash }, name: path };
@@ -227,6 +307,7 @@ export function manifestFilesystem(ops) {
 		/** Save the command's changes: one commit from the version the command started from, changed files staged
 		 * first. The files as the workspace then holds them, and the commit's outcome when it wasn't `committed`. */
 		async function finish() {
+			if (!dirty) return unchanged();
 			const commit = {
 				operationId: `exec-${nextCommit++}`,
 				base,

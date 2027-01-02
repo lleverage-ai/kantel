@@ -17,6 +17,7 @@ import {
 import type { MenuEntry } from "../../primitives/menu.tsx";
 import {
 	HOST_UNREACHABLE_LABEL,
+	mayStart,
 	SANDBOX_STATE_LABELS,
 	type Sandbox,
 	type SandboxesSource,
@@ -68,11 +69,14 @@ export interface SandboxMenuCalls {
 }
 
 /**
- * Whether a sandbox can be restarted on the latest base now: it's on an outdated one, running, stopped or failed, and
- * its host is connected (its disk is there).
+ * Whether a sandbox can be restarted on the latest base now: it's on an outdated one, running, stopped or failed in a way
+ * it may start from, and its host is connected (its disk is there).
  */
-export const canRestartOnLatest = (sandbox: Pick<Sandbox, "state" | "base" | "hostUnreachable">): boolean =>
+export const canRestartOnLatest = (
+	sandbox: Pick<Sandbox, "state" | "base" | "hostUnreachable" | "nextStep">,
+): boolean =>
 	sandbox.base?.outdated === true &&
+	mayStart(sandbox) &&
 	sandbox.hostUnreachable !== true &&
 	(sandbox.state === "running" || sandbox.state === "stopped" || sandbox.state === "error");
 

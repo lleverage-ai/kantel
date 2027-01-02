@@ -37,9 +37,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -285,9 +283,8 @@ func (m *Manager) cloneExportFile(src, dst string) error {
 		return err
 	}
 	defer release()
-	out, err := exec.Command("cp", "--sparse=always", src, dst).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("copy %s: %v: %s", filepath.Base(src), err, strings.TrimSpace(string(out)))
+	if err := fsutil.CopySparse(src, dst); err != nil {
+		return fmt.Errorf("copy %s: %w", filepath.Base(src), err)
 	}
 	return nil
 }

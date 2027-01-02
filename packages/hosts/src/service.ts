@@ -171,6 +171,7 @@ export interface HostsService
 				sandboxId: string,
 				options?: { readonly hostId?: string; readonly attempt?: number; readonly egressRevision?: number },
 			): Promise<void>;
+			placedIdsOn(hostId: string): Promise<readonly string[]>;
 			placement(sandboxId: string): Promise<PlacementRecord | undefined>;
 			ask: SandboxReports["ask"];
 			openPort(sandboxId: string, port: number, sink: PortSink): Promise<PortStream>;
@@ -657,6 +658,17 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			delete: deleteSandbox,
 			fence: copies.fence,
 			placedOnHost: copies.placedOnHost,
+			async placedIdsOn(hostId) {
+				const placements = await store.occupying(hostId);
+				return placements
+					.filter(
+						(placement) =>
+							(placement.hostId === hostId && placement.state !== "lost" && placement.state !== "deleted") ||
+							placement.move?.target === hostId ||
+							placement.upgrade?.target === hostId,
+					)
+					.map((placement) => placement.sandboxId);
+			},
 			placement(sandboxId) {
 				return store.getPlacement(sandboxId);
 			},

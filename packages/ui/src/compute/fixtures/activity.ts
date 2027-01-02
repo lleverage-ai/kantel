@@ -10,6 +10,8 @@ import type {
 	SandboxEvent,
 	SandboxesSource,
 } from "../compute-model.ts";
+import { VIEWER } from "./accounts.ts";
+import { nextId } from "./ids.ts";
 import { API_SERVER } from "./sandbox-samples.ts";
 import { type FixtureState, find } from "./state.ts";
 import { FIXTURE_NOW } from "./time.ts";
@@ -140,6 +142,9 @@ const SAMPLE_COMMANDS: readonly SampleCommand[] = [
 	},
 ];
 
+/** How long a command run here takes. */
+const RUN_MS = 1_200;
+
 export const COMMANDS: readonly SandboxCommand[] = SAMPLE_COMMANDS.map(listed);
 
 /**
@@ -184,9 +189,23 @@ export function createActivityFixtures({
 	gate,
 	now,
 	moved,
-}: FixtureState): Pick<SandboxesSource, "events" | "history" | "commandOutput" | "stopCommand"> {
+}: FixtureState): Pick<SandboxesSource, "events" | "history" | "commandOutput" | "runCommand" | "stopCommand"> {
 	/** The sample commands stopped here, and how each ended. */
 	const stopped = new Map<string, CommandEnd>();
+	/** Those run here, by their sandbox's ID, newest first. Each ends after a moment, having said what it was. */
+	const ran = new Map<string, { readonly command: SampleCommand; readonly endsAt: number }[]>();
+	const ranNow = ({ command, endsAt }: { readonly command: SampleCommand; readonly endsAt: number }): SampleCommand =>
+		stopped.has(command.id)
+			? { ...command, ...stopped.get(command.id) }
+			: Date.now() < endsAt
+				? command
+				: { ...command, state: "exited", exitCode: 0, durationMs: RUN_MS, stdout: `You ran: ${command.command}\n` };
+	const found = (commandId: string) => [...ran.values()].flat().find(({ command }) => command.id === commandId);
+	const samples = sampleCommandOutput();
+	const wholeOf = (text: string) => {
+		const bytes = new TextEncoder().encode(text);
+		return { bytes, offset: 0, size: bytes.length, truncated: false };
+	};
 	return {
 		events: (id) =>
 			gate(() => {
@@ -198,22 +217,53 @@ export function createActivityFixtures({
 			gate(() => {
 				const box = find(sandboxes, id, "sandbox");
 				// Commands ran only in a sandbox that has been up: one starting for the first time has none yet.
-				if (box.state === "starting" && box.snapshot === undefined) return { items: [] };
-				const items = COMMANDS.map((command) => moved(command, ["startedAt"]))
+				const here = (ran.get(id) ?? []).map((one) => listed(ranNow(one)));
+				if (box.state === "starting" && box.snapshot === undefined) return { items: here };
+				const samples = COMMANDS.map((command) => moved(command, ["startedAt"]))
 					// A stop ends what ran.
 					.map((command) =>
 						command.state === "running" && box.state !== "running"
 							? { ...command, state: "killed" as const, durationMs: MINUTE }
 							: { ...command, ...stopped.get(command.id) },
-					)
-					.filter(
-						({ id, startedAt }) =>
-							newer === undefined ||
-							((startedAt >= newer.since || newer.also.includes(id)) && newer.except?.includes(id) !== true),
 					);
+				const items = [...here, ...samples].filter(
+					({ id, startedAt }) =>
+						newer === undefined ||
+						((startedAt >= newer.since || newer.also.includes(id)) && newer.except?.includes(id) !== true),
+				);
 				return { items };
 			}),
-		commandOutput: sampleCommandOutput(),
+		commandOutput: {
+			read: async (id, commandId, stream, ...rest) => {
+				const one = found(commandId);
+				return one === undefined ? samples.read(id, commandId, stream, ...rest) : wholeOf(ranNow(one)[stream]);
+			},
+			follow: async (id, commandId, ...rest) => {
+				const one = found(commandId);
+				if (one === undefined) return samples.follow(id, commandId, ...rest);
+				await new Promise((resolve) => setTimeout(resolve, one.endsAt - Date.now()));
+				const { state, exitCode, durationMs, stdout } = ranNow(one);
+				return { end: { state, ...{ exitCode, durationMs } } as CommandEnd, stdout: wholeOf(stdout) };
+			},
+		},
+		runCommand: (id, command) =>
+			gate(() => {
+				find(sandboxes, id, "sandbox");
+				const one = {
+					command: {
+						id: nextId("cmd"),
+						command,
+						startedAt: now(),
+						state: "running" as const,
+						by: VIEWER.name,
+						stdout: "",
+						stderr: "",
+					},
+					endsAt: Date.now() + RUN_MS,
+				};
+				ran.set(id, [one, ...(ran.get(id) ?? [])]);
+				return listed(one.command);
+			}),
 		// Only one that runs is ever stopped.
 		stopCommand: (_id, commandId) =>
 			gate(() => {

@@ -1,10 +1,26 @@
 // What stays on screen when a page's read fails: an earlier value, unless the failure says something against it.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { whyOutOfDate } from "../compute/out-of-date.tsx";
-import { afterFailure, gotNoAnswer, inAWhile, type Loaded } from "./load.ts";
+import { afterFailure, gotNoAnswer, inAWhile, type Loaded, mayBeDone } from "./load.ts";
 
 const answered = (status: number) => Object.assign(new Error("said so"), { status });
 const shown: Loaded<string[]> = { status: "ready", value: ["one"] };
+
+describe("a change that failed", () => {
+	it.each([
+		["with no answer", new TypeError("Failed to fetch"), true],
+		["with one that can't be read", new SyntaxError("Unexpected end of JSON input"), true],
+		["by a proxy on the way", { status: 502 }, true],
+		["in the server", { status: 500 }, true],
+		["as it waited too long", { status: 408 }, true],
+		["as not supported", { status: 501 }, false],
+		["at a limit", { status: 429 }, false],
+		["as refused", { status: 409 }, false],
+		["for a reason of its own", new Error("No"), false],
+	])("%s may have been made: %s", (_how, error, may) => {
+		expect(mayBeDone(error)).toBe(may);
+	});
+});
 
 describe("a read that failed", () => {
 	it("got no answer when the network, the server or a time limit failed it, not when it was refused", () => {

@@ -41,10 +41,35 @@ func (s *sandbox) manifest() (Manifest, error) {
 	return man, nil
 }
 
+// manifestRaw is the sandbox's manifest and its compact JSON encoding, both kept in memory once produced (keep).
+// Callers must not mutate either. Under mu.
+func (s *sandbox) manifestRaw() (Manifest, json.RawMessage, error) {
+	man, err := s.manifest()
+	if err != nil {
+		return nil, nil, err
+	}
+	if s.manRaw == nil {
+		raw, err := json.Marshal(man)
+		if err != nil {
+			return nil, nil, err
+		}
+		if s.man != nil {
+			s.manRaw = raw
+		}
+		return man, raw, nil
+	}
+	return man, s.manRaw, nil
+}
+
+// dropManifest clears both the decoded manifest and its cached JSON encoding. Under mu.
+func (s *sandbox) dropManifest() {
+	s.man, s.manRaw = nil, nil
+}
+
 // keep keeps the manifest on the disk in memory, unless the sandbox is stopped: a host has many more of those than run,
 // and few are read before they start again, but for one an upgrade holds still, every file of which is. Under mu.
 func (s *sandbox) keep(man Manifest) {
-	s.man = man
+	s.man, s.manRaw = man, nil
 	if s.meta.State == proto.StateStopped && s.meta.Frozen == "" {
 		s.man = nil
 	}
@@ -82,6 +107,7 @@ func (m *Manager) readManifestOf(id string) (account string, man Manifest, child
 	}
 	if s.meta.Frozen != "" && s.children == nil {
 		s.man, s.children = man.byDirectory()
+		s.manRaw = nil
 		man = s.man
 	}
 	return s.meta.Owner, man, s.children, nil
@@ -182,7 +208,7 @@ func (m *Manager) changeManifest(s *sandbox, run context.Context, fn func(s *san
 	}
 	if err := writeJSONFile(filepath.Join(s.dir, "manifest.json"), man); err != nil {
 		// writeJSONFile renames before syncing the directory, so on error the file on disk may already hold the new manifest.
-		s.man = nil
+		s.dropManifest()
 		return err
 	}
 	s.keep(man)

@@ -9,7 +9,7 @@ import type {
 } from "../runners/github-runners.ts";
 import type { Collection } from "./collection.ts";
 import type { StoredApiKey } from "./keys.ts";
-import { type MemoryTable, memoryCollection, memoryTable } from "./memory.ts";
+import { type MemoryTable, memoryCollection, memoryTable, removeSome } from "./memory.ts";
 
 /** The runners' integrations, their jobs and their machines. */
 export interface RunnersStore {
@@ -30,6 +30,14 @@ export interface RunnersStore {
 	 * directly in the database without loading them into memory; answers how many rows were removed.
 	 */
 	pruneGithubRunnerJobs(integrationId: string, before: number, limit: number): Promise<number>;
+	/**
+	 * Deletes up to `limit` `githubRunnerJobs` matching `where` directly in the database without loading them into
+	 * memory; answers how many rows were removed.
+	 */
+	deleteGithubRunnerJobs(
+		where: { readonly integrationId: string } | { readonly accountId: string },
+		limit: number,
+	): Promise<number>;
 	readonly githubRunnerMachines: Collection<StoredGithubRunnerMachine>;
 }
 
@@ -74,6 +82,11 @@ export function memoryRunners(apiKeys: MemoryTable<StoredApiKey>): RunnersStore 
 				}
 			}
 			return removed;
+		},
+		async deleteGithubRunnerJobs(where, limit) {
+			return removeSome(githubRunnerJobs, limit, (record) =>
+				"integrationId" in where ? record.integrationId === where.integrationId : record.accountId === where.accountId,
+			);
 		},
 		githubRunnerMachines: memoryCollection(),
 	};

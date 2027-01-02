@@ -7,7 +7,7 @@ import type { HostState, Pool } from "./hosts.ts";
 import { type MoveChoice, type MoveTarget, type Sandbox, type SandboxKind, sandboxMoving } from "./sandbox.ts";
 import type { SandboxShape, SandboxShapes } from "./sandbox-shapes.ts";
 import type { SandboxScreenView } from "./sandbox-views.ts";
-import type { FilePart, FileRange, SnapshotEntry } from "./snapshots.ts";
+import type { FilePart, FileRange, FileUpload, SnapshotEntry } from "./snapshots.ts";
 
 export interface CreateSandboxInput {
 	readonly accountId: string;
@@ -290,6 +290,12 @@ export interface SandboxesSource {
 	events(id: string, accountId: string): Promise<HistoryPage<SandboxEvent>>;
 	readonly commandOutput: CommandOutputSource;
 	/**
+	 * Starts a command line in its shell, in its home folder, and answers it as it starts: it runs on whoever looks. One
+	 * starting runs it once it is up. Asked again for the same after no answer (`gotNoAnswer`), it is answered the one that
+	 * started, if it did. Absent: the console runs none.
+	 */
+	runCommand?(id: string, command: string): Promise<SandboxCommand>;
+	/**
 	 * Ends a running command and what it started, or tells its host again (`mayBeRunning`); one that has ended answers how
 	 * it did. Absent: the console offers no Stop.
 	 */
@@ -335,6 +341,11 @@ export interface SandboxesSource {
 		read(id: string, path: string, range: FileRange): Promise<FilePart>;
 		/** A link the browser downloads a file from as it is, of any size. Absent where the deployment has none. */
 		downloadLink?(id: string, path: string): Promise<string | undefined>;
+		/**
+		 * Puts a file at a path, whole or not at all. Fails with `FileThereError` where one is there, and with
+		 * `FileTooLargeError` for one this can't take. Absent: the console offers no upload.
+		 */
+		upload?(id: string, path: string, file: Blob, how: FileUpload): Promise<void>;
 	};
 }
 

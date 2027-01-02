@@ -111,6 +111,8 @@ type Manager struct {
 	snapshotRetired map[string]bool
 	// held are the machines admitted that aren't sandboxes running or starting (admission.go). Guarded by mu.
 	held heldMachines
+	// ending are the VMs killed whose processes haven't gone, whose memory is still theirs (admission.go).
+	ending *fc.Ending
 	// prepareOnce starts the shared templates' preparation once (PrepareTemplates).
 	prepareOnce sync.Once
 	// sticky guards the sticky disk versions the host holds (sticky.go), and stickyMaps their block maps (stickymap.go).
@@ -147,6 +149,7 @@ func New(cfg Config) (*Manager, error) {
 		}
 	}
 	m := &Manager{cfg: cfg, log: cfg.Log.With("tier", Tier), sandboxes: map[string]*sandbox{}, templates: map[string]*sync.Mutex{}, inUse: map[string]*sync.RWMutex{}, rebuilding: map[string]bool{}, preparing: map[int]bool{}, sharedFailed: map[int]time.Time{}}
+	m.ending = fc.NewEnding(m.log)
 	m.bg, m.bgStop = context.WithCancel(context.Background())
 	if !canReflink(filepath.Join(cfg.Root, "snapshots")) {
 		m.log.Warn("the host's file system has no reflinks, so each sandbox made or forked from a snapshot copies its whole disk; XFS or btrfs clones it at once", "root", cfg.Root)
@@ -166,28 +169,29 @@ func New(cfg Config) (*Manager, error) {
 		// What the image has, before any sandbox needs a template: from one made before a restart.
 		m.loadGuest(filepath.Join(cfg.Root, "templates", size.Name))
 	}
-	// Warm VMs a host before warm pools were removed left behind: ended, with their directory.
-	entries, _ := os.ReadDir(filepath.Join(cfg.Root, "pool"))
-	for _, e := range entries {
-		dir := filepath.Join(cfg.Root, "pool", e.Name())
-		fc.KillLeftover(filepath.Join(dir, "vm"))
-		fc.KillLeftover(dir)
-		_ = os.RemoveAll(dir)
-	}
-	_ = os.Remove(filepath.Join(cfg.Root, "pool"))
 	left, err := m.findLeftovers()
 	if err != nil {
 		return nil, err
 	}
+	// Warm VMs a host before warm pools were removed left behind: ended, with their directory.
+	entries, _ := os.ReadDir(filepath.Join(cfg.Root, "pool"))
+	for _, e := range entries {
+		dir := filepath.Join(cfg.Root, "pool", e.Name())
+		m.endLeft(left.vms, filepath.Join(dir, "vm"), 0, func() {
+			m.endLeft(left.vms, dir, 0, func() { _ = os.RemoveAll(dir) })
+		})
+	}
+	_ = os.Remove(filepath.Join(cfg.Root, "pool"))
 	// Waited for only once the rest is done (below): a guest that doesn't answer holds up no sandbox's taking over.
 	unreadGone := m.endUnread(left)
-	m.adopt(left.sandboxes)
+	m.adopt(left)
 	// Disk copies the previous run left with no record (a crash, or a full disk).
 	m.reapUnpublished(left)
 	// After adopt, which takes the running sandboxes' network slots: a build's or an unfinished create's is freed only if
 	// no sandbox has it.
-	m.reapInterruptedBuilds()
-	m.reapInterruptedCreates(left.sandboxes)
+	m.reapInterruptedBuilds(left.vms)
+	m.reapInterruptedCreates(left)
+	m.endStrays(left.vms)
 	// After adopt: a fork it found running has its disk already, and keeps the memory it has mapped.
 	m.reapTransientSnapshots(left.snapshots)
 	m.adoptMappedMemory()

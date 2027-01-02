@@ -150,10 +150,23 @@ type UnreachableError struct {
 }
 
 func (e *UnreachableError) Error() string {
-	return fmt.Sprintf("couldn't reach Kantel at %s: %v", e.Origin, e.Err)
+	why := e.Err.Error()
+	if e.NoListener() {
+		why = "nothing is listening there"
+	}
+	return fmt.Sprintf("couldn't reach Kantel at %s: %s", e.Origin, why)
 }
 
 func (e *UnreachableError) Unwrap() error { return e.Err }
+
+// NoListener is whether it is this machine's own address, where nothing listens.
+func (e *UnreachableError) NoListener() bool { return refusedHere(e.Err) }
+
+// NeverConnected is whether no connection was made at all, rather than one that dropped.
+func (e *UnreachableError) NeverConnected() bool {
+	var dial *net.OpError
+	return errors.As(e.Err, &dial) && dial.Op == "dial"
+}
 
 // RedirectError is Kantel redirecting a call to another origin, which the client refuses rather than send its
 // credential there.

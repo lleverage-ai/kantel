@@ -279,8 +279,9 @@ func (p *Program) group(name string) (Group, bool) {
 func (p *Program) flag(name string) *Flag { return findFlag(p.GlobalFlags, name) }
 
 type resolution struct {
-	kind       string // command, group, moved, unknown
-	command    *Command
+	kind    string // command, group, moved, unknown
+	command *Command
+	// argv is what its command is given, or the flags before a word that isn't a command, all there are where there is none.
 	argv       []string
 	deprecated string
 	group      string
@@ -312,7 +313,7 @@ func (p *Program) resolve(argv []string) resolution {
 		words = append(words, i)
 	}
 	if len(words) == 0 {
-		return resolution{kind: "unknown"}
+		return resolution{kind: "unknown", argv: argv}
 	}
 	without := func(drop ...int) []string {
 		var out []string
@@ -372,15 +373,15 @@ func (p *Program) resolve(argv []string) resolution {
 		return r
 	}
 	if _, ok := p.group(first); !ok {
-		return resolution{kind: "unknown", word: typed, next: second}
+		return resolution{kind: "unknown", argv: argv[:words[0]], word: typed, next: second}
 	}
 	if len(words) < 2 {
-		return resolution{kind: "group", group: first}
+		return resolution{kind: "group", argv: without(words[0]), group: first}
 	}
 	if c := sub(first, second); c != nil {
 		return resolution{kind: "command", command: c, argv: without(words[0], words[1])}
 	}
-	return resolution{kind: "group", group: first, unknown: second}
+	return resolution{kind: "group", argv: without(words[0])[:words[1]-1], group: first, unknown: second}
 }
 
 // Run runs the program with argv (the words after its name) and answers its exit code.
@@ -422,6 +423,11 @@ func (p *Program) movedText(r resolution) string {
 
 func (p *Program) helpHint() string { return `"` + p.Name + ` help" lists the commands.` }
 
+// ownFlags reads argv, which has no command, against the flags the program takes without one.
+func (p *Program) ownFlags(argv []string) (*Parsed, error) {
+	return Parse(argv, append([]Flag{{Name: "version", Type: Bool, Short: "V"}}, p.GlobalFlags...))
+}
+
 func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 	if len(argv) == 0 || argv[0] == "--help" || argv[0] == "-h" {
 		c.Out(p.mainHelp(c.Style, c.IO.Columns))
@@ -449,7 +455,18 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 	case "moved":
 		return 0, Usage(p.movedText(r))
 	case "unknown":
+		given, mistake := p.ownFlags(r.argv)
 		if r.word == "" {
+			switch {
+			case mistake != nil:
+				return 0, UsageHint(mistake.Error(), p.helpHint())
+			case given.Bool("help"):
+				c.Out(p.mainHelp(c.Style, c.IO.Columns))
+				return ExitOK, nil
+			case given.Bool("version"):
+				c.Out(p.Version)
+				return ExitOK, nil
+			}
 			return 0, UsageHint("give a command", p.helpHint())
 		}
 		if r.next != "" {
@@ -476,9 +493,14 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 				near = append(near, p.Name+" "+w)
 			}
 		}
+		// What follows a mistyped flag is its value, not a command: --ulr http://127.0.0.1:58090 list.
+		if len(near) == 0 && mistake != nil {
+			return 0, UsageHint(mistake.Error(), p.helpHint())
+		}
 		return 0, UsageHint(`there is no command "`+r.word+`".`+DidYouMean(near), p.helpHint())
 	case "group":
-		if r.unknown == "" {
+		_, mistake := Parse(r.argv, p.GlobalFlags)
+		if r.unknown == "" && mistake == nil {
 			c.Out(p.groupHelp(r.group, c.Style, c.IO.Columns))
 			return ExitOK, nil
 		}
@@ -486,7 +508,10 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 		for _, w := range Nearest(r.unknown, p.subcommands(r.group), 3) {
 			near = append(near, p.Name+" "+r.group+" "+w)
 		}
-		code := p.report(c, Usage(`there is no command "`+r.group+" "+r.unknown+`".`+DidYouMean(near)), "")
+		if mistake == nil || len(near) > 0 {
+			mistake = Usage(`there is no command "` + r.group + " " + r.unknown + `".` + DidYouMean(near))
+		}
+		code := p.report(c, mistake, "")
 		if !c.JSON {
 			fmt.Fprintln(c.IO.Stderr, "\n"+p.groupHelp(r.group, c.ErrStyle, c.IO.Columns))
 		}

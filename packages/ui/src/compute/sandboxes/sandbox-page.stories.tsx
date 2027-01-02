@@ -33,12 +33,15 @@ function Scenario({
 	files: given,
 	onAutoStop,
 	state,
+	change,
 	stopsIn,
 }: {
 	/** The time moves, and it stops this long after the story opened. */
 	stopsIn?: number;
 	/** The state it's in, in place of the sample's. */
 	state?: SandboxState;
+	/** The sandbox as it is read, changed from the sample's. */
+	change?: (box: Sandbox) => Sandbox;
 	/** Its auto-stop answers late, and then this is called. */
 	onAutoStop?: () => void;
 	sandboxId?: string;
@@ -88,6 +91,9 @@ function Scenario({
 		if (stopsIn !== undefined) {
 			const stopsAt = Date.now() + stopsIn;
 			return { ...source.sandboxes, get: async (id: string) => ({ ...(await source.sandboxes.get(id)), stopsAt }) };
+		}
+		if (change !== undefined) {
+			return { ...source.sandboxes, get: async (id: string) => change(await source.sandboxes.get(id)) };
 		}
 		if (onAutoStop !== undefined) {
 			const { setAutoStop } = source.sandboxes;
@@ -213,6 +219,39 @@ export const MountsOff: Story = () => <Scenario options={{ noMounts: true }} />;
 
 /** The same on hosted Kantel, with its cost. */
 export const Hosted: Story = () => <Scenario hosting="hosted" />;
+
+/** One its host no longer has. */
+const gone = (box: Sandbox): Sandbox => ({
+	...box,
+	nextStep: "wait",
+	error: "Its host no longer has it, so it can't start until whoever runs the host puts that right",
+});
+
+/** Its host no longer has it: why, with no Resume, and a fork of its snapshot, which starts without it. */
+export const GoneFromHost: Story = () => <Scenario sandboxId="sbx_1o9p4a7se6" change={gone} />;
+
+/** The same on a phone. */
+export const GoneFromHostMobile: Story = () => <Scenario sandboxId="sbx_1o9p4a7se6" change={gone} narrow />;
+GoneFromHostMobile.meta = { width: 390 };
+
+/** Starting, with an auto-stop, whose time Kantel has only once it runs, and an idle stop. */
+export const Starting: Story = () => (
+	<Scenario
+		change={({ stopsAt: _, ...box }) => ({ ...box, state: "starting", autoStopMinutes: 60, idleStopMinutes: 30 })}
+	/>
+);
+
+/** Kept running but for an idle stop: that alone is said, not Always on. */
+export const IdleStopAlone: Story = () => (
+	<Scenario
+		change={({ stopsAt: _, ...box }) => ({
+			...box,
+			autoStopMinutes: null,
+			idleStopMinutes: 30,
+			idleStopsAt: FIXTURE_NOW + 24 * 60_000,
+		})}
+	/>
+);
 
 /** ⋯ open: Fork, Save snapshot, Auto-stop, Restart on latest base and Delete. */
 export const Menu: Story = () => <Scenario opened="menu" />;

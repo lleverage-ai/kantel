@@ -5,7 +5,7 @@
  * | Cause | Its next step |
  * | --- | --- |
  * | `host_revoked`: its host never connects again | a delete, whatever is tried with it since |
- * | `gone_from_host`: its host connected, and has nothing of it | a resume, which works once the host has it again |
+ * | `gone_from_host`: its host connected, and has nothing of it | none until the host has it again (`wait`) |
  */
 import type { StoredSandbox } from "./store.ts";
 
@@ -15,8 +15,7 @@ export const HOST_REVOKED_REASON = "Its host was revoked, so it can't be reached
 
 /** Said as the host connects without it (`ComputeService.reportGone`), and of a start or stop tried until it is back. */
 export const GONE_FROM_HOST_REASON =
-	"Its host no longer has it. It can be resumed once whoever runs the host has put that right: the host's log says more. " +
-	"Until then, a snapshot of it, if it has one, can start a new sandbox";
+	"Its host no longer has it, so it can't start until whoever runs the host puts that right";
 
 /** Why one is in `error` still, its host having it again (`ComputeService.reportBack`), which is no cause any more. */
 export const BACK_ON_HOST_REASON =

@@ -39,7 +39,7 @@ func viewAccessBody(c *cli.Context) (api.ViewAccessBody, error) {
 
 // exposePort is port expose: the port's URL.
 func exposePort(c *cli.Context) error {
-	port, err := WholeOf(c.Arg(1), "port", 1)
+	port, err := PortArg(c, 1)
 	if err != nil {
 		return err
 	}
@@ -48,7 +48,7 @@ func exposePort(c *cli.Context) error {
 		return err
 	}
 	var raw json.RawMessage
-	exposed, err := client.ExposePort(c.Ctx, c.Arg(0), api.ExposePortBody{Port: *port, Public: TruePtr(c, "public")}, api.Raw(&raw))
+	exposed, err := client.ExposePort(c.Ctx, c.Arg(0), api.ExposePortBody{Port: port, Public: TruePtr(c, "public")}, api.Raw(&raw))
 	if err != nil {
 		return err
 	}
@@ -102,7 +102,7 @@ func access() cli.Section {
 		{
 			Name: "port hide", Summary: "Stop a port's URL working", Args: idPortArgs,
 			Run: func(c *cli.Context) error {
-				port, err := WholeOf(c.Arg(1), "port", 1)
+				port, err := PortArg(c, 1)
 				if err != nil {
 					return err
 				}
@@ -110,10 +110,10 @@ func access() cli.Section {
 				if err != nil {
 					return err
 				}
-				if err := client.HidePort(c.Ctx, c.Arg(0), fmt.Sprint(*port)); err != nil {
+				if err := client.HidePort(c.Ctx, c.Arg(0), fmt.Sprint(port)); err != nil {
 					return err
 				}
-				c.Emit(nil, map[string]int64{"hidden": *port}, func() string { return fmt.Sprintf("Port %d is hidden.", *port) })
+				c.Emit(nil, map[string]int64{"hidden": port}, func() string { return fmt.Sprintf("Port %d is hidden.", port) })
 				return nil
 			},
 		},

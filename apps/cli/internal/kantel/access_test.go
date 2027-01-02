@@ -29,7 +29,7 @@ func TestPortExposePrintsAPortsURL(t *testing.T) {
 
 	r := run(t, []string{"port", "expose", "sbx_test1", "web"}, opts{})
 	eq(t, "bad port", r.Code, 2)
-	contains(t, "bad port", r.Stderr, `port must be a whole number of at least 1, not "web"`)
+	contains(t, "bad port", r.Stderr, `port must be a whole number from 1 to 65535, not "web"`)
 }
 
 func TestPortListAndHide(t *testing.T) {

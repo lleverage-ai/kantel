@@ -3,7 +3,7 @@ import type { SqlDriver } from "@kantel/sql";
 import type { StoredGithubRunnerJob } from "../runners/github-runners.ts";
 import { accountClosed } from "./closed-accounts.ts";
 import type { RunnersStore } from "./runners.ts";
-import { insertSql, nextSeq, parse, sqlCollection } from "./sql.ts";
+import { deleteSome, insertSql, nextSeq, parse, sqlCollection, textField } from "./sql.ts";
 
 /** `RunnersStore` in SQL. */
 export function sqlRunners(driver: SqlDriver): RunnersStore {
@@ -74,6 +74,13 @@ export function sqlRunners(driver: SqlDriver): RunnersStore {
 			const batch = Math.max(1, limit);
 			const rows = await driver.query(pruneGithubRunnerJobsSql, [integrationId, before, batch]);
 			return rows.length;
+		},
+		async deleteGithubRunnerJobs(where, limit) {
+			const [field, value] =
+				"integrationId" in where
+					? (["integrationId", where.integrationId] as const)
+					: (["accountId", where.accountId] as const);
+			return deleteSome(driver, "githubRunnerJobs", `${textField(postgres, field)} = ?`, [value], limit);
 		},
 		githubRunnerMachines: sqlCollection(driver, "githubRunnerMachines"),
 	};

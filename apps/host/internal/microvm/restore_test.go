@@ -3,39 +3,49 @@ package microvm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
-// slowCopies has each disk copy first run command, in the directory it is run in with $2 and $3 the disk's source and
-// destination.
-func slowCopies(t *testing.T, command string) {
+// interceptDiskCopy runs hook before copying a disk.ext4 file (where the filesystem has no reflinks).
+func interceptDiskCopy(t *testing.T, hook func(src, dst string) error) {
 	t.Helper()
 	if canReflink(os.TempDir()) {
 		t.Skip("disks are cloned here, not copied")
 	}
-	cp, err := exec.LookPath("cp")
-	if err != nil {
-		t.Skip("needs cp")
+	prev := copySparseFile
+	copySparseFile = func(src, dst string) error {
+		if filepath.Base(dst) == fc.DiskFile {
+			if err := hook(src, dst); err != nil {
+				return err
+			}
+		}
+		return prev(src, dst)
 	}
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "cp"), []byte("#!/bin/sh\ncase \"$3\" in */"+fc.DiskFile+") "+command+" ;; esac\nexec "+cp+" \"$@\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Cleanup(func() { copySparseFile = prev })
 }
 
 // A sandbox made from a snapshot with memory, whatever its kind, has its machine launched while its disk is copied.
 func TestARestoreLaunchesItsMachineBesideItsDisk(t *testing.T) {
 	// The copy waits for the launch, which a launch after it would never end.
-	slowCopies(t, `i=0; until [ -e "$(dirname "$3")/launched" ]; do i=$((i+1)); [ $i -lt 200 ] || exit 1; sleep 0.02; done`)
+	interceptDiskCopy(t, func(_, dst string) error {
+		marker := filepath.Join(filepath.Dir(dst), "launched")
+		for range 200 {
+			if _, err := os.Stat(marker); err == nil {
+				return nil
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		return errors.New("timed out waiting for machine launch")
+	})
 	m, _ := standInHost(t, "touch launched", "cp ../meta.json ../ran.json")
 	savedMemory(t, m, "snap_1")
 	info, err := m.Create(context.Background(), proto.CreateParams{SandboxID: "sbx_new", Size: "default", From: "snap_1"})
@@ -59,13 +69,21 @@ func TestARestoreLaunchesItsMachineBesideItsDisk(t *testing.T) {
 
 // Whichever part of a restore fails, the others leave nothing.
 func TestAFailedRestoreLeavesNothing(t *testing.T) {
-	for name, c := range map[string]struct{ copies, launches, runs string }{
-		"its disk":    {copies: "exit 1"},
-		"its launch":  {copies: ":", launches: "exit 1"},
-		"its restore": {copies: ":", runs: "exit 1"},
+	for name, c := range map[string]struct {
+		failCopy       bool
+		launches, runs string
+	}{
+		"its disk":    {failCopy: true},
+		"its launch":  {launches: "exit 1"},
+		"its restore": {runs: "exit 1"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			slowCopies(t, c.copies)
+			interceptDiskCopy(t, func(_, _ string) error {
+				if c.failCopy {
+					return errors.New("disk copy failed")
+				}
+				return nil
+			})
 			m, netm := standInHost(t, "echo $$ >>../../../pids; "+c.launches, c.runs)
 			savedMemory(t, m, "snap_1")
 			if _, err := m.Create(context.Background(), proto.CreateParams{SandboxID: "sbx_new", Size: "default", From: "snap_1"}); err == nil {
