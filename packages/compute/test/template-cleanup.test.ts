@@ -1,8 +1,9 @@
 import { KantelError } from "@kantel/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { STUB_HOST_ID } from "../src/stub-backend.ts";
 import { TEMPLATE_BUILD_LEASE_MS } from "../src/templates/templates.ts";
+import { landLate, openAccounts } from "./accounts-fixture.ts";
 import {
 	type BytesOnHosts,
 	D1,
@@ -468,11 +469,28 @@ describe("deleting an organisation", () => {
 		const { api, tom, builds } = setup();
 		await tom.listSandboxes();
 		const orphan = storedTemplate("tpl_orphan", "acc_gone", "web");
-		await api.store.templateWrites.insert(orphan, firstVersion(orphan));
+		await landLate(api.store, "acc_gone", () => api.store.templateWrites.insert(orphan, firstVersion(orphan)));
 		await api.service.sweep();
 		await api.service.idle();
 		expect(await api.store.templates.get(orphan.id)).toBeUndefined();
 		expect(await api.store.templateVersions.list()).toEqual([]);
 		expect(builds).toEqual([]);
+	});
+
+	it("builds nothing for it once it has closed, and for every other account all the same", async () => {
+		const { api, tom, builds } = setup();
+		await tom.listSandboxes();
+		await openAccounts(api.store, "acc_closing", "acc_open");
+		for (const account of ["acc_closing", "acc_open"]) {
+			const template = storedTemplate(`tpl_${account}`, account, "web");
+			await api.store.templateWrites.insert(template, firstVersion(template));
+		}
+		// Its deletion hasn't come to its templates yet.
+		await api.store.accounts.update("acc_closing", (account) => ({ ...account, closedAt: 1 }));
+		await api.service.sweep();
+		await vi.waitFor(() => expect(builds.map(({ spec }) => spec.accountId)).toEqual(["acc_open"]));
+		expect((await api.store.templateSnapshots.list()).map(({ accountId }) => accountId)).toEqual(["acc_open"]);
+		builds[0]?.release();
+		await api.service.idle();
 	});
 });

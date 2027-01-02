@@ -101,7 +101,10 @@ export interface TemplateChange {
  * (`templateNameKey`).
  */
 export interface TemplateWrites {
-	/** Inserts a new template and its first version; false, writing neither, when a template has its ID. */
+	/**
+	 * Inserts a new template and its first version; false, writing neither, when a template has its ID. Refused where its
+	 * account has closed (`accountClosed`).
+	 */
 	insert(template: StoredTemplate, version: StoredTemplateVersion): Promise<boolean>;
 	/**
 	 * Changes a template as `Collection.update` does, and records the change's version in the same write when it gives
