@@ -401,6 +401,34 @@ describe("a host's usage ticks", () => {
 		expect((await tom.getSandbox(box.id)).usage.cpuSeconds).toBe((6 * DAY) / 1000);
 	});
 
+	it("cost, and run for, as much in all as the answer's total says, whatever each run was priced at", async () => {
+		const HOUR = 3_600_000;
+		const t0 = Date.UTC(2026, 10, 1, 0, 0, 0);
+		const clock = t0 + 10 * HOUR;
+		const { backend } = hostless(() => clock);
+		const { api, tom } = setup(backend, () => clock);
+		const box = await tom.createSandbox({ wait: true });
+		// An isolate's run from before the first point, one at its own rate that ends inside a point, and one that goes on.
+		await api.store.sandboxes.update(box.id, (current) => ({
+			...current,
+			createdAt: t0,
+			runs: [
+				{ from: t0, to: t0 + 3 * HOUR, ratePerHour: 2 },
+				{ from: t0 + 4 * HOUR, to: t0 + 5 * HOUR + 1234, ratePerHour: 3 },
+				{ from: t0 + 5 * HOUR + 1234 },
+			],
+		}));
+		const since = t0 + 2 * HOUR;
+		const { points, totals } = await tom.getSandboxUsage(box.id, { since, intervalSeconds: 420 });
+		const seconds = (7 * HOUR) / 1000;
+		const cost = 2 + 3 * (1 + 1234 / HOUR) + (5 - 1234 / HOUR) * totals.cost.ratePerHour;
+		expect(totals.runningSeconds).toBe(seconds);
+		expect(totals.cost.total).toBeCloseTo(cost, 5);
+		// To within the rounding of each.
+		expect(points.reduce((sum, point) => sum + point.runningSeconds, 0)).toBeCloseTo(seconds, 3);
+		expect(points.reduce((sum, point) => sum + point.cost, 0)).toBeCloseTo(cost, 3);
+	});
+
 	it("keep an isolate's (no disk, no IO) without either", async () => {
 		let clock = Date.UTC(2026, 10, 4, 12, 0, 0);
 		const { backend } = hostless(() => clock);

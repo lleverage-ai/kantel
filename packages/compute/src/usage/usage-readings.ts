@@ -30,6 +30,7 @@ import {
 	peakWith,
 	type RateTable,
 	round,
+	runningCost,
 	runningMs,
 	spanMean,
 	usageBuckets,
@@ -114,16 +115,9 @@ export function createUsageReadings(options: UsageReadingsOptions): UsageReading
 		return hourlyRate(rates, sandbox.type, resources);
 	};
 
-	/**
-	 * What a sandbox's runs over `[from, to)` cost: each at its own rate where it has one (an upgraded isolate's run before
-	 * its upgrade, priced as the isolate it was), else at the sandbox's rate now.
-	 */
-	const costOf = (sandbox: SandboxRuns, from: number, to: number): number => {
-		const rate = rateOf(sandbox);
-		let cost = 0;
-		for (const run of sandbox.runs) cost += (runningMs([run], from, to) / 3_600_000) * (run.ratePerHour ?? rate);
-		return cost;
-	};
+	/** What a sandbox's runs over `[from, to)` cost (`runningCost`). */
+	const costOf = (sandbox: SandboxRuns, from: number, to: number): number =>
+		runningCost(sandbox.runs, from, to, rateOf(sandbox));
 
 	/**
 	 * A sandbox's mean CPU over `[from, to)` (all it has kept, without): its kept means and the one under way, each
