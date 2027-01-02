@@ -986,7 +986,9 @@ describe("signed file URLs", () => {
 		expect(await put.json()).toEqual({ path: "/home/user/run.sh", size: 19, mode: "0755" });
 		const mode = await tom.runCommand(sandbox.id, { command: "stat -c %a run.sh" });
 		expect(mode.stdout.trim()).toBe("755");
-		for (const wrong of ["0000", "rwx", "4755"]) {
+		// Only its permissions: a file here is given no set-user-ID.
+		expect((await tom.createUploadUrl(sandbox.id, { path: "run.sh", mode: "4755" })).mode).toBe("0755");
+		for (const wrong of ["0000", "rwx"]) {
 			const refused = await failure(tom.createUploadUrl(sandbox.id, { path: "run.sh", mode: wrong }));
 			expect(refused.code).toBe("invalid");
 		}

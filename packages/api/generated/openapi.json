@@ -26179,7 +26179,7 @@
 					},
 					"mode": {
 						"type": "string",
-						"description": "Octal permissions, such as `0755`."
+						"description": "The file's octal permissions, such as `0755` (default `0644`); not `0000`."
 					}
 				},
 				"title": "WriteFileBody"

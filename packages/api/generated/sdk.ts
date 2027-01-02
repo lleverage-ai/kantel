@@ -3823,7 +3823,7 @@ export interface WriteFileBody {
 	readonly path: string;
 	readonly content: string;
 	readonly encoding?: FileEncoding;
-	/** Octal permissions, such as `0755`. */
+	/** The file's octal permissions, such as `0755` (default `0644`); not `0000`. */
 	readonly mode?: string;
 }
 

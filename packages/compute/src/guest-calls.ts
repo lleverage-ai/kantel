@@ -234,11 +234,7 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 			refuseInMount(sandbox, path);
 			const bytes = body.encoding === "base64" ? base64ToBytes(body.content) : new TextEncoder().encode(body.content);
 			if (bytes.byteLength > MAX_FILE_BYTES) throw new KantelError("invalid", "A file written here is at most 1 MiB");
-			let mode: number | undefined;
-			if (body.mode !== undefined) {
-				if (!/^0?[0-7]{3,4}$/.test(body.mode)) throw new KantelError("invalid", "mode must be octal, such as 0755");
-				mode = Number.parseInt(body.mode, 8);
-			}
+			const mode = fileMode(body.mode);
 			// Already strictly validated above; pass canonical padded base64 through so host backends skip re-encoding.
 			const passthrough =
 				body.encoding === "base64" && (body.content.length & 3) === 0 && !/[\t\n\f\r ]/.test(body.content)

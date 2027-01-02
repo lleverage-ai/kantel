@@ -68,7 +68,11 @@ export const WriteFileBody = Type.Object(
 		path: Type.String({ minLength: 1 }),
 		content: Type.String(),
 		encoding: Type.Optional(FileEncoding),
-		mode: Type.Optional(Type.String({ description: "Octal permissions, such as `0755`." })),
+		mode: Type.Optional(
+			Type.String({
+				description: "The file's octal permissions, such as `0755` (default `0644`); not `0000`.",
+			}),
+		),
 	},
 	{ title: "WriteFileBody" },
 );
