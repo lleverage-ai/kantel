@@ -37,11 +37,11 @@ describe("sandboxes", () => {
 		expect((await failure(tom.readFile(sandbox.id, { path: "notes/todo.md" }))).code).toBe("not_found");
 	});
 
-	it("writes a file only where nothing is when asked to, one of several at once, and says what it found", async () => {
+	it("creates a file only where nothing is, one of several at once, and says what it found", async () => {
 		const { tom } = setup();
 		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
 		await tom.runCommand(sandbox.id, { command: "mkdir folder; echo theirs > file; ln -s /nowhere link" });
-		const put = (path: string, content = "ours") => tom.writeFile(sandbox.id, { path, content, ifAbsent: true });
+		const put = (path: string, content = "ours") => tom.createFile(sandbox.id, { path, content });
 		for (const path of ["file", "link"]) {
 			expect(await failure(put(path))).toMatchObject({ code: "conflict", reason: "file_exists" });
 		}

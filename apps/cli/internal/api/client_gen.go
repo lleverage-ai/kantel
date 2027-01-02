@@ -1878,7 +1878,16 @@ func (c *Client) ReadFile(ctx context.Context, sandboxID string, query *ReadFile
 	return &out, nil
 }
 
-// WriteFile PUT /sandboxes/{sandboxId}/files: Write a file. Writes a file, making its directories, replacing what was there unless `ifAbsent` says not to. A key needs `files`.
+// CreateFile POST /sandboxes/{sandboxId}/files: Create a file. Writes a file only where nothing is, making its directories: decided in one step as the file is put in place, so of several at once one is made. What is there stays, and the call is `conflict`: with `details.reason` `file_exists` for a file or a symbolic link (wherever it leads), and without it for a directory. `not_supported`, with nothing written, where the sandbox's host or image is too old. A Kantel from before this call answers 405, with nothing written. A key needs `files`.
+func (c *Client) CreateFile(ctx context.Context, sandboxID string, body WriteFileBody, opts ...CallOption) (*FileEntry, error) {
+	var out FileEntry
+	if err := c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/sandboxes/%s/files", url.PathEscape(sandboxID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// WriteFile PUT /sandboxes/{sandboxId}/files: Write a file. Writes a file, making its directories, replacing what was there. `createFile` writes one only where nothing is. A key needs `files`.
 func (c *Client) WriteFile(ctx context.Context, sandboxID string, body WriteFileBody, opts ...CallOption) (*FileEntry, error) {
 	var out FileEntry
 	if err := c.Do(ctx, Call{Method: "PUT", Path: fmt.Sprintf("/sandboxes/%s/files", url.PathEscape(sandboxID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {

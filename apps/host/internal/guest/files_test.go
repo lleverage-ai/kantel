@@ -375,3 +375,28 @@ func TestOneOfSeveralNewFilesIsMade(t *testing.T) {
 		t.Fatalf("%d were made", made)
 	}
 }
+
+// One that is there is said as an upload begins, whatever its sender has sent of it or goes on to send.
+func TestANewFileIsRefusedBeforeItsBodyComes(t *testing.T) {
+	client := clientFor(t, (&Server{}).Handler())
+	path := filepath.Join(t.TempDir(), "up.bin")
+	if err := os.WriteFile(path, []byte("theirs"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.WriteFileStream(context.Background(), path, pr, 0, true)
+		done <- err
+	}()
+	go func() { _, _ = pw.Write([]byte("ours")) }()
+	select {
+	case err := <-done:
+		if !IsThere(err) {
+			t.Fatalf("the upload: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waiting for the rest of the body")
+	}
+}

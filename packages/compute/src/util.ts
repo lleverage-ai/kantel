@@ -81,8 +81,8 @@ export function fileMode(asked: string | undefined): number | undefined {
 }
 
 /**
- * The refusal of a write that was only to be made where nothing is: a file or a link is there, which a write without
- * `ifAbsent` replaces. Told from other conflicts by its `reason`.
+ * The refusal of a write that was only to be made where nothing is: a file or a link is there, which any other write
+ * replaces. Told from other conflicts by its `reason`.
  */
 export const fileThere = (message: string) => new KantelError("conflict", message, { reason: "file_exists" });
 

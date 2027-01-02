@@ -139,6 +139,8 @@ func (s *Server) putFile(w http.ResponseWriter, r *http.Request, ifAbsent bool) 
 	if ifAbsent {
 		// Before any of a large file is taken, and before directories are made for it. renameNew is what decides.
 		if there, err := os.Lstat(path); err == nil {
+			// Else the server waits for more of the body before it sends a refusal, and its sender may be slow.
+			w.Header().Set("connection", "close")
 			refuseThere(w, path, there)
 			return
 		}

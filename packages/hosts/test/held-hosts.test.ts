@@ -77,6 +77,22 @@ const welcomes = (host: FakeHost) => host.sent.filter((message) => message.type 
 const back = (service: HostsService, hostId: string) =>
 	vi.waitFor(() => expect(service.hub.connected(hostId)).toBe(true), { timeout: 5_000 });
 
+describe("a stream on its way to a held link", () => {
+	it("is refused once the host has another link, which may be another version's, and not opened on that", async () => {
+		const { plane, host, hostId } = await setup();
+		const older = new FakeHost(plane.front as unknown as HostsService, hostId, []);
+		const sink = { data: () => undefined, end: () => undefined };
+		const params = { sandboxId: "sbx_1", path: "/a", op: "write", ifAbsent: true } as const;
+		// Decided by what the host said on the link there is, which goes before the holder has heard of it.
+		const opening = plane.hosts.hub.openFile(hostId, params, sink);
+		older.connect();
+		await expect(opening).rejects.toMatchObject({ code: "unavailable", disconnected: true });
+		for (const each of [host, older]) {
+			expect(each.calls.map(({ method }) => method)).not.toContain(HostMethods.fileOpen);
+		}
+	});
+});
+
 describe("the control plane reset under a held link", () => {
 	it("leaves the host and its clients' streams connected, and takes the host as it is now", async () => {
 		const { store, plane, start, service, hostId, host } = await setup();

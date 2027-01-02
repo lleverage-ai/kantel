@@ -69,15 +69,6 @@ export const WriteFileBody = Type.Object(
 		content: Type.String(),
 		encoding: Type.Optional(FileEncoding),
 		mode: Type.Optional(Type.String({ description: "Octal permissions, such as `0755`." })),
-		ifAbsent: Type.Optional(
-			Type.Boolean({
-				description:
-					"Write only where nothing is, decided in one step as the file is put in place. What is there stays, and the " +
-					"call is `conflict`: with `details.reason` `file_exists` for a file or a symbolic link (wherever it leads), " +
-					"and without it for a directory. `not_supported`, with nothing written, where the sandbox's host or image is " +
-					"too old. A Kantel from before this field ignores it, and replaces what is there.",
-			}),
-		),
 	},
 	{ title: "WriteFileBody" },
 );
@@ -137,8 +128,8 @@ export const UploadUrlBody = Type.Object(
 		ifAbsent: Type.Optional(
 			Type.Boolean({
 				description:
-					"The upload writes only where nothing is, as a file write's `ifAbsent` does: one that finds something there " +
-					"is `conflict`, asked as it begins and again as the file is put in place. `not_supported` where the " +
+					"The upload writes only where nothing is, as `createFile` does: one that finds something there is " +
+					"`conflict`, asked as it begins and again as the file is put in place. `not_supported` where the " +
 					"sandbox's host or image is too old. The answer says it was heeded.",
 			}),
 		),
@@ -265,6 +256,7 @@ export const CompleteFilePartsBody = Type.Object(
 	{ title: "CompleteFilePartsBody" },
 );
 
+export type WriteFileBody = Static<typeof WriteFileBody>;
 export type FileUrl = Static<typeof FileUrl>;
 export type ExtractedArchive = Static<typeof ExtractedArchive>;
 export type FilePartsQuery = Static<typeof FilePartsQuery>;

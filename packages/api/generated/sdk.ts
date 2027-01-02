@@ -3716,7 +3716,7 @@ export interface UploadUrlBody {
 	readonly ttlSeconds?: number;
 	/** The file's octal permissions, such as `0755` (default `0644`); not `0000`. */
 	readonly mode?: string;
-	/** The upload writes only where nothing is, as a file write's `ifAbsent` does: one that finds something there is `conflict`, asked as it begins and again as the file is put in place. `not_supported` where the sandbox's host or image is too old. The answer says it was heeded. */
+	/** The upload writes only where nothing is, as `createFile` does: one that finds something there is `conflict`, asked as it begins and again as the file is put in place. `not_supported` where the sandbox's host or image is too old. The answer says it was heeded. */
 	readonly ifAbsent?: boolean;
 }
 
@@ -3829,8 +3829,6 @@ export interface WriteFileBody {
 	readonly encoding?: FileEncoding;
 	/** Octal permissions, such as `0755`. */
 	readonly mode?: string;
-	/** Write only where nothing is, decided in one step as the file is put in place. What is there stays, and the call is `conflict`: with `details.reason` `file_exists` for a file or a symbolic link (wherever it leads), and without it for a directory. `not_supported`, with nothing written, where the sandbox's host or image is too old. A Kantel from before this field ignores it, and replaces what is there. */
-	readonly ifAbsent?: boolean;
 }
 
 export interface WriteFilePartQuery {
@@ -3932,7 +3930,7 @@ export class KantelApiError extends Error {
 	readonly details?: { readonly [key: string]: unknown };
 	/**
 	 * Why, where a program may want to know: a sandbox that couldn't be placed has a `PlacementReason` such as
-	 * `no_host_for_type`, and a write with `ifAbsent` that found a file there `file_exists`. Absent for most errors.
+	 * `no_host_for_type`, and a file to be made where one is (`createFile`) `file_exists`. Absent for most errors.
 	 */
 	readonly reason?: string;
 	constructor(status: number, code: string, message: string, details?: { readonly [key: string]: unknown }) {
@@ -4357,8 +4355,10 @@ export interface KantelClient {
 	killCommand(sandboxId: string, commandId: string, options?: CallOptions): Promise<Command>;
 	/** Read a file. A file of up to 1 MiB, as UTF-8 text unless `encoding` asks for base64. A larger file is read in parts of up to 1 MiB with `offset` and `length`; `size` in the answer is the whole file's. Use base64 for a part of a binary file, or of a text file cut mid-character. A key needs `files`. `GET /sandboxes/{sandboxId}/files` */
 	readFile(sandboxId: string, query: ReadFileQuery, options?: CallOptions): Promise<FileContent>;
-	/** Write a file. Writes a file, making its directories, replacing what was there unless `ifAbsent` says not to. A key needs `files`. `PUT /sandboxes/{sandboxId}/files` */
+	/** Write a file. Writes a file, making its directories, replacing what was there. `createFile` writes one only where nothing is. A key needs `files`. `PUT /sandboxes/{sandboxId}/files` */
 	writeFile(sandboxId: string, body: WriteFileBody, options?: CallOptions): Promise<FileEntry>;
+	/** Create a file. Writes a file only where nothing is, making its directories: decided in one step as the file is put in place, so of several at once one is made. What is there stays, and the call is `conflict`: with `details.reason` `file_exists` for a file or a symbolic link (wherever it leads), and without it for a directory. `not_supported`, with nothing written, where the sandbox's host or image is too old. A Kantel from before this call answers 405, with nothing written. A key needs `files`. `POST /sandboxes/{sandboxId}/files` */
+	createFile(sandboxId: string, body: WriteFileBody, options?: CallOptions): Promise<FileEntry>;
 	/** Delete a file. Deletes a file, or a directory and everything in it. A key needs `files`. `DELETE /sandboxes/{sandboxId}/files` */
 	deleteFile(sandboxId: string, query: FilePathQuery, options?: CallOptions): Promise<void>;
 	/** List a directory. A key needs `files`. `GET /sandboxes/{sandboxId}/files/list` */
@@ -4884,6 +4884,8 @@ export function createKantelClient(options: KantelClientOptions): KantelClient {
 			send(options, { method: "GET", path: `/sandboxes/${encodeURIComponent(sandboxId)}/files`, query }, callOptions),
 		writeFile: (sandboxId, body, callOptions) =>
 			send(options, { method: "PUT", path: `/sandboxes/${encodeURIComponent(sandboxId)}/files`, body }, callOptions),
+		createFile: (sandboxId, body, callOptions) =>
+			send(options, { method: "POST", path: `/sandboxes/${encodeURIComponent(sandboxId)}/files`, body }, callOptions),
 		deleteFile: (sandboxId, query, callOptions) =>
 			send(
 				options,

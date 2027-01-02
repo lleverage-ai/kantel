@@ -1100,12 +1100,20 @@ describe("a file put in a running sandbox", () => {
 		};
 	};
 	/** `told`: an answer as the console is given it. */
-	async function running(backend: SandboxBackend, told = async (answer: Response) => answer) {
+	async function running(
+		backend: SandboxBackend,
+		told = async (answer: Response) => answer,
+		sends: (input: RequestInfo | URL, init: RequestInit | undefined, to: typeof fetch) => Promise<Response> = (
+			input,
+			init,
+			to,
+		) => to(input, init),
+	) {
 		const { api, fetchApi } = setup({ backend, publicUrl: "https://elsewhere.test" });
 		const asked: string[] = [];
 		const source = await open(async (input, init) => {
 			asked.push(String(input instanceof Request ? input.url : input));
-			return told(await fetchApi(input, init));
+			return told(await sends(input, init, fetchApi));
 		});
 		const { id } = await source.sandboxes.create({ accountId: await personalAccount(source), kind: "microvm" });
 		await api.service.idle();
@@ -1173,6 +1181,44 @@ describe("a file put in a running sandbox", () => {
 			Array(2).fill(`/v1/sandboxes/${id}/files`),
 		);
 		expect((await read("home/user/many/f2200")).start).toBe("x\n");
+	});
+
+	it("looks first on a Kantel from before a file could be created, which answers that 405 and writes nothing", async () => {
+		const { put, read, asked } = await running(streaming(), undefined, async (input, init, fetchApi) => {
+			const path = new URL(String(input instanceof Request ? input.url : input), "http://here").pathname;
+			if (init?.method !== "POST" || !path.endsWith("/files")) return fetchApi(input, init);
+			return Response.json({ error: { code: "invalid", message: "POST is not allowed here" } }, { status: 405 });
+		});
+		await put("home/user/a", new Blob(["theirs"]));
+		await expect(put("home/user/a", new Blob(["ours"]))).rejects.toBeInstanceOf(FileThereError);
+		expect((await read("home/user/a")).start).toBe("theirs");
+		expect(asked.some((url) => url.includes("/files/list"))).toBe(true);
+		await put("home/user/a", new Blob(["ours"]), true);
+		expect((await read("home/user/a")).start).toBe("ours");
+	});
+
+	it("looks first, then sends a large file again, where its sandbox turns out not to say what is there", async () => {
+		// Its host could when the URL was made; the agent in the sandbox is from before, which shows as the file is sent.
+		const backend = streaming();
+		const { fileStreams } = backend;
+		if (fileStreams === undefined) throw new Error("It streams files");
+		const { fetchApi, put, read } = await running({
+			...backend,
+			fileStreams: {
+				...fileStreams,
+				write: async (id, path, body, mode, signal, ifAbsent) => {
+					if (ifAbsent === true) throw new KantelError("not_supported", "its image predates it");
+					return fileStreams.write(id, path, body, mode, signal);
+				},
+			},
+		});
+		const requests = uploading(fetchApi);
+		const large = new Blob(["ours", new Uint8Array(1024 * 1024)]);
+		await put("home/user/large.bin", large);
+		expect(requests).toHaveLength(2);
+		expect((await read("home/user/large.bin")).size).toBe(large.size);
+		await expect(put("home/user/large.bin", large)).rejects.toBeInstanceOf(FileThereError);
+		expect(requests).toHaveLength(3);
 	});
 
 	it("looks first where a Kantel would answer a URL for any upload, as one from before would", async () => {

@@ -143,6 +143,52 @@ describe.each([
 	);
 });
 
+describe.each([
+	["here", false],
+	["by an object of its own", true],
+] as const)("an upload for where there is no file, to a host whose link is held %s", (_, held) => {
+	const upload = async (service: HostsService, ifAbsent: boolean) => {
+		const { stream } = await service.sandboxes.openFile(
+			"sbx-a",
+			{ path: "/a", op: "write", ...(ifAbsent ? { ifAbsent } : {}) },
+			{ data: () => undefined, end: () => undefined },
+		);
+		stream.write(new TextEncoder().encode("ours"));
+		stream.finish();
+	};
+	const opens = (host: FakeHost) => host.calls.filter(({ method }) => method === "sandbox.files.open").length;
+
+	it("is refused, and nothing sent, once it is back as a version that would replace one", async () => {
+		const { service, host, hostId, back } = await setup(held);
+		await upload(service, true);
+		await vi.waitFor(() => expect(host.files.has("/a")).toBe(true));
+		const older = back(HOST_FEATURES.fileIfAbsent);
+		older.files.set("/a", new TextEncoder().encode("theirs"));
+		await vi.waitFor(() => expect(service.hub.connected(hostId)).toBe(false), { interval: 1 });
+		// As its link is waited for, and once it is there.
+		for (let twice = 0; twice < 2; twice++) {
+			expect(await failure(upload(service, true))).toMatchObject({ code: "not_supported" });
+		}
+		expect(opens(older)).toBe(0);
+		expect(new TextDecoder().decode(older.files.get("/a"))).toBe("theirs");
+		// Any other upload is as it was.
+		await upload(service, false);
+		await vi.waitFor(() => expect(new TextDecoder().decode(older.files.get("/a"))).toBe("ours"));
+	});
+
+	it("is refused where it is back as one as the stream opens", async () => {
+		const { service, host, back } = await setup(held);
+		let older: FakeHost | undefined;
+		host.hold = (called) => {
+			if (called !== "sandbox.files.open") return undefined;
+			older = back(HOST_FEATURES.fileIfAbsent);
+			return new Promise(() => undefined);
+		};
+		expect(await failure(upload(service, true))).toMatchObject({ code: "not_supported" });
+		expect(older === undefined ? undefined : opens(older)).toBe(0);
+	});
+});
+
 describe("what a host is sent", () => {
 	it.each([
 		["sticky disks", "sandbox.create", { stickyDisks: [{}] }, HOST_FEATURES.stickyDisks],

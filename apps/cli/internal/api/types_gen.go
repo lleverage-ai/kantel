@@ -3923,7 +3923,7 @@ type UpgradeSandboxBody struct {
 }
 
 type UploadURLBody struct {
-	// The upload writes only where nothing is, as a file write's `ifAbsent` does: one that finds something there is `conflict`, asked as it begins and again as the file is put in place. `not_supported` where the sandbox's host or image is too old. The answer says it was heeded.
+	// The upload writes only where nothing is, as `createFile` does: one that finds something there is `conflict`, asked as it begins and again as the file is put in place. `not_supported` where the sandbox's host or image is too old. The answer says it was heeded.
 	IfAbsent *bool `json:"ifAbsent,omitempty"`
 	// The file's octal permissions, such as `0755` (default `0644`); not `0000`.
 	Mode *string `json:"mode,omitempty"`
@@ -4030,8 +4030,6 @@ type WebhookWithSecret struct {
 type WriteFileBody struct {
 	Content  string        `json:"content"`
 	Encoding *FileEncoding `json:"encoding,omitempty"`
-	// Write only where nothing is, decided in one step as the file is put in place. What is there stays, and the call is `conflict`: with `details.reason` `file_exists` for a file or a symbolic link (wherever it leads), and without it for a directory. `not_supported`, with nothing written, where the sandbox's host or image is too old. A Kantel from before this field ignores it, and replaces what is there.
-	IfAbsent *bool `json:"ifAbsent,omitempty"`
 	// Octal permissions, such as `0755`.
 	Mode *string `json:"mode,omitempty"`
 	Path string  `json:"path"`

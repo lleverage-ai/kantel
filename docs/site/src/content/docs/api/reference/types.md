@@ -3126,7 +3126,7 @@ The microVM to make: `size` or `resources`, and `from`, as a create takes them. 
 | `path` | string | yes | An absolute path, or one relative to a microVM's `/home/user` or an isolate's `/workspace`. (at most 4096 characters) |
 | `ttlSeconds` | integer | no | How long the URL may be used: default 900 (15 minutes), at most 3600. (minimum 1, maximum 3600) |
 | `mode` | string | no | The file's octal permissions, such as `0755` (default `0644`); not `0000`. |
-| `ifAbsent` | boolean | no | The upload writes only where nothing is, as a file write's `ifAbsent` does: one that finds something there is `conflict`, asked as it begins and again as the file is put in place. `not_supported` where the sandbox's host or image is too old. The answer says it was heeded. |
+| `ifAbsent` | boolean | no | The upload writes only where nothing is, as `createFile` does: one that finds something there is `conflict`, asked as it begins and again as the file is put in place. `not_supported` where the sandbox's host or image is too old. The answer says it was heeded. |
 
 ### UsageSparklines
 
@@ -3224,4 +3224,3 @@ An HTTPS endpoint that gets an account's events, signed as Standard Webhooks are
 | `content` | string | yes |  |
 | `encoding` | [FileEncoding](/api/reference/types/#fileencoding) | no |  |
 | `mode` | string | no | Octal permissions, such as `0755`. |
-| `ifAbsent` | boolean | no | Write only where nothing is, decided in one step as the file is put in place. What is there stays, and the call is `conflict`: with `details.reason` `file_exists` for a file or a symbolic link (wherever it leads), and without it for a directory. `not_supported`, with nothing written, where the sandbox's host or image is too old. A Kantel from before this field ignores it, and replaces what is there. |

@@ -96,6 +96,9 @@ function bodyOf(text: string): Said {
 	}
 }
 
+/** What a Kantel from before `createFile` answers it: it knows the path, for other methods. Nothing was written. */
+const isUnknownMethod = (error: unknown): boolean => error instanceof KantelApiError && error.status === 405;
+
 /** Puts it at `path`: with `ifAbsent` only where nothing is, which its host sees to as it puts it there. */
 async function put(
 	api: KantelClient,
@@ -104,13 +107,13 @@ async function put(
 	file: Blob,
 	{ ifAbsent, onSent, signal }: Omit<FileUpload, "replace"> & { readonly ifAbsent: boolean },
 ): Promise<void> {
-	const only = ifAbsent ? { ifAbsent } : {};
 	if (file.size <= WRITE_MAX_BYTES) {
 		const content = toBase64(new Uint8Array(await file.arrayBuffer()));
-		await api.writeFile(id, { path, content, encoding: "base64", ...only }, { signal });
+		const body = { path, content, encoding: "base64" } as const;
+		await (ifAbsent ? api.createFile(id, body, { signal }) : api.writeFile(id, body, { signal }));
 		return;
 	}
-	const made = await api.createUploadUrl(id, { path, ttlSeconds: 60, ...only }, { signal });
+	const made = await api.createUploadUrl(id, { path, ttlSeconds: 60, ...(ifAbsent ? { ifAbsent } : {}) }, { signal });
 	// A Kantel from before it would replace what is there.
 	if (ifAbsent && made.ifAbsent !== true) throw new KantelApiError(501, "not_supported", "It can't keep what is there");
 	await sendTo(new URL(made.url).pathname, file, { onSent, signal });
@@ -129,7 +132,7 @@ export async function uploadFile(
 			try {
 				return await put(api, id, path, file, { ...how, ifAbsent: true });
 			} catch (error) {
-				if (!isCode(error, "not_supported")) throw error;
+				if (!isCode(error, "not_supported") && !isUnknownMethod(error)) throw error;
 				await nothingThere(api, id, path, how.signal);
 			}
 		}

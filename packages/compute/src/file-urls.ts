@@ -16,7 +16,7 @@ const CANT_STREAM = "This sandbox's files can't be streamed: use the file routes
 const modeSaid = (mode: number | undefined) => (mode === undefined ? {} : { mode: mode.toString(8).padStart(4, "0") });
 
 const CANT_KEEP =
-	"This sandbox's host can't stream a file only where there is none: use a file write with ifAbsent, or look first";
+	"This sandbox's host can't stream a file only where there is none: create it with a file write (createFile), or look first";
 
 /** That an upload replaces nothing, as its URL's answer and its own say it: absent, it wasn't heeded. */
 const ifAbsentSaid = (ifAbsent: boolean) => (ifAbsent ? { ifAbsent: true as const } : {});

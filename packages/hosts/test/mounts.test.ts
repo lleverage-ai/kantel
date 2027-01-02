@@ -1211,6 +1211,12 @@ describe("fileStreamEnd", () => {
 		expect(fileStreamEnd("ok 12")).toEqual({ size: 12 });
 		const notFound = fileStreamEnd("error not_found: no such file");
 		expect(isKantelError(notFound, "not_found") && notFound.message).toBe("no such file");
+		// The host's own codes, as the answer to a call has them.
+		expect(fileStreamEnd("error unsupported: too old")).toMatchObject({ code: "not_supported", message: "too old" });
+		const there = { code: "conflict", message: "one is there", details: { reason: "file_exists" } };
+		expect(fileStreamEnd("error exists: one is there")).toMatchObject(there);
+		const folder = fileStreamEnd("error conflict: /a is a directory");
+		expect(isKantelError(folder, "conflict") && folder.details).toBeUndefined();
 		expect(isKantelError(fileStreamEnd("error eio: bad"), "unavailable")).toBe(true);
 		expect(isKantelError(fileStreamEnd("the host disconnected"), "unavailable")).toBe(true);
 		expect(isKantelError(fileStreamEnd("closed by the sandbox"), "unavailable")).toBe(true);

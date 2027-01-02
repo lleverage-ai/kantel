@@ -83,6 +83,7 @@ export function decodeUtf8(bytes: Uint8Array, path: string): string {
 type GuestRoutes =
 	| "readFile"
 	| "writeFile"
+	| "createFile"
 	| "writeFilePart"
 	| "completeFileParts"
 	| "abortFileParts"
@@ -204,6 +205,33 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 		);
 	}
 
+	/** Writes a file whole: with `ifAbsent`, only where nothing is. */
+	const putFile = async (
+		principal: Principal,
+		sandboxId: string,
+		body: computeSchema.WriteFileBody,
+		ifAbsent: boolean,
+	): Promise<computeSchema.FileEntry> => {
+		const { sandbox } = await sandboxFor(principal, sandboxId, "files");
+		await requireRunning(principal, sandbox);
+		const path = resolvePath(body.path, homeFor(sandbox.type));
+		refuseInMount(sandbox, path);
+		const bytes = body.encoding === "base64" ? base64ToBytes(body.content) : new TextEncoder().encode(body.content);
+		if (bytes.byteLength > MAX_FILE_BYTES) throw new KantelError("invalid", "A file written here is at most 1 MiB");
+		let mode: number | undefined;
+		if (body.mode !== undefined) {
+			if (!/^0?[0-7]{3,4}$/.test(body.mode)) throw new KantelError("invalid", "mode must be octal, such as 0755");
+			mode = Number.parseInt(body.mode, 8);
+		}
+		// Already strictly validated above; pass canonical padded base64 through so host backends skip re-encoding.
+		const passthrough =
+			body.encoding === "base64" && (body.content.length & 3) === 0 && !/[\t\n\f\r ]/.test(body.content)
+				? { base64: body.content }
+				: undefined;
+		const how = ifAbsent ? { ...passthrough, ifAbsent } : passthrough;
+		return fileEntry(await backend.writeFile(sandbox.id, path, bytes, mode, how));
+	};
+
 	const handlers: GuestHandlers = {
 		readFile: async (principal, { params, query }) => {
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "files");
@@ -227,26 +255,9 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 			};
 		},
 
-		writeFile: async (principal, { params, body }) => {
-			const { sandbox } = await sandboxFor(principal, params.sandboxId, "files");
-			await requireRunning(principal, sandbox);
-			const path = resolvePath(body.path, homeFor(sandbox.type));
-			refuseInMount(sandbox, path);
-			const bytes = body.encoding === "base64" ? base64ToBytes(body.content) : new TextEncoder().encode(body.content);
-			if (bytes.byteLength > MAX_FILE_BYTES) throw new KantelError("invalid", "A file written here is at most 1 MiB");
-			let mode: number | undefined;
-			if (body.mode !== undefined) {
-				if (!/^0?[0-7]{3,4}$/.test(body.mode)) throw new KantelError("invalid", "mode must be octal, such as 0755");
-				mode = Number.parseInt(body.mode, 8);
-			}
-			// Already strictly validated above; pass canonical padded base64 through so host backends skip re-encoding.
-			const passthrough =
-				body.encoding === "base64" && (body.content.length & 3) === 0 && !/[\t\n\f\r ]/.test(body.content)
-					? { base64: body.content }
-					: undefined;
-			const how = body.ifAbsent === true ? { ...passthrough, ifAbsent: true } : passthrough;
-			return fileEntry(await backend.writeFile(sandbox.id, path, bytes, mode, how));
-		},
+		writeFile: (principal, { params, body }) => putFile(principal, params.sandboxId, body, false),
+
+		createFile: (principal, { params, body }) => putFile(principal, params.sandboxId, body, true),
 
 		writeFilePart: async (principal, { params, query }, request) => {
 			const { running, path } = await filePartsTarget(principal, params.sandboxId, query.path);
