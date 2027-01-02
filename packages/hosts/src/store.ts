@@ -696,6 +696,28 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 		const [row] = await driver.query("SELECT data FROM compute_hosts WHERE id = ?", [on.hostId]);
 		return row !== undefined && parse<HostRecord>(row).connection === on.connection;
 	};
+	const SELECT_HOST = "SELECT data FROM compute_hosts WHERE id = ?";
+	const SELECT_PLACEMENT = "SELECT data FROM compute_placements WHERE sandbox_id = ?";
+	const RETRY = Symbol("retry");
+	/** Compare-and-set read/transform/write loop shared by host and placement conditional updates and deletes. */
+	async function compareAndSet<Record, Result>(
+		what: {
+			readonly select: string;
+			readonly id: string;
+			readonly missing: Result;
+			readonly label: string;
+		},
+		step: (current: Record, read: string) => Promise<Result | typeof RETRY>,
+	): Promise<Result> {
+		for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt += 1) {
+			const [row] = await driver.query(what.select, [what.id]);
+			if (row === undefined) return what.missing;
+			const read = String(row.data);
+			const result = await step(JSON.parse(read) as Record, read);
+			if (result !== RETRY) return result;
+		}
+		throw new KantelError("unavailable", `${what.label} kept changing; try again`);
+	}
 	/**
 	 * A capped microVM's admission (`placeOnTakingHost` with `maxVcpus`): the placement is inserted only while its host
 	 * admits it and the vCPUs its live microVMs book (`bookedOn`, but its own ID's), with its own, are at most `maxVcpus`,
@@ -814,22 +836,20 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 		},
 		async updateHost(id, change) {
 			// Compare and set on the row's data as read: a write that lost to another reads again and redoes its change.
-			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt += 1) {
-				const [row] = await driver.query("SELECT data FROM compute_hosts WHERE id = ?", [id]);
-				if (row === undefined) return undefined;
-				const read = String(row.data);
-				const current = JSON.parse(read) as HostRecord;
-				const next = change(current);
-				if (next === undefined) return undefined;
-				const written = current.revoked ? { ...next, revoked: true } : next;
-				const won = await driver.query("UPDATE compute_hosts SET data = ? WHERE id = ? AND data = ? RETURNING id", [
-					JSON.stringify(written),
-					id,
-					read,
-				]);
-				if (won.length > 0) return written;
-			}
-			throw new KantelError("unavailable", `The host ${id} kept changing; try again`);
+			return compareAndSet<HostRecord, HostRecord | undefined>(
+				{ select: SELECT_HOST, id, missing: undefined, label: `The host ${id}` },
+				async (current, read) => {
+					const next = change(current);
+					if (next === undefined) return undefined;
+					const written = current.revoked ? { ...next, revoked: true } : next;
+					const won = await driver.query("UPDATE compute_hosts SET data = ? WHERE id = ? AND data = ? RETURNING id", [
+						JSON.stringify(written),
+						id,
+						read,
+					]);
+					return won.length > 0 ? written : RETRY;
+				},
+			);
 		},
 		async putPlacement(placement) {
 			await upsert(
@@ -949,23 +969,21 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 		},
 		async updatePlacement(sandboxId, change, on) {
 			const { first, and } = whileLast(on);
-			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt += 1) {
-				const [row] = await driver.query("SELECT data FROM compute_placements WHERE sandbox_id = ?", [sandboxId]);
-				if (row === undefined) return undefined;
-				const read = String(row.data);
-				const current = JSON.parse(read) as PlacementRecord;
-				const next = change(current);
-				if (next === undefined) return undefined;
-				if (next === current) return (await isLast(on)) ? current : undefined;
-				// Its host and when it was written kept in their columns too (a late copy's fence has its own, `fenceOrphan`).
-				const won = await driver.query(
-					`${first.sql}UPDATE compute_placements SET host_id = ?, created_at = ?, data = ? WHERE sandbox_id = ? AND data = ?${and.sql} RETURNING sandbox_id`,
-					[...first.params, next.hostId, next.createdAt, JSON.stringify(next), sandboxId, read, ...and.params],
-				);
-				if (won.length > 0) return next;
-				if (!(await isLast(on))) return undefined;
-			}
-			throw new KantelError("unavailable", `The placement of ${sandboxId} kept changing; try again`);
+			return compareAndSet<PlacementRecord, PlacementRecord | undefined>(
+				{ select: SELECT_PLACEMENT, id: sandboxId, missing: undefined, label: `The placement of ${sandboxId}` },
+				async (current, read) => {
+					const next = change(current);
+					if (next === undefined) return undefined;
+					if (next === current) return (await isLast(on)) ? current : undefined;
+					// Its host and when it was written kept in their columns too (a late copy's fence has its own, `fenceOrphan`).
+					const won = await driver.query(
+						`${first.sql}UPDATE compute_placements SET host_id = ?, created_at = ?, data = ? WHERE sandbox_id = ? AND data = ?${and.sql} RETURNING sandbox_id`,
+						[...first.params, next.hostId, next.createdAt, JSON.stringify(next), sandboxId, read, ...and.params],
+					);
+					if (won.length > 0) return next;
+					return (await isLast(on)) ? RETRY : undefined;
+				},
+			);
 		},
 		async updatePlacementUnseen(sandboxId, hostId, seenAt, change) {
 			// One statement: the placement's compare and set, and its host's `lastSeenAt` as it is then. On Postgres the host's
@@ -977,31 +995,31 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 				? "(host.data::jsonb ->> 'lastSeenAt')::double precision"
 				: "json_extract(host.data, '$.lastSeenAt')";
 			const since = seenAt === undefined ? `${seen} IS NOT NULL` : `(${seen} IS NULL OR ${seen} <> ?)`;
-			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt += 1) {
-				const [row] = await driver.query("SELECT data FROM compute_placements WHERE sandbox_id = ?", [sandboxId]);
-				if (row === undefined) return undefined;
-				const read = String(row.data);
-				const next = change(JSON.parse(read) as PlacementRecord);
-				if (next === undefined) return undefined;
-				const won = await driver.query(
-					`WITH host AS (
-						SELECT id, data FROM compute_hosts WHERE id = ?${postgres ? " FOR UPDATE" : ""}
-					)
-					UPDATE compute_placements SET host_id = ?, data = ?
-					WHERE sandbox_id = ? AND data = ? AND NOT EXISTS (SELECT 1 FROM host WHERE ${since})
-					RETURNING sandbox_id`,
-					[hostId, next.hostId, JSON.stringify(next), sandboxId, read, ...(seenAt === undefined ? [] : [seenAt])],
-				);
-				if (won.length > 0) return next;
-				// Not written: the placement as it is now first. One changed since it was read (another caller's fence, landed
-				// before its host was seen) is changed again as it now is, and so answered as fenced, never refused.
-				const [now] = await driver.query("SELECT data FROM compute_placements WHERE sandbox_id = ?", [sandboxId]);
-				if (now === undefined || String(now.data) !== read) continue;
-				const [hostRow] = await driver.query("SELECT data FROM compute_hosts WHERE id = ?", [hostId]);
-				const host = hostRow === undefined ? undefined : parse<HostRecord>(hostRow);
-				if (host !== undefined && host.lastSeenAt !== seenAt) return "seen";
-			}
-			throw new KantelError("unavailable", `The placement of ${sandboxId} kept changing; try again`);
+			return compareAndSet<PlacementRecord, PlacementRecord | "seen" | undefined>(
+				{ select: SELECT_PLACEMENT, id: sandboxId, missing: undefined, label: `The placement of ${sandboxId}` },
+				async (current, read) => {
+					const next = change(current);
+					if (next === undefined) return undefined;
+					const won = await driver.query(
+						`WITH host AS (
+							SELECT id, data FROM compute_hosts WHERE id = ?${postgres ? " FOR UPDATE" : ""}
+						)
+						UPDATE compute_placements SET host_id = ?, data = ?
+						WHERE sandbox_id = ? AND data = ? AND NOT EXISTS (SELECT 1 FROM host WHERE ${since})
+						RETURNING sandbox_id`,
+						[hostId, next.hostId, JSON.stringify(next), sandboxId, read, ...(seenAt === undefined ? [] : [seenAt])],
+					);
+					if (won.length > 0) return next;
+					// Not written: the placement as it is now first. One changed since it was read (another caller's fence, landed
+					// before its host was seen) is changed again as it now is, and so answered as fenced, never refused.
+					const [now] = await driver.query(SELECT_PLACEMENT, [sandboxId]);
+					if (now === undefined || String(now.data) !== read) return RETRY;
+					const [hostRow] = await driver.query(SELECT_HOST, [hostId]);
+					const host = hostRow === undefined ? undefined : parse<HostRecord>(hostRow);
+					if (host !== undefined && host.lastSeenAt !== seenAt) return "seen";
+					return RETRY;
+				},
+			);
 		},
 		async getPlacement(sandboxId) {
 			const rows = await driver.query("SELECT data FROM compute_placements WHERE sandbox_id = ?", [sandboxId]);
@@ -1075,19 +1093,18 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 		},
 		async removePlacementIf(sandboxId, should, on) {
 			const { first, and } = whileLast(on);
-			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt += 1) {
-				const [row] = await driver.query("SELECT data FROM compute_placements WHERE sandbox_id = ?", [sandboxId]);
-				if (row === undefined) return false;
-				const read = String(row.data);
-				if (!should(JSON.parse(read) as PlacementRecord)) return false;
-				const won = await driver.query(
-					`${first.sql}DELETE FROM compute_placements WHERE sandbox_id = ? AND data = ?${and.sql} RETURNING sandbox_id`,
-					[...first.params, sandboxId, read, ...and.params],
-				);
-				if (won.length > 0) return true;
-				if (!(await isLast(on))) return false;
-			}
-			throw new KantelError("unavailable", `The placement of ${sandboxId} kept changing; try again`);
+			return compareAndSet<PlacementRecord, boolean>(
+				{ select: SELECT_PLACEMENT, id: sandboxId, missing: false, label: `The placement of ${sandboxId}` },
+				async (current, read) => {
+					if (!should(current)) return false;
+					const won = await driver.query(
+						`${first.sql}DELETE FROM compute_placements WHERE sandbox_id = ? AND data = ?${and.sql} RETURNING sandbox_id`,
+						[...first.params, sandboxId, read, ...and.params],
+					);
+					if (won.length > 0) return true;
+					return (await isLast(on)) ? RETRY : false;
+				},
+			);
 		},
 	};
 }

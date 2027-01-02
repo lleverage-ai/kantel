@@ -10,6 +10,7 @@ import type { SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { CLAIM_LAPSED, IDEMPOTENCY_CLAIM_MS } from "../src/idempotency.ts";
 import { createSqlComputeStore, migrateComputeStore, sqlCollection } from "../src/sql-store.ts";
+import { matchAnyFilter, matches, matchesAny, matchFilter } from "../src/store/collection.ts";
 import {
 	type Collection,
 	type CommandsPageOptions,
@@ -1310,6 +1311,12 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		expect(ids(byKind.items)).toEqual(["snap_2", "snap_0"]);
 		const bySbx = await store.listSnapshotsPage({ accountId: "acc_a", sandboxId: "sbx_2" }, { limit: 10 });
 		expect(ids(bySbx.items)).toEqual(["snap_3"]);
+		// Both sandboxId and kind are applied before LIMIT, so newer automatic snapshots do not starve a saved page.
+		const bySbxAndKind = await store.listSnapshotsPage(
+			{ accountId: "acc_a", sandboxId: "sbx_1", kind: "saved" },
+			{ limit: 2 },
+		);
+		expect(ids(bySbxAndKind.items)).toEqual(["snap_2", "snap_0"]);
 		// Those being deleted too, for an account's deletion.
 		const leaving = await store.listSnapshotsPage({ accountId: "acc_a" }, { limit: 2, deleting: true });
 		expect(ids(leaving.items)).toEqual(["snap_4", "snap_3"]);
@@ -2759,4 +2766,45 @@ it("freezes the record passed to sandboxes.update in memory and parses was once 
 	// One parse for `was` (shared by `change` and `says.events`) and one for `written`.
 	expect(parseCount).toBe(2);
 	expect(seenBefore?.state).toBe("starting");
+});
+
+it("matchFilter and matchAnyFilter agree with matches and matchesAny across edge values", () => {
+	interface Row {
+		readonly id: string;
+		readonly n?: number | null;
+		readonly tag?: string | null;
+	}
+	const rows: Row[] = [
+		{ id: "a", n: 0, tag: "x" },
+		{ id: "b", n: -0, tag: "y" },
+		{ id: "c", n: Number.NaN, tag: null },
+		{ id: "d", n: 1 },
+		{ id: "e", n: null, tag: "z" },
+	];
+	const cases: {
+		where?: Partial<Row>;
+		anyOf?: { readonly [K in keyof Row]?: readonly Row[K][] };
+		options?: {
+			readonly exclude?: { readonly [K in keyof Row]?: readonly Row[K][] };
+			readonly absent?: readonly (keyof Row & string)[];
+		};
+	}[] = [
+		{ where: undefined, anyOf: undefined },
+		{ where: { n: 0 } },
+		{ where: { n: Number.NaN } },
+		{ where: { tag: undefined }, anyOf: { id: ["a", "d"] } },
+		{ anyOf: { id: [] } },
+		{ anyOf: { n: [Number.NaN, -0, undefined] } },
+		{ where: { id: "a" }, options: { exclude: { tag: ["y", "z"] } } },
+		{ options: { exclude: { n: [Number.NaN, 0] }, absent: ["tag"] } },
+		{ options: { exclude: { tag: [] }, absent: ["n"] } },
+	];
+	for (const c of cases) {
+		const compiled = matchFilter<Row>(c.where, c.anyOf);
+		const compiledAny = matchAnyFilter<Row>(c.where, c.options);
+		for (const row of rows) {
+			expect(compiled(row)).toBe(matches(row, c.where, c.anyOf));
+			expect(compiledAny(row)).toBe(matchesAny(row, c.where, c.options));
+		}
+	}
 });
