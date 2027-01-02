@@ -1,6 +1,6 @@
 /**
  * Where the host registry keeps its records: hosts, their one-time join tokens, and which host each sandbox is on.
- * In SQL (SQLite on D1 or a Durable Object, Postgres self-hosted) or in memory, behaving the same.
+ * They are kept in SQL (SQLite on D1 or a Durable Object, Postgres self-hosted) or in memory, and both behave the same.
  *
  * Secrets are never stored: a join token's row and a host's row hold the SHA-256 of the token or credential. A join
  * token is spent by one conditional update, so two hosts racing with the same token can't both join.

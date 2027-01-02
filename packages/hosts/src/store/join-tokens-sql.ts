@@ -15,7 +15,8 @@ export function sqlJoinTokens(driver: SqlDriver): JoinTokensStore {
 		async spendJoinToken(hash, hostId, now) {
 			const [row] = await driver.query("SELECT data FROM compute_host_join_tokens WHERE hash = ?", [hash]);
 			if (row === undefined) return undefined;
-			// A token changes only as it is spent, so who used it goes in with its use.
+			// A token's row changes only when the token is spent, so what was read here still holds if the update below
+			// finds the token unspent, and who used it is written in that same update.
 			const spent: JoinTokenRecord = { ...parse<JoinTokenRecord>(row), usedAt: now, hostId };
 			const rows = await driver.query(
 				"UPDATE compute_host_join_tokens SET used_at = ?, data = ? WHERE hash = ? AND used_at IS NULL AND expires_at > ? RETURNING id",
