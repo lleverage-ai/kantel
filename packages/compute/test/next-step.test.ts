@@ -3,6 +3,7 @@ import { KantelError } from "@kantel/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
 import { HOST_REVOKED_REASON } from "../src/hosts/host-admin.ts";
+import { GONE_FROM_HOST_REASON } from "../src/hosts/host-reports.ts";
 import { nextStepOf } from "../src/next-step.ts";
 import { sandboxNotRunning } from "../src/not-running.ts";
 import { createMemoryStore } from "../src/store.ts";
@@ -28,6 +29,11 @@ describe("a sandbox's next step", () => {
 		[
 			"one placed since is resumed, its source gone or not",
 			{ state: "error", hostId: "h1", source: { snapshotId: "snp_1" }, sourceGone: true },
+			"resume",
+		],
+		[
+			"one its host hasn't any more is resumed, as it can be once the host has it again",
+			{ state: "error", hostId: "h1", reason: GONE_FROM_HOST_REASON },
 			"resume",
 		],
 		["one on a revoked host is deleted", { state: "error", hostId: "h1", reason: HOST_REVOKED_REASON }, "delete"],
