@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { SavedSnapshot } from "../compute-model.ts";
-import { savedMatching } from "./saved-search.ts";
+import { labelsText, savedMatching } from "./saved-search.ts";
 
 const saved = (name: string, more: Partial<SavedSnapshot> = {}): SavedSnapshot => ({
 	...{ id: name, name, accountId: "acc", sandboxName: "builder", kind: "microvm", createdAt: 0, sizeBytes: 1, uses: 0 },
@@ -23,4 +23,8 @@ it("finds saved snapshots by name, description, source or label, whatever the ca
 	expect(found(" ")).toEqual(["ci-web", "node-base", "python"]);
 	// Two labels side by side aren't one text.
 	expect(found("c0ffee, team")).toEqual([]);
+	// Cached labelsText keeps keys sorted and omits empty label maps.
+	expect(labelsText(entries[0]!)).toBe("commit=c0ffee, team=Web");
+	expect(labelsText(entries[0]!)).toBe("commit=c0ffee, team=Web");
+	expect(labelsText(saved("empty", { labels: {} }))).toBeUndefined();
 });

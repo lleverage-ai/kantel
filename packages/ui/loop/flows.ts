@@ -369,6 +369,9 @@ const FLOWS: readonly Flow[] = [
 			await page.getByText("No saved snapshots match.").waitFor();
 			await page.getByRole("button", { name: "Clear search" }).click();
 			is("focus", await search.evaluate((element) => element === document.activeElement), true);
+			// Clearing the search mounts the first rows alone, and the rest as they are scrolled to.
+			await settles("first window mounted", () => rows.count(), 100);
+			await rows.last().scrollIntoViewIfNeeded();
 			await settles("all of them", async () => (await rows.count()) > 200, true);
 			await search.blur();
 			await page.keyboard.press("/");
@@ -380,8 +383,11 @@ const FLOWS: readonly Flow[] = [
 		story: "compute--snapshots-page--saved-many",
 		run: async (page) => {
 			const search = page.getByRole("searchbox", { name: "Search saved snapshots" });
-			const last = page.locator("[data-snapshot]").last();
-			await settles("all of them", async () => (await page.locator("[data-snapshot]").count()) > 200, true);
+			const rows = page.locator("[data-snapshot]");
+			await settles("first window mounted", () => rows.count(), 100);
+			await rows.last().scrollIntoViewIfNeeded();
+			await settles("all of them", async () => (await rows.count()) > 200, true);
+			const last = rows.last();
 			await last.scrollIntoViewIfNeeded();
 			const box = await last.boundingBox();
 			is("the last is on screen", box !== null && box.y + box.height <= 901, true);

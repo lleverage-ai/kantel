@@ -1,9 +1,9 @@
 // An account's saved snapshots: each with a name, kept until it's deleted, and what new sandboxes start from.
 
-import { useRef, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import { Button } from "../../primitives/button.tsx";
 import { Dialog } from "../../primitives/dialog.tsx";
-import { compactAge, fullTime, plural } from "../../primitives/format.ts";
+import { compactAge, fullTime, numberText, plural } from "../../primitives/format.ts";
 import { FolderIcon, PlusIcon } from "../../primitives/icons.tsx";
 import { useLoad } from "../../primitives/load.ts";
 import { EllipsisIcon, ServerIcon, TrashIcon } from "../../primitives/lucide.tsx";
@@ -18,6 +18,7 @@ import {
 	type SnapshotsSource,
 } from "../compute-model.ts";
 import { ConfirmDelete } from "../confirm-dialog.tsx";
+import { groupRows, keepSame, type RowGroup, useRowWindow } from "../list-groups.ts";
 import { ListSearch } from "../list-search.tsx";
 import { cellSub, ReadFailed, rowHover, TableFrame, TableSkeleton, table, td, th } from "../parts.tsx";
 import { BaseOutdatedBadge } from "../templates/base-outdated.tsx";
@@ -25,65 +26,73 @@ import { labelsText, savedMatching } from "./saved-search.ts";
 import { useSnapshotDelete } from "./snapshot-delete.ts";
 import { SavedSnapshotHosts } from "./snapshot-hosts.tsx";
 
+const NO_SAVED: readonly SavedSnapshot[] = [];
+
+/** Stable callbacks shared by every row, so opening a dialog or typing in search never redraws unchanged rows. */
+interface SavedRowCalls {
+	/** Starts a sandbox from it; undefined, it isn't offered. */
+	readonly onStart: ((entry: SavedSnapshot) => void) | undefined;
+	readonly onBrowse: (entry: SavedSnapshot) => void;
+	/** Shows its hosts, where the source says them. */
+	readonly onHosts: ((entry: SavedSnapshot) => void) | undefined;
+	readonly onDelete: (entry: SavedSnapshot) => void;
+}
+
 /** A saved snapshot's row, with Start in reach and the rest in its menu. */
-function SavedRow({
+const SavedRow = memo(function SavedRow({
 	entry,
 	now,
-	onStart,
-	onBrowse,
-	onHosts,
-	onDelete,
+	calls,
 }: {
 	entry: SavedSnapshot;
 	now: number;
-	/** Starts a sandbox from it; undefined, it isn't offered. */
-	onStart: (() => void) | undefined;
-	onBrowse: () => void;
-	/** Shows its hosts, where the source says them. */
-	onHosts: (() => void) | undefined;
-	onDelete: () => void;
+	calls: SavedRowCalls;
 }) {
+	const { onStart, onBrowse, onHosts, onDelete } = calls;
 	const labels = labelsText(entry);
-	const entries: MenuEntry[] = [
-		...(onStart === undefined
-			? []
-			: [
-					{
-						kind: "item" as const,
-						id: "start",
-						label: "Start a sandbox from it",
-						icon: <PlusIcon size="sm" />,
-						onSelect: onStart,
-					},
-				]),
-		{
-			kind: "item",
-			id: "browse",
-			label: "Browse files",
-			icon: <FolderIcon size="sm" />,
-			onSelect: onBrowse,
-		},
-		...(onHosts === undefined
-			? []
-			: [
-					{
-						kind: "item" as const,
-						id: "hosts",
-						label: "Hosts",
-						icon: <ServerIcon />,
-						onSelect: onHosts,
-					},
-				]),
-		{ kind: "separator", id: "sep-delete" },
-		{
-			kind: "item",
-			id: "delete",
-			label: "Delete",
-			icon: <TrashIcon />,
-			danger: true,
-			onSelect: onDelete,
-		},
-	];
+	const entries = useMemo<MenuEntry[]>(
+		() => [
+			...(onStart === undefined
+				? []
+				: [
+						{
+							kind: "item" as const,
+							id: "start",
+							label: "Start a sandbox from it",
+							icon: <PlusIcon size="sm" />,
+							onSelect: () => onStart(entry),
+						},
+					]),
+			{
+				kind: "item",
+				id: "browse",
+				label: "Browse files",
+				icon: <FolderIcon size="sm" />,
+				onSelect: () => onBrowse(entry),
+			},
+			...(onHosts === undefined
+				? []
+				: [
+						{
+							kind: "item" as const,
+							id: "hosts",
+							label: "Hosts",
+							icon: <ServerIcon />,
+							onSelect: () => onHosts(entry),
+						},
+					]),
+			{ kind: "separator", id: "sep-delete" },
+			{
+				kind: "item",
+				id: "delete",
+				label: "Delete",
+				icon: <TrashIcon />,
+				danger: true,
+				onSelect: () => onDelete(entry),
+			},
+		],
+		[entry, onStart, onBrowse, onHosts, onDelete],
+	);
 	return (
 		<tr className={`${rowHover} [&>td]:align-baseline`} data-snapshot={entry.id}>
 			<td className={td}>
@@ -134,7 +143,7 @@ function SavedRow({
 				    Start apart from the Uses figure before it. */}
 				<span className="inline-flex items-center gap-1">
 					{onStart === undefined ? null : (
-						<Button size="sm" onClick={onStart} aria-label={`Start a sandbox from ${entry.name}`}>
+						<Button size="sm" onClick={() => onStart(entry)} aria-label={`Start a sandbox from ${entry.name}`}>
 							Start
 						</Button>
 					)}
@@ -143,7 +152,26 @@ function SavedRow({
 			</td>
 		</tr>
 	);
-}
+});
+
+/** One group of saved rows inside the table's single `<tbody>`, so deleting one row redraws its group alone. */
+const SavedGroup = memo(function SavedGroup({
+	group,
+	now,
+	calls,
+}: {
+	group: RowGroup<SavedSnapshot>;
+	now: number;
+	calls: SavedRowCalls;
+}) {
+	return (
+		<>
+			{group.rows.map((entry) => (
+				<SavedRow key={entry.id} entry={entry} now={now} calls={calls} />
+			))}
+		</>
+	);
+});
 
 export function SavedList({
 	source,
@@ -188,11 +216,54 @@ export function SavedList({
 	// The one whose hosts show, by ID: the dialog reads them when it opens.
 	const [showingHosts, setShowingHosts] = useState(hostsOf);
 
+	// Reset row-identity caches when switching accounts so old account snapshots aren't retained.
+	const lastAccount = useRef(account.id);
+	const drawn = useRef<readonly SavedSnapshot[]>(NO_SAVED);
+	const groupOf = useRef(new Map<string, number>()).current;
+	const lastGroups = useRef<readonly RowGroup<SavedSnapshot>[]>([]);
+	if (lastAccount.current !== account.id) {
+		lastAccount.current = account.id;
+		drawn.current = NO_SAVED;
+		groupOf.clear();
+		lastGroups.current = [];
+	}
+
+	const loadedValue = state.status === "ready" ? state.value : undefined;
+	const saved = useMemo(() => {
+		if (loadedValue === undefined) return NO_SAVED;
+		const next = keepSame(drawn.current, left(loadedValue));
+		drawn.current = next;
+		return next;
+	}, [loadedValue, left]);
+
+	// The page reads every page of them, so once it has (`partial` no longer) this is a search of them all.
+	const found = useMemo(() => savedMatching(saved, search), [saved, search]);
+	const { shownCount, hasMore, showMore, sentinelRef } = useRowWindow(found.length, `${account.id}\0${search}`);
+	const groups = useMemo(() => {
+		const rows = shownCount < found.length ? found.slice(0, shownCount) : found;
+		lastGroups.current = groupRows(rows, groupOf, lastGroups.current);
+		return lastGroups.current;
+	}, [found, shownCount, groupOf]);
+
+	// Keep the callbacks object stable across parent renders so `SavedRow` memoisation holds while typing.
+	const latest = useRef({ onStartFrom, onBrowse });
+	latest.current = { onStartFrom, onBrowse };
+	const canStart = onStartFrom !== undefined;
+	const hasHosts = source.hosts !== undefined;
+	const calls = useMemo<SavedRowCalls>(
+		() => ({
+			onStart: canStart ? (entry) => latest.current.onStartFrom?.(entry) : undefined,
+			onBrowse: (entry) => latest.current.onBrowse(entry),
+			onHosts: hasHosts ? (entry) => setShowingHosts(entry.id) : undefined,
+			onDelete: ask,
+		}),
+		[canStart, hasHosts, ask],
+	);
+
 	if (state.status === "error") {
 		return <ReadFailed error={state.error} otherwise="Kantel couldn't read the saved snapshots." onRetry={reload} />;
 	}
 	if (state.status === "loading") return <TableSkeleton rows={4} />;
-	const saved = left(state.value);
 	const hostsShown = saved.find((entry) => entry.id === showingHosts);
 	if (saved.length === 0) {
 		return (
@@ -202,8 +273,6 @@ export function SavedList({
 			</EmptyState>
 		);
 	}
-	// The page reads every page of them, so once it has (`partial` no longer) this is a search of them all.
-	const found = savedMatching(saved, search);
 	const partial = state.partial === true;
 	return (
 		<div ref={list} className="kt-fill flex min-w-0 flex-col gap-3">
@@ -264,19 +333,25 @@ export function SavedList({
 							</tr>
 						</thead>
 						<tbody>
-							{found.map((entry) => (
-								<SavedRow
-									key={entry.id}
-									entry={entry}
-									now={now}
-									onStart={onStartFrom && (() => onStartFrom(entry))}
-									onBrowse={() => onBrowse(entry)}
-									onHosts={source.hosts && (() => setShowingHosts(entry.id))}
-									onDelete={() => ask(entry)}
-								/>
+							{groups.map((group) => (
+								<SavedGroup key={group.key} group={group} now={now} calls={calls} />
 							))}
 						</tbody>
 					</table>
+					{hasMore ? (
+						<div
+							ref={sentinelRef}
+							className="flex items-center justify-between gap-3 border-t border-border px-4 py-2 text-sm text-muted tabular-nums"
+						>
+							<span>
+								Showing {numberText(shownCount)} of {numberText(found.length)}
+								{partial ? " so far" : ""}
+							</span>
+							<Button size="sm" variant="ghost" onClick={showMore}>
+								Show more
+							</Button>
+						</div>
+					) : null}
 				</TableFrame>
 			)}
 			{/* Its hosts in a dialog of their own: the list's columns are what each snapshot is, not where it is. */}

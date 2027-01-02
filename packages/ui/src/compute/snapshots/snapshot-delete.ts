@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 
 /**
  * Deleting one of a list of snapshots: the one it asks about, what the dialog that asks is given (`ConfirmDelete`), and
@@ -10,8 +10,12 @@ export function useSnapshotDelete<T extends { readonly id: string }>(
 ) {
 	const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
 	const [deleting, setDeleting] = useState<T>();
+	const left = useCallback(
+		(snapshots: readonly T[]) => (removed.size === 0 ? snapshots : snapshots.filter(({ id }) => !removed.has(id))),
+		[removed],
+	);
 	return {
-		left: (snapshots: readonly T[]) => snapshots.filter(({ id }) => !removed.has(id)),
+		left,
 		deleting,
 		ask: setDeleting,
 		confirm: {
