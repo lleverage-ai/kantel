@@ -4,6 +4,7 @@ package kantel
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -283,8 +284,10 @@ func hashFile(f *os.File, size int64) (string, error) {
 }
 
 // putFileBase64Parts writes size bytes from f to p in 768 KiB base64 parts, which one command in the sandbox joins in
-// a file beside p and then writes to p, with the parts gone so there is room for it. An upload that isn't joined whole
-// leaves p as it was. The command takes away what it used however it ends, and what never got to it is taken away here.
+// a file beside p and renames to p. So p is the old file or the whole new one at every moment, whatever ends the command,
+// and is replaced as every other way of sending a file replaces it: a link at p goes, and not what it leads to, and the new
+// file has mode, or 0644. The command takes away what it used however it ends, unless it is killed, and what never got to
+// it is taken away here.
 func putFileBase64Parts(ctx context.Context, client *api.Client, sandboxID, p string, f *os.File, size int64, mode string) error {
 	// Each upload's files have names of their own, so they never take the place of a file beside the target, nor of
 	// another upload's.
@@ -293,12 +296,10 @@ func putFileBase64Parts(ctx context.Context, client *api.Client, sandboxID, p st
 	target, whole, parts := shellPath(p), shellPath(name), shellPaths(names)
 	ended := true
 	if err == nil {
-		chmod := ""
-		if mode != "" {
-			chmod = " && chmod " + mode + " " + target
-		}
-		ended, err = placeIn(ctx, client, sandboxID, "cat "+parts+" > "+whole+" && rm -f "+parts+" && cat "+whole+" > "+target+chmod+
-			"; s=$?; rm -f "+whole+" "+parts+"; exit $s", 120_000)
+		// mv would put the file into a directory. Its -T refuses one, but an isolate's mv has none.
+		ended, err = placeIn(ctx, client, sandboxID, "if [ -d "+target+" ]; then echo "+target+"\" is a directory\" >&2; (exit 1); "+
+			"else cat "+parts+" > "+whole+" && chmod "+cmp.Or(mode, "0644")+" "+whole+" && mv -f "+whole+" "+target+"; fi; "+
+			"s=$?; rm -f "+whole+" "+parts+"; exit $s", 120_000)
 	}
 	if err != nil && ended && len(names) > 0 {
 		_, _ = runIn(context.WithoutCancel(ctx), client, sandboxID, "rm -f "+whole+" "+parts, 30_000)
