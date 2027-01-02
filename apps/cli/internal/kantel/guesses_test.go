@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -175,7 +176,7 @@ func TestARefusalRepeatsNothingSecret(t *testing.T) {
 		"exec web sh -c TOKEN=ksk_hunter2", "exec web curl -H x:ksk_hunter2", "run web -- env A=kpt_hunter2", "ssh web env A=ksk_hunter2",
 		"env grant web A=hunter2 x.test", "grant web A=hunter2 x.test", "port expose web A=hunter2", "extend web A=hunter2", "delete A=hunter2",
 		"new --memory ksk_hunter2", "new --env =hunter2", "telemetry set https://x.test --header X:hunter2",
-		"env set web --bind A=hunter2 X=y", "new --label ksk_hunter2", "stop --wait=A=hunter2 web", "new --ksk_hunter2", "env unset web A=hunter2 x",
+		"env set web --bind A=hunter2 X=y", "new web --env =hunter2", "new web -e =hunter2", "new web --env a/b=hunter2", "exec -i web --env =hunter2 -- cat", "new --label ksk_hunter2", "stop --wait=A=hunter2 web", "new --ksk_hunter2", "env unset web A=hunter2 x",
 	} {
 		for _, asJSON := range []string{"", " --json"} {
 			r := run(t, strings.Fields(typed+asJSON), opts{})
@@ -405,5 +406,38 @@ func TestASuggestedLineIsSafeToPaste(t *testing.T) {
 			}
 			eq(t, fmt.Sprintf("%q ran something", c.typed), namesIn(t, dir), "")
 		}
+	}
+}
+
+// What is taken out of a refusal is never taken out of the line it suggests too, where the same letters may be part of
+// another word and its quotes.
+func TestALineIsSafeToPasteWhateverItsValuesAre(t *testing.T) {
+	const words = "kantel() { for word; do printf '%s\\n' \"[$word]\"; done; }\n"
+	for _, c := range []struct{ typed, want []string }{
+		{[]string{"exec", "-i", "--env", "A=b", "--cwd", "keep /tmp/A=boutput.txt", "web", "--", "cat"},
+			[]string{"exec", "--stdin", "--env", "A=<value>", "--cwd", "keep /tmp/A=boutput.txt", "web", "--", "cat"}},
+		{[]string{"exec", "-i", "--env=A=b", "--cwd", "keep /tmp/A=boutput.txt", "web", "--", "cat"},
+			[]string{"exec", "--stdin", "--env=A=<value>", "--cwd", "keep /tmp/A=boutput.txt", "web", "--", "cat"}},
+		{[]string{"exec", "-i", "--env", "A=b'", "web", "--", "echo", "x A=b", " $(touch PWNED)"},
+			[]string{"exec", "--stdin", "--env", "A=<value>", "web", "--", "echo", "x A=b", " $(touch PWNED)"}},
+	} {
+		said := run(t, c.typed, opts{}).Stderr
+		_, line, _ := strings.Cut(said, "Did you mean: ")
+		line, _, _ = strings.Cut(line, "\nUsage: ")
+		dir := t.TempDir()
+		for _, name := range []string{"value", "output.txt"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("kept"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sh := exec.Command("/bin/sh", "-c", words+line)
+		sh.Dir = dir
+		got, err := sh.Output()
+		if want := "[" + strings.Join(c.want, "]\n[") + "]\n"; err != nil || string(got) != want {
+			t.Errorf("%q: %s is read as %q, %v", c.typed, line, got, err)
+		}
+		eq(t, fmt.Sprintf("%q: the files there", c.typed), namesIn(t, dir), "output.txt value")
+		kept, _ := os.ReadFile(filepath.Join(dir, "output.txt"))
+		eq(t, fmt.Sprintf("%q: what was in one", c.typed), string(kept), "kept")
 	}
 }

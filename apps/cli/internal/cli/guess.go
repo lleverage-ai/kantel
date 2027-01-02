@@ -50,7 +50,7 @@ func (p *Program) guessText(guesses []Guess) string {
 // RunAs is a refusal of a line whose meaning is plain: why says what is wrong with it, and line is how to type it.
 func (c *Context) RunAs(message, why string, line Line) *Error {
 	hint := why + ": " + c.Program.text(line)
-	return &Error{Message: message, Code: "usage", Hint: hint, Exit: ExitUsage, guesses: []Guess{{Line: line}}}
+	return &Error{Message: message, Code: "usage", Hint: hint, Exit: ExitUsage, guesses: []Guess{{Line: line}}, clean: true}
 }
 
 // commandAt is where in argv the command that the line's own is to run starts, for exec and ssh, or argv's end. The flags
@@ -198,7 +198,7 @@ func (p *Program) guessed(c *Context, err error) error {
 		name, _, _ := strings.Cut(c.Parsed.untaken[0].typed, "=")
 		said.Message = "unknown flag " + name
 	}
-	said.Hint, said.guesses = p.guessText(guesses), guesses
+	said.Hint, said.guesses, said.clean = p.guessText(guesses), guesses, true
 	return &said
 }
 

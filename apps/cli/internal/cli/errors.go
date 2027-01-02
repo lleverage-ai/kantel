@@ -28,6 +28,9 @@ type Error struct {
 	Exit int
 	// guesses are the lines its hint says, for a guess at another line that leads to this one.
 	guesses []Guess
+	// clean is a hint with nothing secret in it already, whose lines' words are quoted (Program.text): nothing may be replaced
+	// in it, as that would undo the quotes.
+	clean bool
 }
 
 func (e *Error) Error() string { return e.Message }

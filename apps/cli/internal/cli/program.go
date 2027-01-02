@@ -450,13 +450,17 @@ func (p *Program) report(c *Context, err error, usage string) int {
 	if c.Command != nil && c.Command.PassesCode != nil && c.Command.PassesCode(c) {
 		f.Exit = ExitOwn
 	}
-	f.Message, f.Hint = c.withoutValues(f.Message), c.withoutValues(f.Hint)
+	f.Message = c.withoutValues(f.Message)
+	if failed := (*Error)(nil); !errors.As(err, &failed) || !failed.clean {
+		f.Hint = c.withoutValues(f.Hint)
+	}
 	fmt.Fprint(c.IO.Stderr, FailureText(p.Name, f, c.JSON, usage, c.ErrStyle))
 	return f.Exit
 }
 
 // withoutValues is text, a failure's, with no value in it of a NAME=value the command was given, wherever it was given: a
-// command that refuses one of its arguments mostly repeats it. Those of a command to run stay, as its line has them.
+// command that refuses one of its arguments mostly repeats it. Those of a command to run stay, as its line has them. What
+// stands for a value means nothing to a shell, as it may end up in the middle of a word that is quoted.
 func (c *Context) withoutValues(text string) string {
 	if c.Command == nil || c.Parsed == nil {
 		return text
@@ -467,8 +471,9 @@ func (c *Context) withoutValues(text string) string {
 			_, said, _ = strings.Cut(said, "=")
 			given = value
 		}
-		if said != given && assignment.MatchString(given) {
-			text = strings.ReplaceAll(strings.ReplaceAll(text, ShellQuote(given), ShellQuote(said)), given, said)
+		if said != given && strings.Contains(given, "=") {
+			said = strings.ReplaceAll(said, "<value>", "…")
+			text = strings.ReplaceAll(strings.ReplaceAll(text, inQuotes.Replace(given), said), given, said)
 		}
 	}
 	return text
@@ -566,8 +571,9 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 			said := *failed
 			said.Hint = p.guessText(guesses)
 			if !refused && failed.Hint != "" {
-				said.Hint = failed.Hint + "\n" + said.Hint
+				said.Hint = c.withoutValues(failed.Hint) + "\n" + said.Hint
 			}
+			said.clean = true
 			err = &said
 		}
 	}

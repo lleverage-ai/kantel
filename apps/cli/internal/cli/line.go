@@ -120,6 +120,10 @@ func sayValue(flag *Flag, given string) string {
 	if flag.Secret {
 		return flag.Value
 	}
+	if name, value, is := strings.Cut(given, "="); is && value != "" && strings.Contains(flag.Value, "=") {
+		// Whatever the name is, or where there is none.
+		return withoutKeys(name) + "=<value>"
+	}
 	return withoutValue(given)
 }
 
