@@ -578,9 +578,9 @@ func TestSigningDecisionsLostWithAConnectionComeAgainOnTheNext(t *testing.T) {
 	earlier.named = "earlier"
 	earlier.keepIn(filepath.Join(h.cfg.Root, "signing-decisions.jsonl"))
 	earlier.add(proto.SigningRecord{SandboxID: "sbx_0", Allowed: true})
-	earlier.close()
+	closed(earlier)
 	go h.signingLog.run()
-	t.Cleanup(h.signingLog.close)
+	t.Cleanup(func() { closed(h.signingLog) })
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

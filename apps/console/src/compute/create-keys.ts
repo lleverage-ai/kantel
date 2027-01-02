@@ -1,8 +1,10 @@
 // The console's creates, each with an `Idempotency-Key`: one whose answer was lost on the way back is answered what it
-// made when the same form or button is tried again, rather than making a second.
+// made when the same form or button is tried again, rather than making a second. Only the last of each kind, and for a
+// while, so nothing on screen may promise it. A command's run has a key of its own, kept by the page that runs it
+// (`command-runs.ts` in @kantel/ui), which does.
 
 import { KantelApiError, type KantelClient } from "@kantel/api/sdk";
-import { gotNoAnswer } from "@kantel/ui";
+import { gotNoAnswer, newRequestKey } from "@kantel/ui";
 
 /**
  * What a second go would make two of. Not a move, a recovery or a rename, though their routes take a key: done again
@@ -25,7 +27,6 @@ const CREATES = [
 	"createAccountPool",
 	"createStickyDisk",
 	"createGithubRunners",
-	"runCommand",
 ] as const satisfies readonly (keyof KantelClient)[];
 
 /** How long after a lost answer the same create is another go at it, rather than one more. */
@@ -39,14 +40,23 @@ const KEY_REFUSALS: Readonly<Record<string, string>> = {
 };
 
 /** The same of a command, which is run and not made. */
-const RUN_REFUSALS: typeof KEY_REFUSALS = {
-	in_progress: "Kantel is still starting it. Try again in a moment.",
+export const RUN_REFUSALS: typeof KEY_REFUSALS = {
+	in_progress: "Kantel is still starting it.",
 	held: "Kantel didn't finish starting it, and it may have run. Check the list before you run it again.",
 };
 
-/** Not `crypto.randomUUID`, which a page served over plain HTTP (a self-hosted install's) doesn't have. */
-const newKey = (): string =>
-	Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+/** What a refusal says of the key it was sent under, if that is what it is about. */
+const aboutKey = (error: unknown): string | undefined =>
+	error instanceof KantelApiError && error.details?.idempotencyKey !== undefined
+		? String(error.details.idempotencyKey)
+		: undefined;
+
+/** `error`, in `words` where it is what Kantel says about a key. */
+export function inWords(error: unknown, words: typeof KEY_REFUSALS): unknown {
+	const said = words[aboutKey(error) ?? ""];
+	if (said === undefined || !(error instanceof KantelApiError)) return error;
+	return new KantelApiError(error.status, error.code, said, error.details);
+}
 
 /**
  * 53 bits of `text`, to know the same again by without keeping it: a call may hold a private key or a password. Not
@@ -79,13 +89,12 @@ export function withCreateKeys(api: KantelClient): KantelClient {
 			const last = lost.get(name);
 			// Taken, so a second press while this one is on its way is one of its own.
 			lost.delete(name);
-			const key = last?.asked === asked ? last.key : newKey();
+			const key = last?.asked === asked ? last.key : newRequestKey();
 			try {
 				return await call(...args, { idempotencyKey: key });
 			} catch (error) {
-				const refusal = error instanceof KantelApiError ? String(error.details?.idempotencyKey) : "";
 				// An answer that can't be read (cut short, or something else's in between) says nothing of what was made.
-				const unknown = gotNoAnswer(error) || error instanceof SyntaxError || refusal === "in_progress";
+				const unknown = gotNoAnswer(error) || error instanceof SyntaxError || aboutKey(error) === "in_progress";
 				if (unknown && presses.get(name) === press) {
 					const go = { asked, key };
 					lost.set(name, go);
@@ -93,9 +102,7 @@ export function withCreateKeys(api: KantelClient): KantelClient {
 						if (lost.get(name) === go) lost.delete(name);
 					}, SAME_GO_MS);
 				}
-				const said = (name === "runCommand" ? RUN_REFUSALS : KEY_REFUSALS)[refusal];
-				if (said === undefined || !(error instanceof KantelApiError)) throw error;
-				throw new KantelApiError(error.status, error.code, said, error.details);
+				throw inWords(error, KEY_REFUSALS);
 			}
 		};
 	};

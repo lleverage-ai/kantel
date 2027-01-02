@@ -34,10 +34,12 @@ export function gotNoAnswer(error: unknown): boolean {
 
 /**
  * Whether a change that failed may have been made all the same: its answer was lost, can't be read, or is a failure on the
- * way or in the server, which may come after it. Any other answer is a refusal, and nothing was done.
+ * way or in the server, which may come after it, or another try at it is still at work. Any other answer is a refusal, and
+ * nothing was done.
  */
 export function mayBeDone(error: unknown): boolean {
-	const { status } = (error ?? {}) as { status?: unknown };
+	const { status, details } = (error ?? {}) as { status?: unknown; details?: { idempotencyKey?: unknown } };
+	if (details?.idempotencyKey === "in_progress") return true;
 	if (typeof status === "number") return status === 408 || (status >= 500 && status !== 501);
 	return gotNoAnswer(error) || error instanceof SyntaxError;
 }

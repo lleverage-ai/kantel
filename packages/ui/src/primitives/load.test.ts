@@ -16,6 +16,7 @@ describe("a change that failed", () => {
 		["as not supported", { status: 501 }, false],
 		["at a limit", { status: 429 }, false],
 		["as refused", { status: 409 }, false],
+		["as another try at it is at work", { status: 409, details: { idempotencyKey: "in_progress" } }, true],
 		["for a reason of its own", new Error("No"), false],
 	])("%s may have been made: %s", (_how, error, may) => {
 		expect(mayBeDone(error)).toBe(may);

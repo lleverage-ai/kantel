@@ -2,6 +2,7 @@
 
 import { type CreateSandboxBody, KantelApiError, type KantelClient, type Sandbox } from "@kantel/api/sdk";
 import { cliLoginCommand, type FilePart, type FileRange, type SandboxesSource, sshWithoutCliCommand } from "@kantel/ui";
+import { inWords, RUN_REFUSALS } from "../create-keys.ts";
 import { sandboxEnvironmentsOf } from "./environments.ts";
 import { absolute, contentBytes, folderPages, refusing } from "./files.ts";
 import { accountPools } from "./hosts.ts";
@@ -269,7 +270,13 @@ export function sandboxesSource(context: Context): SandboxesSource {
 			},
 		},
 		// Detached: it is no call of this page's, so it runs on once the page is closed.
-		runCommand: async (id, command) => commandOf(await api.runCommand(id, { command, detached: true })),
+		runCommand: async (id, line, idempotencyKey) => {
+			try {
+				return commandOf(await api.runCommand(id, { ...line, detached: true }, { idempotencyKey }));
+			} catch (error) {
+				throw inWords(error, RUN_REFUSALS);
+			}
+		},
 		stopCommand: async (id, commandId) => endOf(await api.killCommand(id, commandId)),
 		environments: {
 			list: async (sandboxId) => sandboxEnvironmentsOf(await api.listSandboxEnvironments(sandboxId), context),

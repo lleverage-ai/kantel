@@ -921,7 +921,7 @@ describe("sandboxes", () => {
 		);
 		expect(end).toMatchObject({ offset: 5, size: 5, truncated: false });
 		// Run from the console: answered as it starts, a row of the history from then on, and left to run.
-		const run = await source.sandboxes.runCommand?.(made.id, "echo from here");
+		const run = await source.sandboxes.runCommand?.(made.id, { command: "echo from here" }, "key-1");
 		expect(run).toMatchObject({ command: "echo from here", state: "running", by: "Ada" });
 		expect((await sdk.getCommand(made.id, run!.id)).id).toBe(run!.id);
 		expect((await source.sandboxes.history(made.id)).items.map(({ id }) => id)).toContain(run!.id);

@@ -149,28 +149,33 @@ describe("a create whose answer was lost", () => {
 		await expect(source.sandboxes.create({ accountId, kind: "isolate" })).rejects.toThrow(said);
 	});
 
-	it("is answered the command it started when run again, and the next press runs another", async () => {
+	it("runs a command once under its key, whatever ran meanwhile, in the folder it was given", async () => {
 		const { source, accountId, lose } = await setup();
 		const { id } = await source.sandboxes.create({ accountId, kind: "isolate" });
-		const run = (command: string) => source.sandboxes.runCommand?.(id, command);
+		const run = (command: string, key: string, cwd?: string) =>
+			source.sandboxes.runCommand?.(id, { command, ...(cwd === undefined ? {} : { cwd }) }, key);
 		const ran = async () => (await source.sandboxes.history(id)).items.map(({ command }) => command).sort();
 		lose();
-		await expect(run("echo one")).rejects.toThrow("Failed to fetch");
-		const again = await run("echo one");
-		expect(await ran()).toEqual(["echo one"]);
-		expect((await run("echo one"))?.id).not.toBe(again?.id);
-		// Another command in between is another's go, and not the lost one's.
-		lose();
-		await expect(run("echo two")).rejects.toThrow("Failed to fetch");
-		await run("echo three");
-		expect(await ran()).toEqual(["echo one", "echo one", "echo three", "echo two"]);
-		const error = {
-			code: "conflict",
-			message: "A call with this Idempotency-Key",
-			details: { idempotencyKey: "held" },
-		};
-		lose(Response.json({ error }, { status: 409 }));
-		await expect(run("echo four")).rejects.toThrow("it may have run. Check the list before you run it again");
+		await expect(run("echo one", "key-1")).rejects.toThrow("Failed to fetch");
+		await run("echo two", "key-2", "/workspace/app");
+		const again = await run("echo one", "key-1");
+		expect(again).toMatchObject({ command: "echo one", cwd: "/workspace" });
+		expect(await ran()).toEqual(["echo one", "echo two"]);
+		const { items } = await source.sandboxes.history(id);
+		expect(items.find(({ command }) => command === "echo two")?.cwd).toBe("/workspace/app");
+		const refusal = (idempotencyKey: string) =>
+			Response.json(
+				{ error: { code: "conflict", message: "A call with this Idempotency-Key", details: { idempotencyKey } } },
+				{ status: 409 },
+			);
+		lose(refusal("held"));
+		await expect(run("echo three", "key-3")).rejects.toThrow("it may have run. Check the list before you run it again");
+		lose(refusal("in_progress"));
+		// With what says that it may have started, for the page.
+		await expect(run("echo four", "key-4")).rejects.toMatchObject({
+			message: "Kantel is still starting it.",
+			details: { idempotencyKey: "in_progress" },
+		});
 	});
 
 	it("is answered it too where the answer came but can't be read", async () => {
