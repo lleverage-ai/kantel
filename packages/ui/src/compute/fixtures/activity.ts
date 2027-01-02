@@ -10,6 +10,7 @@ import type {
 	SandboxEvent,
 	SandboxesSource,
 } from "../compute-model.ts";
+import { homeFolder } from "../model/sandbox.ts";
 import { VIEWER } from "./accounts.ts";
 import { nextId } from "./ids.ts";
 import { API_SERVER } from "./sandbox-samples.ts";
@@ -54,6 +55,7 @@ const SAMPLE_COMMANDS: readonly SampleCommand[] = [
 	{
 		id: "cmd_6",
 		command: "npm run dev",
+		cwd: "/home/user/app",
 		startedAt: FIXTURE_NOW - 2 * MINUTE,
 		state: "running",
 		by: "Tom Davies",
@@ -63,6 +65,7 @@ const SAMPLE_COMMANDS: readonly SampleCommand[] = [
 	{
 		id: "cmd_5",
 		command: "npm test",
+		cwd: "/home/user/app",
 		startedAt: FIXTURE_NOW - 3 * MINUTE,
 		durationMs: 41_200,
 		state: "exited",
@@ -75,6 +78,7 @@ const SAMPLE_COMMANDS: readonly SampleCommand[] = [
 	{
 		id: "cmd_4b",
 		command: "pnpm build",
+		cwd: "/home/user/app",
 		startedAt: FIXTURE_NOW - 9 * MINUTE,
 		durationMs: 18_300,
 		state: "exited",
@@ -87,6 +91,7 @@ const SAMPLE_COMMANDS: readonly SampleCommand[] = [
 	{
 		id: "cmd_4a",
 		command: "cp .env.example .env",
+		cwd: "/home/user/app",
 		startedAt: FIXTURE_NOW - 16 * MINUTE,
 		durationMs: 40,
 		state: "exited",
@@ -98,6 +103,7 @@ const SAMPLE_COMMANDS: readonly SampleCommand[] = [
 	{
 		id: "cmd_4",
 		command: "docker compose logs -f db",
+		cwd: "/home/user/app",
 		startedAt: FIXTURE_NOW - 18 * MINUTE,
 		durationMs: 66_100,
 		state: "killed",
@@ -109,6 +115,7 @@ const SAMPLE_COMMANDS: readonly SampleCommand[] = [
 	{
 		id: "cmd_3",
 		command: "npm ci --loglevel verbose",
+		cwd: "/home/user/app",
 		startedAt: FIXTURE_NOW - 19 * MINUTE,
 		durationMs: 22_870,
 		state: "exited",
@@ -120,6 +127,7 @@ const SAMPLE_COMMANDS: readonly SampleCommand[] = [
 	{
 		id: "cmd_2",
 		command: "git clone https://github.com/lleverage-ai/kantel app",
+		cwd: "/home/user",
 		startedAt: FIXTURE_NOW - 21 * MINUTE,
 		durationMs: 3_400,
 		state: "exited",
@@ -193,7 +201,7 @@ export function createActivityFixtures({
 	/** The sample commands stopped here, and how each ended. */
 	const stopped = new Map<string, CommandEnd>();
 	/** Those run here, by their sandbox's ID, newest first. Each ends after a moment, having said what it was. */
-	const ran = new Map<string, { readonly command: SampleCommand; readonly endsAt: number }[]>();
+	const ran = new Map<string, { readonly command: SampleCommand; readonly endsAt: number; readonly key: string }[]>();
 	const ranNow = ({ command, endsAt }: { readonly command: SampleCommand; readonly endsAt: number }): SampleCommand =>
 		stopped.has(command.id)
 			? { ...command, ...stopped.get(command.id) }
@@ -246,13 +254,17 @@ export function createActivityFixtures({
 				return { end: { state, ...{ exitCode, durationMs } } as CommandEnd, stdout: wholeOf(stdout) };
 			},
 		},
-		runCommand: (id, command) =>
+		runCommand: (id, { command, cwd }, key) =>
 			gate(() => {
-				find(sandboxes, id, "sandbox");
+				const box = find(sandboxes, id, "sandbox");
+				const before = ran.get(id)?.find((each) => each.key === key);
+				if (before !== undefined) return listed(ranNow(before));
 				const one = {
+					key,
 					command: {
 						id: nextId("cmd"),
 						command,
+						cwd: cwd ?? homeFolder(box.kind),
 						startedAt: now(),
 						state: "running" as const,
 						by: VIEWER.name,

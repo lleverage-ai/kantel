@@ -2,15 +2,17 @@
 // snapshots taken, stopped, short of memory, lost). A command opens in place with its output, followed while it runs. A
 // table on a wide screen, rows on a phone. One that runs has Stop on its row. Follow, on from the start while the sandbox runs, asks every few seconds,
 // while the page is on screen, for the commands started since the newest it has and those it last saw running. Run a
-// command, over them (`run-command.tsx`), starts one, which is then a row like any other, opened.
+// command, over them (`run-command.tsx`), starts one, which is then a row like any other, opened. Run again, on an opened
+// one that has ended, starts the same line in the same folder.
 
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../primitives/button.tsx";
 import { useNow } from "../../primitives/clock.ts";
 import { SegmentedControl } from "../../primitives/controls.tsx";
+import { keepingFocus } from "../../primitives/focus.ts";
 import { duration } from "../../primitives/format.ts";
 import { AlertIcon, ChevronDownIcon, ChevronRightIcon } from "../../primitives/icons.tsx";
-import { useReloadOn } from "../../primitives/load.ts";
+import { keepRead, lastRead, useReloadOn } from "../../primitives/load.ts";
 import { EventIcon } from "../../primitives/lucide.tsx";
 import { afterOnScreen, useOnScreenTimer, usePageShown } from "../../primitives/page-shown.ts";
 import { SideScroll } from "../../primitives/side-scroll.tsx";
@@ -21,6 +23,7 @@ import { Switch } from "../../primitives/switch.tsx";
 import { ActionNotice } from "../action-notice.tsx";
 import { CommandOutput } from "../command-output-view.tsx";
 import type {
+	CommandLine,
 	Sandbox,
 	SandboxCommand,
 	SandboxEvent,
@@ -31,8 +34,10 @@ import type {
 import { FOLLOWED_MAX, useFollow } from "../follow.ts";
 import { type HistoryRead, ShowMore, useHistory } from "../history.tsx";
 import { useKeepPlace } from "../keep-place.ts";
+import { homeFolder } from "../model/sandbox.ts";
 import { messageOf, table, tableFrame } from "../parts.tsx";
-import { RunCommand, runFailure } from "./run-command.tsx";
+import { recentLines, sameLine, startRun, type UnansweredRun } from "./command-runs.ts";
+import { RunCommand } from "./run-command.tsx";
 import type { SandboxNotice } from "./sandbox-actions.tsx";
 
 export type LogFilter = "all" | "commands" | "events";
@@ -468,6 +473,16 @@ function CommandButton({
 	);
 }
 
+/** A command as a sentence names it: the start of its first line. */
+const NAMED_MAX = 80;
+const shortLine = (command: string): string => {
+	const [first = "", ...rest] = command.trim().split("\n");
+	return rest.length === 0 && first.length <= NAMED_MAX ? first : `${first.slice(0, NAMED_MAX)}…`;
+};
+
+/** What was pressed, where it was the field's Run. */
+const FIELD = "field";
+
 const head = "h-control-md border-b border-border px-2 py-0 label-caps whitespace-nowrap text-muted";
 const cell = "border-b border-border px-2 py-2 align-middle";
 
@@ -615,22 +630,99 @@ export function SandboxLogs({
 	const takesCommands =
 		(sandbox.state === "starting" || (sandbox.state === "running" && sandbox.unresponsive === undefined)) &&
 		sandbox.hostUnreachable !== true;
-	const run = async (line: string): Promise<boolean> => {
+	const home = homeFolder(sandbox.kind);
+	// Someone who looks at another tab, or another page, comes back to the folder they were working in.
+	const folderKey = `run in ${sandbox.id}`;
+	const [folder, setFolder] = useState(() => lastRead<string>(source, folderKey));
+	const keepFolder = (to: string | undefined) => {
+		setFolder(to);
+		keepRead(source, folderKey, to);
+	};
+	const [draft, setDraft] = useState("");
+	const recent = useMemo(() => recentLines(commands ?? []), [commands]);
+	/** Those run from here that may have started, until Kantel says, or someone lets one go. */
+	const [unanswered, setUnanswered] = useState<readonly UnansweredRun[]>([]);
+	const letGo = (key: string) => setUnanswered((current) => current.filter((each) => each.key !== key));
+	// One at a time, by what was pressed: the field, a row's ID or an unanswered one's key. The ref is for a second press
+	// before the first shows.
+	const [running, setRunning] = useState<string>();
+	const onItsWay = useRef(false);
+	/** The row to go to once it is there: one run from further down starts above what is on screen. */
+	const goTo = useRef<string>(undefined);
+	/** Starts `line`, or finds out about the one of it that wasn't answered. */
+	const start = async (line: CommandLine, pressed: string): Promise<void> => {
+		if (runCommand === undefined || onItsWay.current) return;
+		onItsWay.current = true;
+		setRunning(pressed);
 		setNotice(undefined);
-		try {
-			const command = await runCommand?.(sandbox.id, line);
-			if (command === undefined) return false;
-			ranHere.current.add(command.id);
-			takeStarted(command);
-			// Where it can be seen, whatever was shown.
-			setFilter((current) => (current === "events" ? "all" : current));
-			setOpened((current) => new Set([...(current ?? startsOpen.current ?? []), command.id]));
-			setSaid(`${line} has started`);
-			return true;
-		} catch (caught) {
-			setNotice({ level: "error", text: runFailure(caught) });
-			return false;
+		const button = document.activeElement;
+		const earlier = unanswered.find((each) => sameLine(each.line, line));
+		const outcome = await startRun((...one) => runCommand(sandbox.id, ...one), line, earlier, Date.now());
+		onItsWay.current = false;
+		setRunning(undefined);
+		if ("unanswered" in outcome) {
+			const { unanswered: run } = outcome;
+			setUnanswered((current) => [...current.filter(({ key }) => key !== run.key), run]);
+			return;
 		}
+		if (earlier !== undefined) letGo(earlier.key);
+		if ("refused" in outcome) {
+			setNotice({ level: "error", text: outcome.refused });
+			return;
+		}
+		const { started } = outcome;
+		// Someone who has gone on elsewhere is left there. Safari gives a pressed button no focus, and then nothing has it.
+		const stayed = document.activeElement === button || document.activeElement === document.body;
+		if (pressed !== FIELD && stayed) goTo.current = started.id;
+		ranHere.current.add(started.id);
+		takeStarted(started);
+		// Left there it would be one Enter from running twice. What was typed meanwhile is the next one.
+		setDraft((current) => (current === line.command ? "" : current));
+		// Where it can be seen, whatever was shown.
+		setFilter((current) => (current === "events" ? "all" : current));
+		setOpened((current) => new Set([...(current ?? startsOpen.current ?? []), started.id]));
+		setSaid(`${line.command} has started`);
+	};
+	useEffect(() => {
+		if (goTo.current === undefined) return;
+		const row = [...(list.current?.querySelectorAll<HTMLElement>("[data-log]") ?? [])].find(
+			({ dataset }) => dataset.log === goTo.current,
+		);
+		if (row === undefined) return;
+		goTo.current = undefined;
+		row.querySelector<HTMLElement>("button[aria-expanded]")?.focus();
+	});
+	const runAgain = ({ id, command, cwd }: SandboxCommand) =>
+		// As the field sends it, so that one unanswered from there is known here.
+		start({ command, ...(cwd === undefined || cwd === home ? {} : { cwd }) }, id);
+	/** Over what an opened command printed: where it ran, and, once it has ended, running it again. */
+	const ranIn = (command: SandboxCommand) => {
+		const again = runCommand !== undefined && sandbox.noCommands !== true && takesCommands;
+		const offered = again && command.state !== "running";
+		if (command.cwd === undefined && !offered) return null;
+		return (
+			// As tall without the button as with it: it comes as the command ends, under what someone is reading.
+			<div className="flex min-h-control-xs min-w-0 items-center justify-between gap-3 pb-2">
+				<span className="min-w-0 truncate text-sm text-muted" title={command.cwd}>
+					{command.cwd === undefined ? null : (
+						<>
+							In <span className="font-mono text-code">{command.cwd}</span>
+						</>
+					)}
+				</span>
+				{offered ? (
+					<Button
+						size="xs"
+						aria-label={`Run ${command.command} again`}
+						busy={running === command.id}
+						disabled={running !== undefined && running !== command.id}
+						onClick={() => void runAgain(command)}
+					>
+						Run again
+					</Button>
+				) : null}
+			</div>
+		);
 	};
 	const stopOf = (command: SandboxCommand) =>
 		canStop && !settled(command) ? (
@@ -645,8 +737,44 @@ export function SandboxLogs({
 	return (
 		<div ref={list} className="flex min-w-0 flex-col gap-3 [overflow-anchor:none]">
 			{runCommand === undefined || sandbox.noCommands === true ? null : (
-				<RunCommand run={run} available={takesCommands} starting={sandbox.state === "starting"} />
+				<RunCommand
+					run={(line) => start(line, FIELD)}
+					draft={draft}
+					onDraft={setDraft}
+					available={takesCommands}
+					starting={sandbox.state === "starting"}
+					busy={running !== undefined}
+					home={home}
+					folder={folder}
+					onFolder={keepFolder}
+					recent={recent}
+					narrow={narrow}
+				/>
 			)}
+			{unanswered.map(({ line, key, why }) => (
+				<Notice
+					key={key}
+					level="error"
+					action={
+						<span className="flex gap-1">
+							<Button
+								size="xs"
+								busy={running === key}
+								disabled={(running !== undefined && running !== key) || !takesCommands}
+								onClick={() => void start(line, key)}
+							>
+								Try again
+							</Button>
+							<Button size="xs" variant="ghost" onClick={() => keepingFocus(() => letGo(key))}>
+								Dismiss
+							</Button>
+						</span>
+					}
+				>
+					{why} <span className="font-mono text-code">{shortLine(line.command)}</span> may have started. Try again to
+					find out: it won't run twice.
+				</Notice>
+			))}
 			<div className="flex flex-wrap items-center justify-between gap-3">
 				<SegmentedControl label="Show" options={FILTERS} value={filter} onChange={setFilter} />
 				<Switch label="Follow" checked={following} onChange={setFollow} disabled={sandbox.state !== "running"} />
@@ -712,6 +840,7 @@ export function SandboxLogs({
 							</span>
 							{entry.kind === "command" && open.has(entry.id) ? (
 								<div id={detailId(entry.id)} className="min-w-0 pt-1">
+									{ranIn(entry.command)}
 									{output(entry.command)}
 								</div>
 							) : null}
@@ -791,6 +920,7 @@ export function SandboxLogs({
 											<tr id={detailId(entry.id)}>
 												<td className="border-b border-border" />
 												<td className="border-b border-border px-2 pt-2 pb-3" colSpan={4}>
+													{ranIn(entry.command)}
 													{output(entry.command)}
 												</td>
 											</tr>

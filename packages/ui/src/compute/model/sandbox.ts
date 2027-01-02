@@ -12,6 +12,9 @@ import type { SandboxMount } from "./mounts.ts";
  */
 export type SandboxKind = "isolate" | "microvm";
 
+/** Where a sandbox's files are, and where a command runs unless it is told otherwise. */
+export const homeFolder = (kind: SandboxKind): string => (kind === "isolate" ? "/workspace" : "/home/user");
+
 /**
  * A sandbox's state. A stop keeps the disk as a snapshot; `paused` keeps memory too (microVMs only). `moving`: being
  * moved to another host in its pool (its `move` says how far), then started there. `lost`: its host never came back, and

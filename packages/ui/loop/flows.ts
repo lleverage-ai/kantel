@@ -769,6 +769,128 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a command runs in the folder beside it, which stays for the next",
+		story: "compute--sandbox-logs--default",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			const folder = page.getByRole("textbox", { name: "Folder" });
+			is("where it starts", await folder.inputValue(), "/home/user");
+			await folder.fill("app");
+			await folder.press("Enter");
+			is("the folder, whole", await folder.inputValue(), "/home/user/app");
+			is("focus", await field.evaluate((element) => element === document.activeElement), true);
+			await field.fill("npm run lint");
+			await field.press("Enter");
+			const detail = page.locator("[data-log]").first().locator("xpath=following-sibling::tr[1]");
+			await detail.getByText("In /home/user/app").waitFor();
+			is("the folder after", await folder.inputValue(), "/home/user/app");
+			await folder.fill("");
+			await folder.press("Tab");
+			is("the folder, emptied", await folder.inputValue(), "/home/user");
+		},
+	},
+	{
+		name: "the folder is as it was after a look at another tab",
+		story: "compute--sandbox-page--logs",
+		run: async (page) => {
+			const folder = page.getByRole("textbox", { name: "Folder" });
+			await folder.fill("/home/user/app");
+			await page
+				.getByRole("link", { name: "Snapshots" })
+				.or(page.getByRole("tab", { name: "Snapshots" }))
+				.first()
+				.click();
+			await folder.waitFor({ state: "detached" });
+			await page
+				.getByRole("link", { name: "Logs" })
+				.or(page.getByRole("tab", { name: "Logs" }))
+				.first()
+				.click();
+			is("the folder", await folder.inputValue(), "/home/user/app");
+		},
+	},
+	{
+		name: "Up in an empty field goes back through the last commands, each with its folder, and Down forward again",
+		story: "compute--sandbox-logs--default",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			const folder = page.getByRole("textbox", { name: "Folder" });
+			await field.press("ArrowUp");
+			is("the last", await field.inputValue(), "npm run dev");
+			is("its folder", await folder.inputValue(), "/home/user/app");
+			await field.press("ArrowUp");
+			is("the one before", await field.inputValue(), "npm test");
+			await field.press("ArrowDown");
+			await field.press("ArrowDown");
+			is("past the newest", await field.inputValue(), "");
+			is("the folder there was", await folder.inputValue(), "/home/user");
+			await field.press("ArrowUp");
+			await field.press("ArrowUp");
+			await field.pressSequentially(" --watch");
+			is("typed after it", await field.inputValue(), "npm test --watch");
+			// What someone has typed is theirs.
+			await field.press("ArrowUp");
+			await field.press("ArrowDown");
+			is("once typed", await field.inputValue(), "npm test --watch");
+		},
+	},
+	{
+		name: "Run again runs a row's command in its folder, and goes to it, leaving what was being typed",
+		story: "compute--sandbox-logs--long-output",
+		run: async (page) => {
+			await page.setViewportSize({ width: 1280, height: 420 });
+			await page.getByRole("textbox", { name: "Run a command" }).fill("half typed");
+			const again = page.getByRole("button", { name: "Run npm ci --loglevel verbose again" });
+			await again.scrollIntoViewIfNeeded();
+			await again.click();
+			const row = page.locator("[data-log]").first().locator("button[aria-expanded]");
+			await settles("the newest row", () => row.getAttribute("title"), "npm ci --loglevel verbose");
+			await settles("focus", () => row.evaluate((element) => element === document.activeElement), true);
+			const box = await row.boundingBox();
+			is("it is on screen", box !== null && box.y >= 0 && box.y < 420, true);
+			await page
+				.locator("[data-log]")
+				.first()
+				.locator("xpath=following-sibling::tr[1]")
+				.getByText("In /home/user/app")
+				.waitFor();
+			is("the draft", await page.getByRole("textbox", { name: "Run a command" }).inputValue(), "half typed");
+		},
+	},
+	{
+		name: "a run that got no answer can be found out about after others, and runs once",
+		story: "compute--sandbox-logs--run-unanswered",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			const row = (name: string) => page.getByRole("button", { name, exact: true });
+			await field.fill("make deploy");
+			await field.press("Enter");
+			const notice = page.getByText("make deploy may have started");
+			await notice.waitFor();
+			is("the draft", await field.inputValue(), "make deploy");
+			await field.fill("ls");
+			await field.press("Enter");
+			await row("ls").waitFor();
+			is("the notice, after another", await notice.count(), 1);
+			await field.fill("make deploy");
+			await page.getByRole("button", { name: "Try again" }).click();
+			await notice.waitFor({ state: "detached" });
+			is("it ran once", await row("make deploy").count(), 1);
+			is("the draft, now it has started", await field.inputValue(), "");
+			// The same line run again, rather than Try again, is another try at it too.
+			await field.fill("make clean");
+			await field.press("Enter");
+			await page.getByText("make clean may have started").waitFor();
+			await field.press("Enter");
+			await settles("the field", () => field.inputValue(), "");
+			is("it ran once too", await row("make clean").count(), 1);
+			// And one after it is answered is one more.
+			await field.fill("make clean");
+			await field.press("Enter");
+			await settles("its rows", () => row("make clean").count(), 2);
+		},
+	},
+	{
 		name: "one run from here doesn't hide another's that started just before it",
 		story: "compute--sandbox-logs--run-between",
 		run: async (page) => {
@@ -959,7 +1081,7 @@ const FLOWS: readonly Flow[] = [
 			);
 			is(
 				"the first failure's",
-				await page.getByRole("button", { name: "pnpm build" }).getAttribute("aria-expanded"),
+				await page.getByRole("button", { name: "pnpm build", exact: true }).getAttribute("aria-expanded"),
 				"true",
 			);
 			await page.clock.runFor(16_000);
@@ -1002,13 +1124,13 @@ const FLOWS: readonly Flow[] = [
 		before: (page) => page.clock.install(),
 		run: async (page) => {
 			const arrived = page.locator("[data-log^=cmd_new]");
-			await page.getByRole("button", { name: "npm test" }).click();
+			await page.getByRole("button", { name: "npm test", exact: true }).click();
 			await page.getByRole("region", { name: "stdout" }).first().waitFor();
 			const opened = await logTop(page, "cmd_5");
 			await page.clock.runFor(21_000);
 			await arrived.nth(1).waitFor();
 			still("the opened row, once two arrived", await logTop(page, "cmd_5"), opened);
-			await page.getByRole("button", { name: "npm test" }).click();
+			await page.getByRole("button", { name: "npm test", exact: true }).click();
 			await page.locator("[data-log=cmd_4]").evaluate((row) => row.scrollIntoView({ block: "start" }));
 			const scrolled = await logTop(page, "cmd_4");
 			await page.clock.runFor(20_000);
@@ -1039,13 +1161,13 @@ const FLOWS: readonly Flow[] = [
 		before: (page) => page.clock.install(),
 		run: async (page) => {
 			const arrived = page.locator("[data-log^=cmd_new]");
-			await page.getByRole("button", { name: "npm test" }).click();
+			await page.getByRole("button", { name: "npm test", exact: true }).click();
 			await page.getByRole("region", { name: "stdout" }).first().waitFor();
 			const opened = await logTop(page, "cmd_5");
 			await page.clock.runFor(21_000);
 			await arrived.nth(1).waitFor();
 			still("the opened row, once two arrived", await logTop(page, "cmd_5"), opened);
-			await page.getByRole("button", { name: "npm test" }).click();
+			await page.getByRole("button", { name: "npm test", exact: true }).click();
 			await page.locator("[data-log=cmd_4]").evaluate((row) => row.scrollIntoView({ block: "start" }));
 			const scrolled = await logTop(page, "cmd_4");
 			await page.clock.runFor(20_000);
@@ -1059,13 +1181,13 @@ const FLOWS: readonly Flow[] = [
 		before: (page) => page.clock.install(),
 		run: async (page) => {
 			const arrived = page.locator("[data-log^=cmd_new]");
-			await page.getByRole("button", { name: "npm test" }).click();
+			await page.getByRole("button", { name: "npm test", exact: true }).click();
 			await page.getByRole("region", { name: "stdout" }).first().waitFor();
 			const opened = await logTop(page, "cmd_5");
 			await page.clock.runFor(21_000);
 			await arrived.nth(1).waitFor();
 			still("the opened row, once two arrived", await logTop(page, "cmd_5"), opened);
-			await page.getByRole("button", { name: "npm test" }).click();
+			await page.getByRole("button", { name: "npm test", exact: true }).click();
 			await page.locator("[data-log=cmd_4]").evaluate((row) => row.scrollIntoView({ block: "start" }));
 			const scrolled = await logTop(page, "cmd_4");
 			await page.clock.runFor(20_000);
