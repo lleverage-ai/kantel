@@ -14,7 +14,7 @@ import {
 } from "@kantel/compute";
 import { createStubBackend, STUB_HOST_ID } from "@kantel/compute/stub";
 import { KantelError } from "@kantel/contracts";
-import { type ComputeSource, FilesRefusedError, FileTooLargeError, sandboxActions } from "@kantel/ui";
+import { type ComputeSource, FilesRefusedError, FileThereError, FileTooLargeError, sandboxActions } from "@kantel/ui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { apiCompute } from "./api-source.ts";
 import { sandboxMeans } from "./live-usage.ts";
@@ -1019,6 +1019,125 @@ describe("templates", () => {
 		expect(stable).toMatchObject({ image: "kantel/sandbox", channel: "stable", digest: second });
 		expect(stable?.history.map((release) => release.digest)).toEqual([second, first]);
 		await api.service.idle();
+	});
+});
+
+describe("a file put in a running sandbox", () => {
+	/** The page's `XMLHttpRequest`, whose every request goes to `to`; `sent` is how many of them there were. */
+	function uploading(to: (input: string, init: RequestInit) => Promise<Response>) {
+		const requests: string[] = [];
+		vi.stubGlobal(
+			"XMLHttpRequest",
+			class {
+				readonly upload: { onprogress?: (event: { loaded: number }) => void } = {};
+				onload?: () => void;
+				onerror?: () => void;
+				onabort?: () => void;
+				status = 0;
+				responseText = "";
+				link = "";
+				open(method: string, link: string) {
+					requests.push(`${method} ${link.replace(/kfu_.*/, "kfu")}`);
+					this.link = link;
+				}
+				setRequestHeader() {}
+				abort() {
+					this.onabort?.();
+				}
+				send(body: Blob) {
+					this.upload.onprogress?.({ loaded: body.size });
+					to(this.link, { method: "PUT", body }).then(
+						async (response) => {
+							this.status = response.status;
+							this.responseText = await response.text();
+							this.onload?.();
+						},
+						() => this.onerror?.(),
+					);
+				}
+			},
+		);
+		return requests;
+	}
+	const streaming = (): SandboxBackend => {
+		const stub = createStubBackend();
+		return {
+			...stub,
+			fileStreams: {
+				available: async () => true,
+				read: async () => Promise.reject(new Error("nothing is downloaded here")),
+				size: async () => 0,
+				write: async (sandboxId, path, body) => {
+					const bytes = new Uint8Array(await new Response(body).arrayBuffer());
+					return { size: (await stub.writeFile(sandboxId, path, bytes)).size };
+				},
+				extractArchive: async () => Promise.reject(new Error("nothing is extracted here")),
+			},
+		};
+	};
+	async function running(backend: SandboxBackend) {
+		const { api, fetchApi } = setup({ backend, publicUrl: "https://elsewhere.test" });
+		const source = await open(fetchApi);
+		const { id } = await source.sandboxes.create({ accountId: await personalAccount(source), kind: "microvm" });
+		await api.service.idle();
+		const sent: number[] = [];
+		const letGo = new AbortController();
+		const put = (path: string, file: Blob, replace = false) =>
+			source.sandboxes.files?.upload?.(id, path, file, {
+				replace,
+				onSent: (bytes) => sent.push(bytes),
+				signal: letGo.signal,
+			}) as Promise<void>;
+		const read = async (path: string) => {
+			const part = await source.sandboxes.files?.read(id, path, { offset: 0, length: 16 });
+			return { size: part?.size, start: new TextDecoder().decode(part?.bytes) };
+		};
+		return { fetchApi, put, read, sent, letGo };
+	}
+	afterEach(() => void vi.unstubAllGlobals());
+
+	it("goes whole, by a signed URL on this page's gateway where it is large, and replaces nothing unless told to", async () => {
+		const { fetchApi, put, read, sent } = await running(streaming());
+		const requests = uploading(fetchApi);
+		const bytes = new Uint8Array([0, 255, 128, 10]);
+		await put("home/user/new folder/small.bin", new Blob([bytes]));
+		expect((await read("home/user/new folder/small.bin")).size).toBe(4);
+		expect(requests).toEqual([]);
+
+		const large = new Blob(["large", new Uint8Array(1024 * 1024)]);
+		await put("home/user/large.bin", large);
+		expect(requests).toEqual(["PUT /v1/file-urls/kfu"]);
+		expect(sent).toEqual([large.size]);
+		expect(await read("home/user/large.bin")).toMatchObject({ size: large.size });
+
+		for (const again of [new Blob(["small"]), new Blob(["other", new Uint8Array(1024 * 1024)])]) {
+			const was = await read("home/user/large.bin");
+			await expect(put("home/user/large.bin", again)).rejects.toBeInstanceOf(FileThereError);
+			expect(await read("home/user/large.bin")).toEqual(was);
+			await put("home/user/large.bin", again, true);
+			expect((await read("home/user/large.bin")).size).toBe(again.size);
+		}
+		// A folder of that name is no file to replace.
+		await expect(put("home/user/new folder", new Blob(["x"]))).rejects.toThrow("is a directory");
+	});
+
+	it("is left to the CLI where it is large and its host, or a proxy on the way, takes no such file", async () => {
+		const large = new Blob([new Uint8Array(1024 * 1024 + 1)]);
+		await expect((await running(createStubBackend())).put("home/user/a", large)).rejects.toBeInstanceOf(
+			FileTooLargeError,
+		);
+		const { put, letGo } = await running(streaming());
+		let answer = async () => new Response("<html>Too large</html>", { status: 413 });
+		uploading(() => answer());
+		await expect(put("home/user/a", large)).rejects.toBeInstanceOf(FileTooLargeError);
+		answer = async () => Response.json({ error: { code: "exhausted", message: "The disk is full" } }, { status: 429 });
+		await expect(put("home/user/a", large)).rejects.toMatchObject({ status: 429, message: "The disk is full" });
+		answer = () => Promise.reject(new TypeError("Failed to fetch"));
+		await expect(put("home/user/a", large)).rejects.toBeInstanceOf(TypeError);
+		answer = () => new Promise<Response>(() => {});
+		const sending = put("home/user/a", large);
+		setTimeout(() => letGo.abort(), 20);
+		await expect(sending).rejects.toMatchObject({ name: "AbortError" });
 	});
 });
 

@@ -133,6 +133,7 @@ and what it leaves to others. Words, rules and sums are in `.ts` files, apart fr
 | Its logs and commands | `sandboxes/sandbox-logs.tsx`, `command-output-view.tsx` | `command-output.ts` |
 | Usage and its graphs | `metrics-dialog.tsx`, `usage-metrics.tsx`, `usage-sparkline.tsx` | `live-usage.ts` |
 | Snapshots and their files | `snapshots/snapshots-page.tsx`, `snapshots/saved-snapshots.tsx`, `sandboxes/sandbox-history.tsx`, `snapshots/snapshot-hosts.tsx`, `snapshots/snapshot-files.tsx`, `sandboxes/sandbox-files.tsx` | `snapshots/snapshot-delete.ts` |
+| Files put in a sandbox | `sandboxes/file-uploads.tsx`, `sandboxes/drop-files.tsx` | `sandboxes/uploads.ts` |
 | Egress: the log, rules and grants | `egress/account-egress-page.tsx`, `egress/account-egress-log.tsx`, `egress/egress-policy.tsx`, `egress/egress-settings.tsx`, `egress/egress-page.tsx`, `egress/egress-log.tsx`, `egress/egress-rules-table.tsx`, `grants-section.tsx` | `egress/egress-overview.ts`, `egress/egress-editor.ts`, `egress/egress-filters.ts`, `egress/egress-rules.ts`, `use-egress-log.ts` |
 | Environments | `environments/environments-page.tsx`, `environments/environment-page.tsx`, `environments/environment-variables.tsx`, `environments/environment-files.tsx`, `environments/environment-repos.tsx` | `egress/egress-rules.ts` |
 | Hosts and pools | `hosts/hosts-page.tsx`, `hosts/hosts-list.tsx`, `hosts/host-row.tsx`, `hosts/host-pools.tsx`, `hosts/pool-picker.tsx`, `hosts/host-add.tsx`, `hosts/host-join.tsx` | `hosts/hosts-read.ts` |

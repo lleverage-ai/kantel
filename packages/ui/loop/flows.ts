@@ -751,6 +751,75 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "files chosen or dropped go into the open folder, and one that is there only once Replace is pressed",
+		story: "compute--sandbox-page--files",
+		run: async (page) => {
+			const row = (path: string) => page.locator(`[data-entry="${path}"]`);
+			const file = (name: string, text: string) => ({ name, mimeType: "text/plain", buffer: Buffer.from(text) });
+			const upload = async (...files: ReturnType<typeof file>[]) => {
+				const chooser = page.waitForEvent("filechooser");
+				await page.getByRole("button", { name: "Upload", exact: true }).press("Enter");
+				await (await chooser).setFiles(files);
+			};
+			await row("home/user/notes.md").waitFor();
+			await upload(file("new.txt", "new"), file("notes.md", "other words"));
+			await row("home/user/new.txt").waitFor();
+			await page.getByText("There's already one in /home/user. Replace it?").waitFor();
+			await row("home/user/notes.md").getByText("412 B").waitFor();
+			await page.getByRole("button", { name: "Replace notes.md" }).press("Enter");
+			await row("home/user/notes.md").getByText("11 B").waitFor();
+			for (const name of ["new.txt", "notes.md"]) await page.getByRole("button", { name: `Dismiss ${name}` }).click();
+			is("the list, once each is dismissed", await page.getByRole("region", { name: "Uploads" }).count(), 0);
+
+			// Dropped on the folder that is open now, which says where they go while they are over it.
+			await row("home/user/app").getByRole("button").click();
+			await row("home/user/app/package.json").waitFor();
+			const dropped = await page.evaluateHandle(() => {
+				const data = new DataTransfer();
+				data.items.add(new File(["a,b"], "data.csv", { type: "text/csv" }));
+				return data;
+			});
+			const over = row("home/user/app/package.json");
+			await over.dispatchEvent("dragenter", { dataTransfer: dropped });
+			await over.dispatchEvent("dragover", { dataTransfer: dropped });
+			await page.getByText("Drop to upload to /home/user/app").waitFor();
+			await over.dispatchEvent("drop", { dataTransfer: dropped });
+			await row("home/user/app/data.csv").waitFor();
+			is("what said where", await page.getByText("Drop to upload to").count(), 0);
+			// Beside it, a drop does nothing: the browser would leave the page to open the file.
+			is(
+				"a near miss is the page's",
+				await page.evaluate(
+					(data) =>
+						document.body.dispatchEvent(
+							new DragEvent("drop", { dataTransfer: data as DataTransfer, bubbles: true, cancelable: true }),
+						),
+					dropped,
+				),
+				false,
+			);
+		},
+	},
+	{
+		name: "an upload goes on while another tab shows, and Cancel lets go of it",
+		story: "compute--sandbox-page--files",
+		run: async (page) => {
+			const chooser = page.waitForEvent("filechooser");
+			await page.getByRole("button", { name: "Upload", exact: true }).click();
+			await (await chooser).setFiles([
+				{ name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("1") },
+				{ name: "two.txt", mimeType: "text/plain", buffer: Buffer.from("2") },
+			]);
+			await page.getByRole("button", { name: "Cancel two.txt" }).press("Enter");
+			is("rows", await page.locator("[data-upload]").count(), 1);
+			await page.getByRole("link", { name: "Overview" }).click();
+			await page.getByRole("link", { name: "Files" }).click();
+			await page.locator('[data-entry="home/user/one.txt"]').waitFor();
+			await page.locator("[data-upload=done]").waitFor();
+			is("one let go of", await page.locator('[data-entry="home/user/two.txt"]').count(), 0);
+		},
+	},
+	{
 		name: "a snapshot's files, which don't change, have no Refresh",
 		story: "compute--sandbox-page--stopped-files",
 		run: async (page) => {
