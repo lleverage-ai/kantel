@@ -189,6 +189,7 @@ export async function accountHostsSide(
 	const relays = createRelays({
 		openPort: (sandboxId, port, sink) => service.sandboxes.openPort(sandboxId, port, sink),
 		access,
+		notRunning,
 	});
 	const grants = createGrants({ portsDomain: config.portsDomain, tickets, access, ports, desktops, accountOf, now });
 	/** Every page over a link held here, bounded together; one `wayTo` let in comes with its passage. */

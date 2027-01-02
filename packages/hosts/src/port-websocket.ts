@@ -46,6 +46,20 @@ export interface PortWebSocket {
 	close(): void;
 }
 
+/**
+ * Raised by `open` when the WebSocket should close with a specific code and reason rather than 1011 (such as 4503 when
+ * an exposed port's sandbox isn't running).
+ */
+export class PortWebSocketCloseError extends Error {
+	readonly code: number;
+	readonly reason: string;
+	constructor(code: number, reason: string) {
+		super(reason);
+		this.code = code;
+		this.reason = reason;
+	}
+}
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 /** A message this big ends the connection: more than any DevTools answer (a full-page screenshot) needs. */
@@ -365,7 +379,10 @@ export function openPortWebSocket(
 			stream = opened;
 			opened.write(encoder.encode(request));
 		},
-		(error: unknown) => finish(1011, error instanceof Error ? error.message : String(error)),
+		(error: unknown) =>
+			error instanceof PortWebSocketCloseError
+				? finish(error.code, error.reason)
+				: finish(1011, error instanceof Error ? error.message : String(error)),
 	);
 
 	return {

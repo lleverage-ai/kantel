@@ -136,13 +136,16 @@ describe("an exposed port's name", () => {
 		const answer = await router.fetch(new Request(url));
 		expect(answer?.status).toBe(503);
 		expect(await answer?.text()).toBe(`${page}\n`);
-		// A WebSocket's close frame gets the first sentence: a close reason holds 123 bytes.
-		expect(await router.upgrade("3000-brave-otter-ab12cd.kantel-ports.test", "/", undefined, {})).toEqual({
-			ok: false,
-			status: 503,
-			reason: first,
-		});
 		expect(asked.every((id) => id === "sbx_1")).toBe(true);
+		// While the port is still listed, a WebSocket upgrade does not pay for a `notRunning` read up front:
+		// as `admit()` does, `notRunning` is only consulted if the port isn't listed or fails to open.
+		const beforeUpgrade = asked.length;
+		expect(await router.upgrade("3000-brave-otter-ab12cd.kantel-ports.test", "/", undefined, {})).toMatchObject({
+			ok: true,
+			sandboxId: "sbx_1",
+			port: 3000,
+		});
+		expect(asked).toHaveLength(beforeUpgrade);
 
 		// A gated port says nothing about its sandbox without its token.
 		const gated = await router.expose("sbx_1", 3001, { public: false, subdomain: "brave-otter-ab12cd" });
@@ -151,14 +154,60 @@ describe("an exposed port's name", () => {
 		expect(asked).toHaveLength(before);
 	});
 
+	it("runs stillAllowed and listed in parallel on a WebSocket upgrade, without calling notRunning", async () => {
+		const events: string[] = [];
+		let releaseAllowed!: () => void;
+		let releaseListed!: () => void;
+		const allowedReady = new Promise<void>((resolve) => {
+			releaseAllowed = resolve;
+		});
+		const listedReady = new Promise<void>((resolve) => {
+			releaseListed = resolve;
+		});
+		let notRunningCalls = 0;
+		const { router } = setup(undefined, {
+			stillAllowed: async () => {
+				events.push("stillAllowed:start");
+				await allowedReady;
+				events.push("stillAllowed:end");
+				return true;
+			},
+			listed: async () => {
+				events.push("listed:start");
+				await listedReady;
+				events.push("listed:end");
+				return true;
+			},
+			notRunning: async () => {
+				notRunningCalls += 1;
+				return undefined;
+			},
+		});
+		await router.expose("sbx_1", 3000, { public: true, subdomain: "brave-otter-ab12cd" });
+		const pending = router.upgrade("3000-brave-otter-ab12cd.kantel-ports.test", "/ws", undefined, {});
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		// Both checks started before either finished.
+		expect(events).toEqual(["stillAllowed:start", "listed:start"]);
+		releaseListed();
+		releaseAllowed();
+		expect(await pending).toMatchObject({ ok: true, sandboxId: "sbx_1", port: 3000 });
+		expect(notRunningCalls).toBe(0);
+	});
+
 	it("still says what became of a sandbox whose ports ended with its machine, to who has the port's token", async () => {
-		const page = "This port's sandbox, web (sbx_1), is in error (it crashed).";
+		const first = "This port's sandbox, web (sbx_1), is in error (it crashed).";
+		const page = `${first} Start it again to resume.`;
 		const { router, opened } = setup(undefined, { notRunning: async () => page, listed: async () => false });
 		const { url } = await router.expose("sbx_1", 3000, { public: false, subdomain: "brave-otter-ab12cd" });
 		const answer = await router.fetch(new Request(url));
 		expect([answer?.status, await answer?.text()]).toEqual([503, `${page}\n`]);
 		const { host, pathname, search } = new URL(url);
-		expect(await router.upgrade(host, pathname + search, undefined, {})).toMatchObject({ status: 503, reason: page });
+		// A WebSocket's close frame gets the first sentence: a close reason holds 123 bytes.
+		expect(await router.upgrade(host, pathname + search, undefined, {})).toEqual({
+			ok: false,
+			status: 503,
+			reason: first,
+		});
 		expect((await router.fetch(new Request(new URL("/", url))))?.status).toBe(401);
 		expect(opened).toEqual([]);
 	});
@@ -166,7 +215,7 @@ describe("an exposed port's name", () => {
 	it("cuts a stopped port's WebSocket refusal to fit a close frame, whatever its sandbox's name", async () => {
 		const name = "レンダーファーム-東京-夜間ビルド-第二";
 		const page = `This port's sandbox, ${name} (sbx_1), is stopped: it went 30 minutes without use (its idle stop). Its disk is kept.`;
-		const { router } = setup(undefined, { notRunning: async () => page });
+		const { router } = setup(undefined, { notRunning: async () => page, listed: async () => false });
 		await router.expose("sbx_1", 3000, { public: true, subdomain: "brave-otter-ab12cd" });
 		const refused = await router.upgrade("3000-brave-otter-ab12cd.kantel-ports.test", "/", undefined, {});
 		expect(refused).toMatchObject({ ok: false, status: 503 });

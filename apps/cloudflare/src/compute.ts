@@ -158,7 +158,7 @@ export const STEADY_CHECK_MS = 60_000;
  * How long after a host connects what was due on it is done (`ComputeService.sweepHost`), with that of every other host
  * that connects meanwhile: the object moving drops them all, and they are all back within seconds.
  */
-const SWEEP_AFTER_CONNECT_MS = 2000;
+export const SWEEP_AFTER_CONNECT_MS = 2000;
 
 /** Which account a sandbox is, which never changes: kept, as every request to an exposed port asks. */
 function accountsOf(sandboxes: ComputeStore["sandboxes"]): (sandboxId: string) => Promise<string> {
@@ -212,6 +212,15 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 			: async (userId: string) =>
 					(await roleOf(systemContext("compute"), { kind: "human", userId }, deploymentOrganisation)) === "admin";
 	const settings = { ...options, now };
+	/** When `runDuties()` is next due in this object; undefined until the first alarm runs (e.g. after a reset). */
+	let dutiesDueAt: number | undefined;
+	const dutyWakeAt =
+		options.wakeAt === undefined
+			? undefined
+			: (at: number) => {
+					if (dutiesDueAt !== undefined && at < dutiesDueAt) dutiesDueAt = at;
+					return options.wakeAt!(at);
+				};
 	const { api, baseImages } = createGatewayApi(settings, {
 		store,
 		backend:
@@ -239,8 +248,8 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 		// periodic polling timer is started; without `wakeAt` (e.g. local in-process tests), an in-process timer runs duties
 		// when due (with optional `hostSweepMs` as its reconcile interval).
 		duties:
-			options.wakeAt !== undefined
-				? { mode: "alarm", wakeAt: options.wakeAt }
+			dutyWakeAt !== undefined
+				? { mode: "alarm", wakeAt: dutyWakeAt }
 				: { mode: "timer", ...(options.hostSweepMs === undefined ? {} : { reconcileMs: options.hostSweepMs }) },
 		deploymentAdmin,
 		// The stub is its members', account hosts on or off: with them on, people outside get in for hosts of their own,
@@ -281,13 +290,13 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 			onConnection(hostId, connected) {
 				if (!connected) {
 					connectedHosts.delete(hostId);
+					returned.delete(hostId);
+					if (returned.size === 0) returnedAt = undefined;
 					lastWentAt = now();
 					return;
 				}
 				connectedHosts.add(hostId);
 				sweepReturned(hostId);
-				// It logs its own failure, and the next connection or write arms it again.
-				void Promise.resolve(options.wakeAt?.(now() + STEADY_CHECK_MS)).catch(() => undefined);
 			},
 			// The readings are exported while they come, with no request coming either.
 			onUsage: () => timers.touchUsage(),
@@ -304,20 +313,34 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 	/** Hosts connected now, and when the last of them to go did. */
 	const connectedHosts = new Set<string>();
 	let lastWentAt = Number.NEGATIVE_INFINITY;
-	/** Hosts that connected since the last pass over those that did, and that pass once it is due or under way. */
+	/** Hosts that connected since the last pass over those that did, and when that pass is due. */
 	const returned = new Set<string>();
+	let returnedAt: number | undefined;
 	let afterConnect: ReturnType<typeof setTimeout> | undefined;
 	let closed = false;
+	const drainReturned = async () => {
+		// One host at a time: each reads its own sandboxes alone. One connecting meanwhile is done in this pass too.
+		for (const id of returned) {
+			if (closed) return;
+			returned.delete(id);
+			await api.service.sweepHost(id).catch(() => undefined);
+		}
+	};
 	const sweepReturned = (hostId: string) => {
 		returned.add(hostId);
-		if (afterConnect !== undefined || closed) return;
-		afterConnect = setTimeout(async () => {
-			// One host at a time: each reads its own sandboxes alone. One connecting meanwhile is done in this pass too.
-			for (const id of returned) {
-				if (closed) return;
-				returned.delete(id);
-				await api.service.sweepHost(id).catch(() => undefined);
+		if (closed) return;
+		if (options.wakeAt !== undefined) {
+			// Persist the 2 s wake on the Durable Object alarm so an eviction or deploy within the window does not
+			// drop it to the 60 s steady check.
+			if (returnedAt === undefined) {
+				returnedAt = now() + SWEEP_AFTER_CONNECT_MS;
+				void Promise.resolve(options.wakeAt(returnedAt)).catch(() => undefined);
 			}
+			return;
+		}
+		if (afterConnect !== undefined) return;
+		afterConnect = setTimeout(async () => {
+			await drainReturned();
 			afterConnect = undefined;
 		}, SWEEP_AFTER_CONNECT_MS);
 	};
@@ -334,11 +357,29 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 			return answer;
 		},
 		async alarm() {
+			let sweptReturned = false;
+			if (returnedAt !== undefined && now() >= returnedAt) {
+				returnedAt = undefined;
+				sweptReturned = true;
+				await drainReturned();
+			}
+			// If this alarm woke solely for returning hosts while `runDuties()` is already known not to be due yet,
+			// avoid a full-deployment sweep and re-arm for the next duty or steady check.
+			if (sweptReturned && dutiesDueAt !== undefined && now() < dutiesDueAt) {
+				const next = Math.min(dutiesDueAt, returnedAt ?? Number.POSITIVE_INFINITY);
+				return Number.isFinite(next) ? next : undefined;
+			}
 			const next = await api.service.runDuties({ settleMs: options.alarmSettleMs ?? ALARM_SETTLE_MS });
 			// For a moment after one goes it is still counted as here (`reconnectWaitMs`), so when it would be lost isn't in
 			// `next` yet.
-			if (connectedHosts.size === 0 && now() - lastWentAt >= 2 * STEADY_CHECK_MS) return next;
-			return Math.min(next ?? Number.POSITIVE_INFINITY, now() + STEADY_CHECK_MS);
+			const steady =
+				connectedHosts.size === 0 && now() - lastWentAt >= 2 * STEADY_CHECK_MS
+					? Number.POSITIVE_INFINITY
+					: now() + STEADY_CHECK_MS;
+			const due = Math.min(next ?? Number.POSITIVE_INFINITY, steady);
+			dutiesDueAt = due;
+			const soonest = Math.min(due, returnedAt ?? Number.POSITIVE_INFINITY);
+			return Number.isFinite(soonest) ? soonest : undefined;
 		},
 		waitingSummaries: () => api.service.waitingSummaries(),
 		async close() {
