@@ -36,7 +36,8 @@ export function createBackendDisks({ hosts, calls, warn }: BackendDisksOptions):
 					diskId,
 					version,
 				},
-				{ hostId, placed },
+				// Later sandboxes start from what this commits, so it is looked at again that this is still the one asked of.
+				{ hostId, placed, waited: true },
 			);
 			return {
 				hostId,

@@ -26,6 +26,7 @@ import { createMemoryRelayStore, migrateRelay } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore, type HostStore, migrateHosts } from "../src/store.ts";
 import { createTunnelTickets } from "../src/tunnel.ts";
+import { heldStore } from "./barrier.ts";
 import { FakeHost, facts } from "./fake-host.ts";
 
 const opened: { close(): void }[] = [];
@@ -586,6 +587,41 @@ describe("gateway replicas", () => {
 		expect(await writing).toBe("The sandbox's host no longer has it");
 		expect(host.parts).toHaveLength(before[1]);
 	});
+
+	it.each([false, true])(
+		"commit a disk only of the sandbox it was asked of (made again meanwhile: %s)",
+		async (again) => {
+			const { hosts, replica, join } = cluster();
+			const { store, hold } = heldStore(hosts);
+			const a = await replica("rep_a", store);
+			const b = await replica("rep_b");
+			const hostId = await join(b.service);
+			const host = new FakeHost(b.service, hostId, [HOST_FEATURES.stickyDisks]);
+			host.connect();
+			await vi.waitFor(() => expect(host.welcomed()).toBe(true));
+			await b.service.sandboxes.create({ tier: "microvm", sandboxId: "sbx-disk" });
+			await a.node.tick();
+			const backend = createHostBackend({
+				hosts: a.service,
+				publicUrl: "https://kantel.test",
+				tickets: createTunnelTickets(createMemoryRelayStore()),
+			});
+			// What its host can do is read between its placement and the send.
+			const at = hold("getHost");
+			const committing = backend.commitStickyDisk("sbx-disk", "dsk_1", "v1").catch((error: Error) => error.message);
+			await at.entered;
+			if (again)
+				await hosts.updatePlacement("sbx-disk", (latest) => ({ ...latest, admission: "adm_next", createdAt: 5 }));
+			at.open();
+			const answer = await committing;
+			const commits = host.calls
+				.filter(({ method }) => method === HostMethods.stickyCommit)
+				.map(({ params }) => params);
+			// What it answers is `backend.test.ts`'s.
+			expect(commits).toEqual(again ? [] : [{ sandboxId: "sbx-disk", diskId: "dsk_1", version: "v1" }]);
+			expect(String(answer).includes("was made again")).toBe(again);
+		},
+	);
 
 	it("follow a host that reconnects to another replica, and the old replica lets its stale connection go", async () => {
 		const { replica, join, store } = cluster();
