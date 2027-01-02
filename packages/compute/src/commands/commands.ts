@@ -38,7 +38,13 @@ export function createCommands(options: CommandsOptions): Commands {
 	/** The commands this gateway is waiting for, and what ends each wait. */
 	const running = new Map<string, AbortController>();
 
-	const ends = createCommandEnds({ store, now, running, wake: (commandId) => follows.wake(commandId) });
+	const ends = createCommandEnds({
+		store,
+		now,
+		work: options.work,
+		running,
+		wake: (commandId) => follows.wake(commandId),
+	});
 	const results = createCommandResults({ ...options, running, ends });
 	const { fetchedCommand, reconciledCommands } = results;
 
@@ -53,7 +59,7 @@ export function createCommands(options: CommandsOptions): Commands {
 		now,
 	});
 
-	const kills = createCommandKills({ ...options, running, ends, results });
+	const kills = createCommandKills({ ...options, ends, results });
 	const runs = createCommandRuns({ ...options, running, ends, results });
 	const views = createCommandViews(options);
 
@@ -67,6 +73,7 @@ export function createCommands(options: CommandsOptions): Commands {
 		reconciledCommands,
 		sendPendingKills: kills.sendPendingKills,
 		killCommandsOf: kills.killCommandsOf,
+		endCommandsOf: kills.endCommandsOf,
 		killDroppedOf: kills.killDroppedOf,
 		stopWaiting,
 	};

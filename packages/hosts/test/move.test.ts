@@ -2276,14 +2276,15 @@ describe("pausing a sandbox keeps its commands running", () => {
 			}
 			return get(id);
 		};
-		// As its call is answered, its sandbox can't be read twice.
+		// It failed, which only its sandbox's record says is its own end. As its call is answered, that can't be read twice.
+		a.exitCode = 3;
 		a.hold = (method) => {
 			if (method === "sandbox.exec") failing = 2;
 			return undefined;
 		};
 		expect(await root.runCommand(sandbox.id, { command: "echo hi" })).toMatchObject({
 			state: "exited",
-			exitCode: 0,
+			exitCode: 3,
 			stdout: "hi\n",
 		});
 		expect(failing).toBe(0);
@@ -2379,6 +2380,7 @@ describe("pausing a sandbox keeps its commands running", () => {
 			if (failing) throw new Error("the store went away");
 			return get(id);
 		};
+		a.exitCode = 3;
 		a.hold = (method) => {
 			if (method === "sandbox.exec") failing = true;
 			return undefined;
