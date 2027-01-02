@@ -110,8 +110,8 @@ type shSandbox struct {
 	typ     string
 	rewrite func(string) string
 	mu      sync.Mutex
-	// commands and written are what it was asked to run and write.
-	commands, written []string
+	// commands, stdins and written are what it was asked to run and write.
+	commands, stdins, written []string
 }
 
 func (s *shSandbox) routes() routes { return s.routesFor("sbx_test1") }
@@ -141,13 +141,20 @@ func (s *shSandbox) routesFor(id string) routes {
 		},
 		"POST /v1/sandboxes/" + id + "/commands": func(c call) any {
 			line := c.Body["command"].(string)
+			stdin, _ := c.Body["stdin"].(string)
 			s.mu.Lock()
 			s.commands = append(s.commands, line)
+			if stdin != "" {
+				s.stdins = append(s.stdins, stdin)
+			}
 			s.mu.Unlock()
 			if s.rewrite != nil {
 				line = s.rewrite(line)
 			}
 			cmd := exec.Command("sh", "-c", line)
+			if stdin != "" {
+				cmd.Stdin = strings.NewReader(stdin)
+			}
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr
 			code := 0
@@ -434,18 +441,60 @@ func TestASyncBringsTheCheckoutToTheWorkingTree(t *testing.T) {
 	missing(t, filepath.Join(sandboxDir, "theirs.ts"))
 	eq(t, "node_modules", read(t, filepath.Join(sandboxDir, "node_modules", "dep", "index.js")), "kept\n")
 	eq(t, "base file", read(t, filepath.Join(sandboxDir, ".kantel-base-sha")), base+"\n")
-	// The patch went up in parts under /tmp, which the sandbox side removed.
-	if len(s.written) == 0 {
-		t.Error("no parts")
+	// A small patch goes inline over exec stdin without uploading temp part files.
+	eq(t, "written", len(s.written), 0)
+	eq(t, "stdins", len(s.stdins), 1)
+	eq(t, "commands", len(s.commands), 2)
+}
+
+func TestSyncFallsBackToPartsForLargePatchOrMissingBase64(t *testing.T) {
+	// 1. A patch whose gzipped size exceeds inlinePatchLimit goes up via WriteFile parts and cleans them up.
+	_, local, sandboxDir, base := repositories(t)
+	// Pseudo-random incompressible bytes so gzip stays above inlinePatchLimit (192 KiB).
+	blob := make([]byte, inlinePatchLimit+32*1024)
+	x := uint64(0x9e3779b97f4a7c15)
+	for i := range blob {
+		x ^= x << 13
+		x ^= x >> 7
+		x ^= x << 17
+		blob[i] = byte(x)
 	}
-	for _, p := range s.written {
+	write(t, filepath.Join(local, "big.bin"), string(blob))
+	large := &shSandbox{}
+	got, err := syncInto(t, large, syncOptions{Top: local, To: sandboxDir, Base: base, DefaultExcludes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(large.written) == 0 {
+		t.Fatal("expected large patch to upload parts via WriteFile")
+	}
+	eq(t, "large stdins", len(large.stdins), 0)
+	for _, p := range large.written {
 		if !regexp.MustCompile(`^/tmp/\.kantel-sync-[0-9a-f]{12}-\d{6}$`).MatchString(p) {
 			t.Errorf("part %q", p)
 		}
 		missing(t, p)
 	}
-	eq(t, "commands", len(s.commands), 2)
+	eq(t, "large tree", gitIn(t, sandboxDir, "write-tree"), got.Tree)
 
+	// 2. When the sandbox lacks base64, even a small patch falls back to WriteFile parts.
+	_, local2, sandboxDir2, base2 := repositories(t)
+	write(t, filepath.Join(local2, "src", "a.ts"), "export const a = 99;\n")
+	noB64 := &shSandbox{rewrite: func(c string) string {
+		return strings.Replace(c, "command -v base64 >/dev/null && echo base64=yes", "false", 1)
+	}}
+	got2, err := syncInto(t, noB64, syncOptions{Top: local2, To: sandboxDir2, Base: base2, DefaultExcludes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(noB64.written) == 0 {
+		t.Fatal("expected fallback to WriteFile parts without base64")
+	}
+	eq(t, "no-base64 stdins", len(noB64.stdins), 0)
+	for _, p := range noB64.written {
+		missing(t, p)
+	}
+	eq(t, "no-base64 tree", gitIn(t, sandboxDir2, "write-tree"), got2.Tree)
 }
 
 func TestASyncWithNothingNewSendsNothing(t *testing.T) {
@@ -492,7 +541,9 @@ func TestSyncsIntoOneCheckoutTakeTurns(t *testing.T) {
 	write(t, filepath.Join(local, "mine.ts"), "1\n")
 	write(t, filepath.Join(other, "theirs.ts"), "2\n")
 	// Each sync's apply waits a moment after its reset, so without the lock both resets come before either apply.
-	slow := &shSandbox{rewrite: func(c string) string { return strings.Replace(c, "cat /tmp/", "sleep 0.5; cat /tmp/", 1) }}
+	slow := &shSandbox{rewrite: func(c string) string {
+		return strings.Replace(c, "base64 -d | gzip -dc >", "sleep 0.5; base64 -d | gzip -dc >", 1)
+	}}
 	o := syncOptions{To: sandboxDir, Base: base, DefaultExcludes: true}
 	var mine, theirs *synced
 	var wg sync.WaitGroup
@@ -678,7 +729,7 @@ func TestSendingThePatchStopsAfterAFailedPart(t *testing.T) {
 }
 
 func TestTheSandboxSide(t *testing.T) {
-	script := applyScript("/home/user/my app", strings.Repeat("b", 40), strings.Repeat("t", 40), "/tmp/.kantel-sync-abc-*", "/tmp/.kantel-sync-abc.patch")
+	script := applyScript("/home/user/my app", strings.Repeat("b", 40), strings.Repeat("t", 40), "/tmp/.kantel-sync-abc-*", "/tmp/.kantel-sync-abc.patch", false)
 	contains(t, "cd", script, "cd '/home/user/my app' || exit 1; ")
 	contains(t, "no lock", script, "command -v flock >/dev/null || { rm -f /tmp/.kantel-sync-abc-* /tmp/.kantel-sync-abc.patch; exit 47; }")
 	contains(t, "busy", script, "flock -w 300 9 || { rm -f /tmp/.kantel-sync-abc-* /tmp/.kantel-sync-abc.patch; exit 46; }")
@@ -686,6 +737,12 @@ func TestTheSandboxSide(t *testing.T) {
 	contains(t, "apply", script, "cat /tmp/.kantel-sync-abc-* | gzip -dc > /tmp/.kantel-sync-abc.patch && git apply --index --whitespace=nowarn /tmp/.kantel-sync-abc.patch")
 	contains(t, "tree", script, `[ "$t" = `+strings.Repeat("t", 40)+` ]`)
 	eq(t, "clean-ups", strings.Count(script, "rm -f /tmp/.kantel-sync-abc-* /tmp/.kantel-sync-abc.patch"), 6)
+
+	inlineScript := applyScript("/home/user/my app", strings.Repeat("b", 40), strings.Repeat("t", 40), "", "/tmp/.kantel-sync-abc.patch", true)
+	contains(t, "inline apply", inlineScript, "base64 -d | gzip -dc > /tmp/.kantel-sync-abc.patch && git apply --index --whitespace=nowarn /tmp/.kantel-sync-abc.patch")
+	if strings.Contains(inlineScript, "cat /tmp/") {
+		t.Errorf("inline script should not read part files: %s", inlineScript)
+	}
 }
 
 // The command itself, as the TS CLI's tests run it.
