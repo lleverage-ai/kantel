@@ -2,7 +2,8 @@
 import { describe, expect, it } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
 import { portNotRunningText } from "../src/not-running.ts";
-import type { StoredSandbox } from "../src/store.ts";
+import { SHARED_HOSTS_REFUSED } from "../src/sandbox-access.ts";
+import { createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
 
@@ -140,6 +141,85 @@ describe("calls on a sandbox that isn't running", () => {
 		// Not `details.reason`, which the SDK reads as a placement's.
 		expect(refused.details).not.toHaveProperty("reason");
 		expect(refused.details?.hint).toContain(`kantel resume ${sandbox.id}`);
+	});
+
+	it("shares one boot poll across concurrent waiters and wakes immediately on relayed lifecycle changes", async () => {
+		const raw = createMemoryStore();
+		let gets = 0;
+		const store = {
+			...raw,
+			sandboxes: {
+				...raw.sandboxes,
+				async get(id: string) {
+					gets++;
+					return raw.sandboxes.get(id);
+				},
+			},
+		};
+		let receiveRemote:
+			| ((change: { sandboxId: string; accountId: string; state: "running"; at: number }) => void)
+			| undefined;
+		const { tom } = setup(createStubBackend(), {
+			store,
+			startPollMs: 5_000,
+			liveRelay: {
+				send() {},
+				start(receive) {
+					receiveRemote = receive;
+				},
+				stop() {},
+			},
+		});
+		const sandbox = await tom.createSandbox({ wait: true });
+		const running = await raw.sandboxes.get(sandbox.id);
+		if (running === undefined) throw new Error("No record");
+		await raw.sandboxes.put({ ...running, state: "starting" });
+
+		// 10 callers wait on the same starting sandbox with a 5s poll timer; a relayed change wakes all 10 at once
+		// with only a single shared poll read during the wait.
+		gets = 0;
+		const startedAt = Date.now();
+		setTimeout(() => {
+			void raw.sandboxes.put(running).then(() => {
+				receiveRemote?.({ sandboxId: sandbox.id, accountId: running.accountId, state: "running", at: Date.now() });
+			});
+		}, 30);
+		const results = await Promise.all(Array.from({ length: 10 }, () => tom.listFiles(sandbox.id)));
+		expect(results).toHaveLength(10);
+		expect(Date.now() - startedAt).toBeLessThan(1_000);
+		// 10 initial `sandboxFor` reads + 1 shared poll read on wake (not 10 + 10).
+		expect(gets).toBe(11);
+	});
+
+	it("still enforces each waiter's own access when a shared boot lands on a shared host", async () => {
+		const raw = createMemoryStore();
+		const { tom, ann } = setup(createStubBackend(), {
+			store: raw,
+			startPollMs: 15,
+			sharedHosts: async (userId) => userId !== "usr_ann",
+		});
+		const org = await tom.createOrganisation({ name: "Shared" });
+		await ann.listAccounts();
+		await raw.members.put({
+			id: `${org.id}:usr_ann`,
+			accountId: org.id,
+			userId: "usr_ann",
+			role: "member",
+			joinedAt: Date.now(),
+		});
+
+		const sandbox = await tom.createSandbox({ account: org.id, visibility: "organisation", wait: true });
+		const running = await raw.sandboxes.get(sandbox.id);
+		if (running === undefined) throw new Error("No record");
+		// Starting with no host yet so both Tom and Ann enter the shared boot wait.
+		const { hostId: _unplaced, ...withoutHost } = running;
+		await raw.sandboxes.put({ ...withoutHost, state: "starting" });
+
+		setTimeout(() => void raw.sandboxes.put(running), 45);
+		const [toms, anns] = await Promise.all([tom.listFiles(sandbox.id), failure(ann.listFiles(sandbox.id))]);
+		expect(toms.items).toBeDefined();
+		expect(anns.code).toBe("forbidden");
+		expect(anns.message).toBe(SHARED_HOSTS_REFUSED);
 	});
 });
 
