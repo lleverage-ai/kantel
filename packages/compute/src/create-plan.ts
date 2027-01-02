@@ -164,7 +164,7 @@ export interface CreatePlansOptions {
 	readonly now: () => number;
 	readonly hosts: Pick<
 		HostRegistry,
-		| "ensureHosts"
+		| "ensureAccountHosts"
 		| "hostsAskedFor"
 		| "keptPool"
 		| "mayKnowHost"
@@ -221,7 +221,7 @@ function refuseSharedPersonal(
 export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 	const { store, backend, now, mounts } = options;
 	const {
-		ensureHosts,
+		ensureAccountHosts,
 		hostsAskedFor,
 		keptPool,
 		mayKnowHost,
@@ -239,9 +239,13 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 	const { resolved } = options.egress;
 
 	/** The backend's hosts are read once, for the checks and the host records alike, and all of it in one round trip. */
-	async function readFleet(principal: Principal): Promise<Fleet> {
+	async function readFleet(principal: Principal, accountId: string): Promise<Fleet> {
 		const read = backend.capabilities();
-		const [capabilities, hosts, shared] = await Promise.all([read, ensureHosts(read), mayShare(principal)]);
+		const [capabilities, hosts, shared] = await Promise.all([
+			read,
+			ensureAccountHosts(accountId, { includeShared: true, read }),
+			mayShare(principal),
+		]);
 		return { capabilities, hosts, shared };
 	}
 
@@ -529,7 +533,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		const { account } = acting;
 		let reading: Promise<Fleet> | undefined;
 		const readOnce = () => {
-			reading ??= readFleet(principal);
+			reading ??= readFleet(principal, account.id);
 			return reading;
 		};
 		const origin = await originOf(principal, acting, body);
@@ -665,7 +669,7 @@ export function createCreatePlans(options: CreatePlansOptions): CreatePlans {
 		if (type === "isolate" && body.size !== undefined) throw new KantelError("invalid", "Isolates have no size");
 		const [account, { capabilities, hosts, shared }] = await Promise.all([
 			store.accounts.get(source.accountId),
-			readFleet(principal),
+			readFleet(principal, source.accountId),
 		]);
 		refuseSharedPersonal(account, body.visibility);
 		// Their pool: from a snapshot, the snapshot's (refused where its host has since gone to another), else the

@@ -19,7 +19,7 @@ import { createPlacementPools, type PlacementPools, type PlacementPoolsOptions }
 /** What its parts need besides each other. */
 export type HostRegistryOptions = { readonly store: ComputeStore } & HostRefreshOptions &
 	HostPoolMovesOptions &
-	Omit<HostAccessOptions, "ensureHosts"> &
+	Omit<HostAccessOptions, "ensureHost"> &
 	Omit<PlacementPoolsOptions, "poolsRead"> &
 	Omit<HostEligibilityOptions, "ensureHosts" | "pinnableHost" | "placementPool">;
 
@@ -33,8 +33,8 @@ export interface HostRegistry
 
 export function createHostRegistry(options: HostRegistryOptions): HostRegistry {
 	const { poolsRead, ...refresh } = createHostRefresh(options);
-	const { ensureHosts } = refresh;
-	const access = createHostAccess({ ...options, ensureHosts });
+	const { ensureHost, ensureHosts } = refresh;
+	const access = createHostAccess({ ...options, ensureHost });
 	const { pinnableHost } = access;
 	const placementPools = createPlacementPools({ ...options, poolsRead });
 	const { placementPool } = placementPools;

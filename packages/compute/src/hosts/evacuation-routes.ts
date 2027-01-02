@@ -57,9 +57,17 @@ export function createEvacuationHandlers(options: EvacuationRoutesOptions): Evac
 		everyName: boolean,
 		role?: MemberRole,
 	): Promise<computeSchema.HostEvacuation> {
+		const neededIds = evacuation.sandboxes
+			.filter((item) => item.state === "moving" || !everyName)
+			.map((item) => item.sandboxId);
+		const records = new Map(
+			neededIds.length === 0
+				? []
+				: (await store.sandboxes.list(undefined, { id: neededIds })).map((sandbox) => [sandbox.id, sandbox]),
+		);
 		const sandboxes = await Promise.all(
 			evacuation.sandboxes.map(async (item): Promise<computeSchema.HostEvacuationSandbox> => {
-				const record = item.state === "moving" || !everyName ? await store.sandboxes.get(item.sandboxId) : undefined;
+				const record = item.state === "moving" || !everyName ? records.get(item.sandboxId) : undefined;
 				const phase = item.state === "moving" ? record?.moving?.phase : undefined;
 				// Its record as it is now, deleted or not; only one gone altogether is judged as it was, and never to a key
 				// held to some sandboxes.
