@@ -152,6 +152,24 @@ export const RunUnanswered: Story = () => <Scenario change={losingFirst} />;
 export const RunUnansweredMobile: Story = () => <Scenario narrow change={losingFirst} />;
 RunUnansweredMobile.meta = { width: 390 };
 
+/** Each line's first run never finishes starting, and Kantel can't say whether it did: it isn't run again unasked. */
+export const RunUnknowable: Story = () => (
+	<Scenario
+		change={(source) => {
+			const held = new Set<string>();
+			return {
+				...source,
+				runCommand: (id, line, key) => {
+					if (held.has(line.command)) return source.runCommand?.(id, line, key) as Promise<SandboxCommand>;
+					held.add(line.command);
+					const said = new Error("Kantel didn't finish starting it, and it may have run.");
+					return Promise.reject(Object.assign(said, { status: 409, details: { idempotencyKey: "held" } }));
+				},
+			};
+		}}
+	/>
+);
+
 /** Someone else's starts just before one run from here does, and is there with the next read of what is new. */
 export const RunBetween: Story = () => (
 	<Scenario

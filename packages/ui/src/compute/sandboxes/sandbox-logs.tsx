@@ -228,7 +228,7 @@ export function SandboxLogs({
 		// With its folder, as the Run box sends it, so that a run unanswered from there is known here as the same one.
 		const line = { command: command.command, cwd: command.cwd ?? home };
 		if (runs.canRepeat(command, home)) return void start(line, command.id);
-		runs.fill(line, home);
+		runs.fill(command, home);
 		box.current?.focus();
 	};
 	// Not while it is being told: until its host answers, it is always so.

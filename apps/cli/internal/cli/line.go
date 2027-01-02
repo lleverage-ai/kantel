@@ -99,6 +99,9 @@ func withoutKeys(text string) string { return aKey.ReplaceAllString(text, "${1}_
 // cursor end with some.
 var assignment = regexp.MustCompile(`^[^=/]+=`)
 
+// IsAssignment is whether text is NAME=value, whose value may be a secret.
+func IsAssignment(text string) bool { return assignment.MatchString(text) }
+
 // withoutValue is text with no value of NAME=value in it, nor a key.
 func withoutValue(text string) string {
 	if name := assignment.FindString(text); strings.Trim(text[len(name):], "=") != "" && name != "" {
