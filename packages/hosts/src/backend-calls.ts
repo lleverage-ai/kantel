@@ -25,8 +25,8 @@ export interface BackendCalls {
 	tierOf(sandboxId: string, signal?: AbortSignal): Promise<{ tier: SandboxTier; hostId: string }>;
 	/** What the host reports doing beyond protocol 1 (`HOST_FEATURES`). */
 	featuresOf(hostId: string): Promise<readonly string[]>;
-	/** The host the sandbox is placed on now, if any. */
-	placedOn(sandboxId: string): Promise<string | undefined>;
+	/** Where the sandbox is placed now, if anywhere. */
+	placedOn(sandboxId: string): Promise<ReturnType<typeof hostOfPlacement>>;
 }
 
 /**
@@ -91,8 +91,8 @@ export function createBackendCalls({
 		(await hosts.get(hostId, { allocations: false })).features;
 
 	/** The host the sandbox is placed on now, if any. */
-	const placedOn = async (sandboxId: string): Promise<string | undefined> =>
-		(await hosts.sandboxes.placement(sandboxId).catch(() => undefined))?.hostId;
+	const placedOn = async (sandboxId: string) =>
+		hostOfPlacement(await hosts.sandboxes.placement(sandboxId).catch(() => undefined));
 
 	return { call, tierOf, featuresOf, placedOn };
 }

@@ -28,7 +28,7 @@ afterEach(async () => {
 	for (const close of closers.splice(0).reverse()) await close();
 });
 
-async function setup() {
+async function setup(...features: readonly string[]) {
 	const memory = createMemoryStore();
 	/** How many of the next writes of a sandbox's record fail. */
 	const failing = { writes: 0 };
@@ -86,6 +86,7 @@ async function setup() {
 		HOST_FEATURES.egressPolicy,
 		HOST_FEATURES.guestHealth,
 		HOST_FEATURES.exitStamps,
+		...features,
 	]);
 	host.connect();
 	await vi.waitFor(() => expect(host.welcomed()).toBe(true));
@@ -287,6 +288,20 @@ describe("a sandbox its host no longer has", () => {
 		await connectsWith(held);
 		expect((await routed.exec(id, run)).exitCode).toBe(0);
 		expect(JSON.stringify(host.calls.at(-1))).toContain(ENV.TOKEN);
+	});
+
+	it("isn't asked about a command it was running, which ends as one its host no longer knows", async () => {
+		const { root, host, failing, connectsWith, id } = await setup(HOST_FEATURES.execControl);
+		host.hold = (method) => (method === HostMethods.execGet ? new Promise<void>(() => undefined) : undefined);
+		const { id: commandId } = await root.runCommand(id, { command: "sleep 60", detached: true });
+		const polls = () => host.calls.filter(({ method }) => method === HostMethods.execGet).length;
+		await vi.waitFor(() => expect(polls()).toBeGreaterThan(0));
+		// What is running is said to run still, as that couldn't be recorded yet.
+		failing.writes = 1;
+		const before = polls();
+		await connectsWith();
+		await vi.waitFor(async () => expect((await root.getCommand(id, commandId)).state).not.toBe("running"));
+		expect(polls()).toBe(before);
 	});
 
 	it("is sent nothing for it by a call that waited for the host to be back, and that is sent where it has it", async () => {
