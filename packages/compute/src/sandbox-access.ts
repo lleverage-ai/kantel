@@ -25,6 +25,7 @@ import {
 	UnauthenticatedError,
 } from "./auth.ts";
 import type { HostRegistry } from "./hosts/host-registry.ts";
+import type { LiveFeed } from "./live.ts";
 import { withSources } from "./next-step.ts";
 import { delay, sandboxNotRunning, sandboxUnresponsive } from "./not-running.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
@@ -61,6 +62,8 @@ export interface SandboxAccessOptions {
 	readonly records: Pick<SandboxRecords, "mustGetSandbox">;
 	readonly hosts: Pick<HostRegistry, "mayShare" | "requireHostReachable">;
 	readonly activity: Pick<Activity, "noteActivity">;
+	/** Wakes shared boot waiters as soon as a lifecycle change lands here or through the relay. */
+	readonly live?: Pick<LiveFeed, "position" | "watch">;
 }
 
 export interface SandboxAccess {
@@ -121,11 +124,123 @@ export interface SandboxAccess {
 }
 
 export function createSandboxAccess(options: SandboxAccessOptions): SandboxAccess {
-	const { store, now, apiBasePath, startHoldMs, startPollMs } = options;
+	const { store, now, apiBasePath, startHoldMs, startPollMs, live } = options;
 	const { pending, settledOn } = options.work;
 	const { mustGetSandbox } = options.records;
 	const { mayShare, requireHostReachable } = options.hosts;
 	const { noteActivity } = options.activity;
+
+	/**
+	 * One shared start poller per sandbox on this gateway: concurrent callers waiting on the same boot share a single
+	 * `store.sandboxes.get` per wake or poll tick, woken immediately by local/relayed lifecycle events (`live`) and
+	 * queued work (`pending`), while each waiter keeps its own `startHoldMs` deadline and runs its own access checks.
+	 */
+	interface StartWait {
+		waiters: number;
+		version: number;
+		latest?: StoredSandbox;
+		error?: unknown;
+		done: boolean;
+		readonly notify: Set<() => void>;
+		release(): void;
+	}
+	const startWaits = new Map<string, StartWait>();
+
+	function acquireStartWait(sandboxId: string, accountId: string): StartWait {
+		const existing = startWaits.get(sandboxId);
+		if (existing !== undefined && !existing.done) {
+			existing.waiters++;
+			return existing;
+		}
+		const notify = new Set<() => void>();
+		let stopped = false;
+		let dirty = false;
+		let wakePoll: (() => void) | undefined;
+		let pollTimer: ReturnType<typeof delay> | undefined;
+		const poke = () => {
+			dirty = true;
+			const wake = wakePoll;
+			wakePoll = undefined;
+			wake?.();
+		};
+		const wakeWaiters = () => {
+			for (const resolve of [...notify]) resolve();
+		};
+		const stopWatch = live?.watch(
+			accountId,
+			{
+				change: ({ change }) => {
+					if (change.sandboxId === sandboxId) poke();
+				},
+				resync: poke,
+				close: poke,
+			},
+			live.position(),
+		).stop;
+		const wait: StartWait = {
+			waiters: 1,
+			version: 0,
+			done: false,
+			notify,
+			release() {
+				wait.waiters--;
+				if (wait.waiters <= 0) finish();
+			},
+		};
+		const finish = () => {
+			if (wait.done) return;
+			wait.done = true;
+			stopped = true;
+			pollTimer?.cancel();
+			pollTimer = undefined;
+			stopWatch?.();
+			if (startWaits.get(sandboxId) === wait) startWaits.delete(sandboxId);
+			poke();
+			wakeWaiters();
+		};
+		startWaits.set(sandboxId, wait);
+		void (async () => {
+			/** The work queued here whose end is listened for: once each, as it may be listed still when it has ended. */
+			let heardWork: Promise<unknown> | undefined;
+			try {
+				while (!stopped) {
+					const work = pending.get(sandboxId);
+					if (work !== undefined && work !== heardWork) {
+						heardWork = work;
+						// A wake as any other, so one that comes during a read has it read again.
+						void work.catch(() => undefined).then(poke);
+					}
+					if (!dirty) {
+						const heard = new Promise<void>((resolve) => {
+							wakePoll = resolve;
+						});
+						pollTimer = delay(startPollMs);
+						await Promise.race([heard, pollTimer.done]);
+						pollTimer.cancel();
+						pollTimer = undefined;
+						wakePoll = undefined;
+					}
+					if (stopped) return;
+					dirty = false;
+					const next = await mustGetSandbox(sandboxId);
+					if (stopped) return;
+					wait.latest = next;
+					wait.version++;
+					if (next.state !== "starting") {
+						finish();
+						return;
+					}
+					wakeWaiters();
+				}
+			} catch (error) {
+				if (stopped) return;
+				wait.error = error;
+				wait.version++;
+				finish();
+			}
+		})();
+		return wait;
+	}
 	/**
 	 * Whom each sandbox, as a call read it, was let use for its host being an account's own (`refuseShared`): the very
 	 * record its call has checked needn't have its host read again. One read again is checked again, unless its reader
@@ -464,10 +579,18 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		// With work queued on it here, it may have changed since: read again, as what is queued may be a move to go on under.
 		let latest = pending.has(sandboxId) ? await mustGetSandbox(sandboxId) : read;
 		let held = false;
+		let wakeSelf: (() => void) | undefined;
 		const hold = delay(startHoldMs);
-		const holdOver = hold.done.then(() => {
+		void hold.done.then(() => {
 			held = true;
+			wakeSelf?.();
 		});
+		let wait: StartWait | undefined;
+		let seenVersion = 0;
+		const dropWait = () => {
+			wait?.release();
+			wait = undefined;
+		};
 		try {
 			for (;;) {
 				// Its host isn't connected: refused at once, before waiting for its start (a placed sandbox starting again on a
@@ -478,6 +601,7 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 					await requireHostReachable(latest);
 				}
 				if (latest.state !== "starting") {
+					dropWait();
 					// As before: whatever is queued on it (a stop, a fork of it) ends first, however long that takes. With
 					// nothing queued on it here, `latest` is already fresh, authorised and host-checked; a running sandbox's
 					// move, whose first copy is made as it runs on, is also used as it is until its move stops it.
@@ -508,15 +632,52 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 					const [told = sandbox] = await withSources(store.snapshots, [sandbox]);
 					throw sandboxNotRunning(told, apiBasePath);
 				}
+				// Consume any unread publication on this wait (including a terminal snapshot or error published while
+				// awaiting `authorise` or `requireHostReachable`) before checking hold expiry or replacing a finished wait.
+				if (wait !== undefined && wait.version !== seenVersion) {
+					seenVersion = wait.version;
+					if (wait.error !== undefined) throw wait.error;
+					// Once its own hold is over, one starting still is no news: others' go on, and would put its end off for good.
+					if (wait.latest !== undefined && !(held && wait.latest.state === "starting")) {
+						latest = wait.latest;
+						continue;
+					}
+				}
 				if (held) throw sandboxNotRunning(latest, apiBasePath, startHoldMs);
-				// Its start's own work, when this gateway carries it out; never a tight loop on the store when it doesn't.
-				const work = pending.get(sandboxId);
-				const poll = delay(startPollMs);
-				await Promise.race([...(work === undefined ? [] : [work]), poll.done, holdOver]);
-				poll.cancel();
-				latest = await mustGetSandbox(sandboxId);
+				// Share one start poller per sandbox on this gateway, woken by lifecycle events and queued work.
+				if (wait === undefined || wait.done) {
+					wait?.release();
+					wait = acquireStartWait(sandboxId, latest.accountId);
+					seenVersion = 0;
+					if (wait.version !== seenVersion) {
+						seenVersion = wait.version;
+						if (wait.error !== undefined) throw wait.error;
+						if (wait.latest !== undefined) {
+							latest = wait.latest;
+							continue;
+						}
+					}
+				}
+				const currentWait = wait;
+				if (currentWait.version === seenVersion && !currentWait.done && !held) {
+					await new Promise<void>((resolve) => {
+						const onWake = () => {
+							currentWait.notify.delete(onWake);
+							if (wakeSelf === onWake) wakeSelf = undefined;
+							resolve();
+						};
+						wakeSelf = onWake;
+						currentWait.notify.add(onWake);
+					});
+				}
+				if (currentWait.version !== seenVersion) {
+					seenVersion = currentWait.version;
+					if (currentWait.error !== undefined) throw currentWait.error;
+					if (currentWait.latest !== undefined) latest = currentWait.latest;
+				}
 			}
 		} finally {
+			dropWait();
 			hold.cancel();
 		}
 	}

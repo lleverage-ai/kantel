@@ -72,24 +72,29 @@ function savedSnapshotOf(snapshot: Snapshot, sandboxName: string): UiSavedSnapsh
 export function snapshotsSource({ api, sandboxNames }: Context): SnapshotsSource {
 	return {
 		saved: async (accountId, show) => {
-			const names = new Map<string, string>();
-			const view = (snapshot: Snapshot) =>
-				savedSnapshotOf(snapshot, snapshot.sandboxName ?? names.get(snapshot.sandboxId ?? "") ?? "");
-			const read: Snapshot[] = [];
-			await allPages(
+			const view = (snapshot: Snapshot) => savedSnapshotOf(snapshot, snapshot.sandboxName ?? "");
+			const shown: UiSavedSnapshot[] = [];
+			let firstShown = false;
+			const read = await allPages(
 				(cursor) => api.listSnapshots({ account: accountId, kind: "saved", limit: LIST_PAGE, ...after(cursor) }),
-				(page) => {
-					read.push(...page);
-					show?.(read.map(view));
+				(page, more) => {
+					for (const snapshot of page) shown.push(view(snapshot));
+					if (more && !firstShown) {
+						firstShown = true;
+						show?.([...shown]);
+					}
 				},
 			);
 			// A gateway from before the list named their sandboxes: each is asked for its name, a few at a time, with the
 			// snapshots on screen. One whose name can't be had does without.
-			const unnamed = new Set(
-				read.flatMap(({ sandboxId, sandboxName }) =>
-					sandboxId === undefined || sandboxName !== undefined ? [] : [sandboxId],
-				),
-			).values();
+			const unnamedIds = new Set<string>();
+			for (const { sandboxId, sandboxName } of read) {
+				if (sandboxId !== undefined && sandboxName === undefined) unnamedIds.add(sandboxId);
+			}
+			if (unnamedIds.size === 0) return shown;
+			show?.([...shown]);
+			const names = new Map<string, string>();
+			const unnamed = unnamedIds.values();
 			const ask = async () => {
 				for (const id of unnamed) {
 					const sandbox = await api.getSandbox(id).catch(() => undefined);
@@ -97,7 +102,15 @@ export function snapshotsSource({ api, sandboxNames }: Context): SnapshotsSource
 				}
 			};
 			await Promise.all(Array.from({ length: NAMES_AT_ONCE }, ask));
-			return read.map(view);
+			if (names.size === 0) return shown;
+			return shown.map((entry, index) => {
+				const snapshot = read[index];
+				if (snapshot === undefined || snapshot.sandboxName !== undefined || snapshot.sandboxId === undefined) {
+					return entry;
+				}
+				const sandboxName = names.get(snapshot.sandboxId);
+				return sandboxName === undefined ? entry : { ...entry, sandboxName };
+			});
 		},
 		survivor: async ({ id, accountId, hostId }) => {
 			// Newest first.

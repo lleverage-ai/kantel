@@ -148,13 +148,19 @@ func TestAnotherHostsVMInAContainerIsLeftAlone(t *testing.T) {
 			over := make(chan struct{})
 			go func() { defer close(over); _ = cmd.Wait() }()
 			t.Cleanup(func() { _ = cmd.Process.Kill(); <-over })
+			// unshare starts its child before it knows that it may have the namespace, so that can end at any of these waits.
+			wait := func(what string, done func() bool) {
+				until(t, what, func() bool {
+					select {
+					case <-over:
+						t.Skip("no PID namespace of our own")
+					default:
+					}
+					return done()
+				})
+			}
 			pid := 0
-			until(t, "the VM's start", func() bool {
-				select {
-				case <-over:
-					t.Skip("no PID namespace of our own")
-				default:
-				}
+			wait("the VM's start", func() bool {
 				pid = cmd.Process.Pid
 				for range c.inside + 1 {
 					pid = child(pid)
@@ -168,9 +174,9 @@ func TestAnotherHostsVMInAContainerIsLeftAlone(t *testing.T) {
 					return strings.Contains(string(raw), says)
 				})
 			}
-			until(t, "the VM's arguments", func() bool { return threads("cmdline", "--api-sock") })
+			wait("the VM's arguments", func() bool { return threads("cmdline", "--api-sock") })
 			if strings.Contains(c.script, self) {
-				until(t, "its first thread's end", func() bool { return threads("stat", ") Z ") })
+				wait("its first thread's end", func() bool { return threads("stat", ") Z ") })
 			}
 			if left := processes(t, root).In(dir); len(left) != c.found {
 				t.Errorf("found %d by its directory, not %d", len(left), c.found)

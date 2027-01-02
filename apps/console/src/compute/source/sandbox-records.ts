@@ -76,12 +76,17 @@ export async function learnNames(
 	accountId: string,
 	sandboxes: readonly Sandbox[],
 	waiting?: () => void,
+	signal?: AbortSignal,
 ): Promise<void> {
+	if (signal?.aborted) return;
 	const { api, environmentNames, bucketSources, unnamed } = context;
+	const requestOptions = signal === undefined ? {} : { signal };
 	const learn = async (ids: readonly string[], known: ReadonlyMap<string, unknown>, read: () => Promise<void>) => {
+		if (signal?.aborted) return;
 		const unknown = ids.filter((id) => !known.has(id) && !unnamed.has(id));
 		if (unknown.length === 0) return;
 		waiting?.();
+		if (signal?.aborted) return;
 		try {
 			await read();
 		} catch (caught) {
@@ -92,7 +97,7 @@ export async function learnNames(
 	};
 	await Promise.all([
 		learn(sandboxes.flatMap(environmentIdsOf), environmentNames, async () => {
-			for (const { id, name } of (await api.listEnvironments({ account: accountId })).items)
+			for (const { id, name } of (await api.listEnvironments({ account: accountId }, requestOptions)).items)
 				environmentNames.set(id, name);
 		}),
 		learn(
@@ -101,7 +106,8 @@ export async function learnNames(
 				.flatMap(({ source }) => (source.kind === "bundle" ? [] : [source.bucketSourceId])),
 			bucketSources,
 			async () => {
-				for (const { id, name, bucket } of (await api.listBucketSources({ account: accountId })).items) {
+				for (const { id, name, bucket } of (await api.listBucketSources({ account: accountId }, requestOptions))
+					.items) {
 					bucketSources.set(id, { name, bucket });
 				}
 			},
