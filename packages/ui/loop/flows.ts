@@ -854,7 +854,17 @@ const FLOWS: readonly Flow[] = [
 				.locator("xpath=following-sibling::tr[1]")
 				.getByText("In /home/user/app")
 				.waitFor();
-			is("the draft", await page.getByRole("textbox", { name: "Run a command" }).inputValue(), "half typed");
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			is("the draft", await field.inputValue(), "half typed");
+			// The same words for another folder are another command, and stay too.
+			await field.fill("npm ci --loglevel verbose");
+			await again.first().click();
+			await settles(
+				"its rows",
+				() => page.getByRole("button", { name: "npm ci --loglevel verbose", exact: true }).count(),
+				3,
+			);
+			is("the draft for another folder", await field.inputValue(), "npm ci --loglevel verbose");
 		},
 	},
 	{
@@ -884,6 +894,18 @@ const FLOWS: readonly Flow[] = [
 			await field.press("Enter");
 			await settles("the field", () => field.inputValue(), "");
 			is("it ran once too", await row("make clean").count(), 1);
+			// So is its row's Run again, however its folder was typed.
+			const folder = page.getByRole("textbox", { name: "Folder" });
+			await folder.fill("app/../app/.");
+			await field.fill("make dist");
+			await field.press("Enter");
+			await page.getByText("make dist may have started").waitFor();
+			const again = page.getByRole("button", { name: "Run make dist again" });
+			await row("make dist").waitFor({ timeout: 12_000 });
+			await row("make dist").click();
+			await again.click();
+			await page.getByText("make dist may have started").waitFor({ state: "detached" });
+			is("it ran once as well", await row("make dist").count(), 1);
 			// And one after it is answered is one more.
 			await field.fill("make clean");
 			await field.press("Enter");
@@ -1226,8 +1248,14 @@ const FLOWS: readonly Flow[] = [
 			await row.getByText("Killed").waitFor();
 			await again.click();
 			await notice.waitFor();
+			// It may still run, so it isn't offered to be run beside itself until it is stopped.
+			const rerun = page.getByRole("button", { name: "Run npm run dev again" });
+			await row.getByRole("button", { name: "npm run dev", exact: true }).click();
+			await page.getByText("In /home/user/app").first().waitFor();
+			is("Run again while it may run", await rerun.count(), 0);
 			await stop.click();
 			await stop.waitFor({ state: "detached" });
+			await rerun.waitFor();
 			is("notices once it is told", await notice.count(), 0);
 			await again.click();
 			await row.getByText("Killed").waitFor();

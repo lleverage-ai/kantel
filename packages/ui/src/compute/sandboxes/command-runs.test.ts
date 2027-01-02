@@ -94,8 +94,12 @@ it.each([
 	[" ~ ", "/home/user"],
 	["~/app/", "/home/user/app"],
 	["app", "/home/user/app"],
-	["/srv//", "/srv"],
+	["app/./api/../web", "/home/user/app/web"],
+	["../other", "/home/other"],
+	["/srv//www/", "/srv/www"],
+	["/..", "/"],
 	["/", "/"],
+	["~app", "/home/user/~app"],
 ])("takes %j as %s", (typed, folder) => {
 	expect(folderOf(typed, "/home/user")).toBe(folder);
 });

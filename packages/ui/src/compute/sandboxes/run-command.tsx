@@ -60,7 +60,7 @@ export function RunCommand({
 	const send = async () => {
 		if (!ready) return;
 		const cwd = settleFolder();
-		await run({ command: draft, ...(cwd === home ? {} : { cwd }) });
+		await run({ command: draft, cwd });
 		// Run has nothing left to press. Someone who has gone on elsewhere is left there.
 		if (form.current?.contains(document.activeElement)) field.current?.focus();
 	};

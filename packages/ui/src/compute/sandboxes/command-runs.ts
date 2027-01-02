@@ -26,6 +26,7 @@ export type RunOutcome =
 /** How long after its first try one is sent again: Kantel keeps a key for 24 hours from when it gets it. */
 export const TRIED_AGAIN_FOR_MS = 23 * 3_600_000;
 
+/** Whether they are the same run: both say their folder as its record would (`folderOf`), so a row is known by it too. */
 export const sameLine = (a: CommandLine, b: CommandLine): boolean => a.command === b.command && a.cwd === b.cwd;
 
 /** Whether it was turned away before its key was looked at, which says nothing of an earlier try. */
@@ -73,10 +74,17 @@ export function recentLines(commands: readonly SandboxCommand[]): readonly Comma
 	return lines;
 }
 
-/** The folder someone typed, from the root: one that isn't starts at `home`, as does `~`, and none is `home` itself. */
+/**
+ * The folder someone typed, from the root, written as Kantel writes it in the command's record: with no `.`, `..` or
+ * doubled slash. One that isn't from the root starts at `home`, as does `~`, and none is `home` itself.
+ */
 export function folderOf(typed: string, home: string): string {
-	const said = typed.trim();
-	if (said === "" || said === "~") return home;
-	const path = said.startsWith("~/") ? home + said.slice(1) : said.startsWith("/") ? said : `${home}/${said}`;
-	return path.replace(/\/+$/, "") || "/";
+	const said = typed.trim().replace(/^~(?=\/|$)/, home);
+	const parts: string[] = [];
+	for (const part of (said.startsWith("/") ? said : `${home}/${said}`).split("/")) {
+		if (part === "" || part === ".") continue;
+		if (part === "..") parts.pop();
+		else parts.push(part);
+	}
+	return `/${parts.join("/")}`;
 }

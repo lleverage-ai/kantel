@@ -36,7 +36,7 @@ import { type HistoryRead, ShowMore, useHistory } from "../history.tsx";
 import { useKeepPlace } from "../keep-place.ts";
 import { homeFolder } from "../model/sandbox.ts";
 import { messageOf, table, tableFrame } from "../parts.tsx";
-import { recentLines, sameLine, startRun, type UnansweredRun } from "./command-runs.ts";
+import { folderOf, recentLines, sameLine, startRun, type UnansweredRun } from "./command-runs.ts";
 import { RunCommand } from "./run-command.tsx";
 import type { SandboxNotice } from "./sandbox-actions.tsx";
 
@@ -639,6 +639,9 @@ export function SandboxLogs({
 		keepRead(source, folderKey, to);
 	};
 	const [draft, setDraft] = useState("");
+	/** What is in the field and its folder, as they are once an answer comes. */
+	const typed = useRef<CommandLine>({ command: "" });
+	typed.current = { command: draft, cwd: folderOf(folder ?? home, home) };
 	const recent = useMemo(() => recentLines(commands ?? []), [commands]);
 	/** Those run from here that may have started, until Kantel says, or someone lets one go. */
 	const [unanswered, setUnanswered] = useState<readonly UnansweredRun[]>([]);
@@ -677,7 +680,7 @@ export function SandboxLogs({
 		ranHere.current.add(started.id);
 		takeStarted(started);
 		// Left there it would be one Enter from running twice. What was typed meanwhile is the next one.
-		setDraft((current) => (current === line.command ? "" : current));
+		if (sameLine(typed.current, line)) setDraft("");
 		// Where it can be seen, whatever was shown.
 		setFilter((current) => (current === "events" ? "all" : current));
 		setOpened((current) => new Set([...(current ?? startsOpen.current ?? []), started.id]));
@@ -693,12 +696,13 @@ export function SandboxLogs({
 		row.querySelector<HTMLElement>("button[aria-expanded]")?.focus();
 	});
 	const runAgain = ({ id, command, cwd }: SandboxCommand) =>
-		// As the field sends it, so that one unanswered from there is known here.
-		start({ command, ...(cwd === undefined || cwd === home ? {} : { cwd }) }, id);
+		// With its folder, as the field sends it, so that one unanswered from there is known here.
+		start({ command, cwd: cwd ?? home }, id);
 	/** Over what an opened command printed: where it ran, and, once it has ended, running it again. */
 	const ranIn = (command: SandboxCommand) => {
 		const again = runCommand !== undefined && sandbox.noCommands !== true && takesCommands;
-		const offered = again && command.state !== "running";
+		// One whose host couldn't be told to stop it may still run: it is stopped first.
+		const offered = again && settled(command);
 		if (command.cwd === undefined && !offered) return null;
 		return (
 			// As tall without the button as with it: it comes as the command ends, under what someone is reading.
