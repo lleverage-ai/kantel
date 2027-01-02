@@ -1,4 +1,4 @@
-/** Spending the host join tokens the compute API mints (`host-admin.ts`), for the host registry (`@kantel/hosts`). */
+/** Spending the host join tokens the compute API mints (`hosts/host-joining.ts`), for the host registry (`@kantel/hosts`). */
 import { madeUnder } from "./auth.ts";
 import type { ComputeStore, JoinTokenMaker, StoredJoinToken } from "./store.ts";
 
