@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { Button } from "../../primitives/button.tsx";
 import type { Story, StoryDefault } from "../../workbench/ladle.ts";
 import type {
 	FileRange,
 	HistoryPage,
 	HostingMode,
 	Sandbox,
+	SandboxCommand,
 	SandboxEntry,
 	SandboxesSource,
 	SandboxState,
@@ -285,6 +287,66 @@ export const BaseOutdatedStopped: Story = () => <Scenario sandboxId="sbx_2q8w5e1
 
 /** Logs: commands and what happened to it, newest first, the failed build open. */
 export const Logs: Story = () => <Scenario view="logs" />;
+
+/**
+ * Its Logs, with Kantel's answer to each run and each stop held until a button gives it: answered, lost on the way back
+ * (what was asked for was done all the same) or refused. The page can be left and come back to meanwhile.
+ */
+export const LogsHeld: Story = () => {
+	const [open, setOpen] = useState(true);
+	const [narrow] = useState(() => window.matchMedia("(max-width: 640px)").matches);
+	const [sent, setSent] = useState(0);
+	const [keys, setKeys] = useState<ReadonlySet<string>>(new Set());
+	/** Ends the request that is on its way, by what its page is to get for it. */
+	const end = useRef<(how: "answer" | "lose" | "refuse") => void>(undefined);
+	const [source] = useState(() => {
+		const made = createComputeFixtures({});
+		const { runCommand, stopCommand } = made.sandboxes;
+		const held = <T,>(work: () => Promise<T>) =>
+			new Promise<T>((resolve, reject) => {
+				end.current = (how) => {
+					if (how === "refuse") return reject(new Error("The sandbox is running as many commands as it may."));
+					work().then((done) => (how === "answer" ? resolve(done) : reject(new TypeError("Failed to fetch"))), reject);
+				};
+			});
+		const sandboxes: SandboxesSource = {
+			...made.sandboxes,
+			runCommand: (id, line, key) => {
+				setSent((count) => count + 1);
+				setKeys((before) => new Set(before).add(key));
+				return held(() => runCommand?.(id, line, key) as Promise<SandboxCommand>);
+			},
+			stopCommand: (...one) => held(() => stopCommand?.(...one) as ReturnType<NonNullable<typeof stopCommand>>),
+		};
+		return { ...made, sandboxes };
+	});
+	return (
+		<div className="flex flex-col gap-3">
+			<div className="flex flex-wrap items-center gap-2">
+				<Button onClick={() => end.current?.("answer")}>Answer it</Button>
+				<Button onClick={() => end.current?.("lose")}>Lose the answer</Button>
+				<Button onClick={() => end.current?.("refuse")}>Refuse it</Button>
+				<Button onClick={() => setOpen((was) => !was)}>{open ? "Leave the page" : "Come back"}</Button>
+				<p className="m-0 text-sm text-muted">
+					Runs sent: {sent}, under keys: {keys.size}
+				</p>
+			</div>
+			{open ? (
+				<SandboxPage
+					source={source.sandboxes}
+					snapshots={source.snapshots}
+					hosting="self-hosted"
+					sandboxId="sbx_7f3k2m9qa1"
+					initialView="logs"
+					href={(view) => `#${view}`}
+					sandboxesHref="#sandboxes"
+					now={FIXTURE_NOW}
+					narrow={narrow}
+				/>
+			) : null}
+		</div>
+	);
+};
 
 /** Its egress log. */
 export const Egress: Story = () => <Scenario view="egress" />;

@@ -699,12 +699,17 @@ starts elsewhere arrives at the top, and a row someone opened or scrolled to sta
 Over them, `RunCommand` (`src/compute/sandboxes/run-command.tsx`) runs one in a sandbox that is up, or is starting: Enter
 or Run sends it, Shift and Enter starts another line, and it is then a row like any other, opened. It runs on once the
 page is closed. There is no terminal: each command has a shell of its own, and nothing is typed into one as it runs. So
-the folder it runs in is a field beside it, which starts at the home folder and is kept while the console is open. Up in
-an empty field goes back through the last commands in the list, each with its folder, and Down forward again.
+the folder it runs in is a field beside it, which starts at the home folder. Up in an empty field goes back through the
+last commands in the list, each with its folder, and Down forward again.
 
 An opened command says which folder it ran in, and once it has ended has Run again, which runs the same line there at
 once and goes to its row. What was being typed stays. Its environment variables and input, where it was given any from the
 API, aren't in its record, so they aren't given again.
+
+What someone typed, sent and hasn't been answered is the sandbox's, not the tab's (`command-runs.ts`): the command and
+folder in the box, a start or a stop on its way, a refusal, and a run that may have started are all there again after
+another tab or another page, for as long as the console is open (`kept-command-runs.ts`). A reload or a new sign-in starts
+afresh: nothing of a command is written to the browser's storage, since one may hold a password.
 
 A run whose start Kantel didn't answer has a notice until Kantel says, or someone dismisses it (`command-runs.ts`). Try
 again, or running the same line in the same folder, goes under the same key, so it never runs twice. After 23 hours it

@@ -63,6 +63,27 @@ function Scenario({
 /** Every outcome, closed: running, passed, failed, killed, and one from before Kantel kept who ran it. */
 export const Default: Story = () => <Scenario />;
 
+/** Five hundred commands: what is typed over them draws only the box it is typed in. */
+export const Many: Story = () => (
+	<Scenario
+		change={(source) => ({
+			...source,
+			history: async (id, newer) => {
+				const read = await source.history(id, newer);
+				const last = read.items.at(-1);
+				if (newer !== undefined || last === undefined) return read;
+				const more = Array.from({ length: 500 - read.items.length }, (_, at) => ({
+					...last,
+					id: `cmd_many_${at}`,
+					command: `npm run check -- --shard ${at + 1}`,
+					startedAt: last.startedAt - (at + 1) * 1_000,
+				}));
+				return { ...read, items: [...read.items, ...more] };
+			},
+		})}
+	/>
+);
+
 /** Every outcome on a phone, with Run a command over them. */
 export const RunMobile: Story = () => <Scenario narrow />;
 RunMobile.meta = { width: 390 };
