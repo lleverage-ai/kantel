@@ -1,9 +1,12 @@
 // A host's `usage` ticks on the link: checked and normalised, handed to compute's `recordUsage` for a welcomed host,
 // and an invalid one dropped (logged at most once an hour per host).
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHostBackend } from "../src/backend.ts";
 import { MAX_USAGE_SANDBOXES, parseHostUsage } from "../src/facts.ts";
+import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
+import { createTunnelTickets } from "../src/tunnel.ts";
 import { FakeHost, facts } from "./fake-host.ts";
 
 const TICK = {
@@ -252,5 +255,115 @@ describe("acknowledged usage ticks (usage-acks)", () => {
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(acks(host)).toEqual([]);
 		expect(host.closedWith).toBeUndefined();
+	});
+});
+
+describe("fallback usage cancellation", () => {
+	it("aborts an in-flight sandbox.exec host call and drains it when the caller's signal aborts", async () => {
+		const store = createMemoryHostStore();
+		const service = createHostsService({
+			store,
+			publicUrl: "https://kantel.example.com/",
+			clock: { now: () => 1_000 },
+			log: () => undefined,
+		});
+		services.push(service);
+		const token = await service.createJoinToken({ name: "legacy" });
+		const { hostId } = await service.register({ token: token.token, facts: facts({}, []) });
+		await store.putPlacement({
+			sandboxId: "sbx_slow",
+			hostId,
+			tier: "microvm",
+			size: "default",
+			state: "running",
+			vcpus: 1,
+			memoryMiB: 512,
+			diskGiB: 10,
+			createdAt: 1_000,
+			updatedAt: 1_000,
+		});
+		const host = new FakeHost(service, hostId, []);
+		let releaseExec!: () => void;
+		const heldExec = new Promise<void>((resolve) => {
+			releaseExec = resolve;
+		});
+		host.hold = (method) => (method === "sandbox.exec" ? heldExec : undefined);
+		host.connect();
+		await vi.waitFor(() => expect(host.welcomed()).toBe(true));
+
+		const backend = createHostBackend({
+			hosts: service,
+			publicUrl: "https://kantel.example.com/",
+			tickets: createTunnelTickets(createMemoryRelayStore()),
+		});
+		const controller = new AbortController();
+		const reading = backend.usage("sbx_slow", controller.signal);
+		await vi.waitFor(() => expect(host.calls.some((c) => c.method === "sandbox.exec")).toBe(true));
+		controller.abort();
+		await expect(reading).rejects.toThrow(/aborted/i);
+		// Releasing the late answer after abort is ignored, and a subsequent normal call still succeeds.
+		host.hold = undefined;
+		host.answer = (method) =>
+			method === "sandbox.exec"
+				? {
+						exitCode: 0,
+						stdout: "0.50 0.20 0.10 1/100 1\n2\nMemTotal: 1048576 kB\nMemAvailable: 524288 kB\n",
+						stderr: "",
+					}
+				: undefined;
+		releaseExec();
+		await expect(backend.usage("sbx_slow")).resolves.toEqual({ cpu: 0.25, memoryBytes: 512 * 1024 * 1024 });
+	});
+
+	it("aborts during placement lookup without ever sending sandbox.exec to the host", async () => {
+		const inner = createMemoryHostStore();
+		let releaseLookup!: () => void;
+		const lookupHeld = new Promise<void>((resolve) => {
+			releaseLookup = resolve;
+		});
+		const store = {
+			...inner,
+			getPlacement: async (sandboxId: string) => {
+				if (sandboxId === "sbx_lookup") await lookupHeld;
+				return inner.getPlacement(sandboxId);
+			},
+		};
+		const service = createHostsService({
+			store,
+			publicUrl: "https://kantel.example.com/",
+			clock: { now: () => 1_000 },
+			log: () => undefined,
+		});
+		services.push(service);
+		const token = await service.createJoinToken({ name: "legacy" });
+		const { hostId } = await service.register({ token: token.token, facts: facts({}, []) });
+		await inner.putPlacement({
+			sandboxId: "sbx_lookup",
+			hostId,
+			tier: "microvm",
+			size: "default",
+			state: "running",
+			vcpus: 1,
+			memoryMiB: 512,
+			diskGiB: 10,
+			createdAt: 1_000,
+			updatedAt: 1_000,
+		});
+		const host = new FakeHost(service, hostId, []);
+		host.connect();
+		await vi.waitFor(() => expect(host.welcomed()).toBe(true));
+
+		const backend = createHostBackend({
+			hosts: service,
+			publicUrl: "https://kantel.example.com/",
+			tickets: createTunnelTickets(createMemoryRelayStore()),
+		});
+		const controller = new AbortController();
+		const reading = backend.usage("sbx_lookup", controller.signal);
+		controller.abort();
+		await expect(reading).rejects.toMatchObject({ code: "aborted" });
+		releaseLookup();
+		await new Promise((resolve) => setTimeout(resolve, 15));
+		expect(host.calls.filter((c) => c.method === "sandbox.exec")).toHaveLength(0);
 	});
 });

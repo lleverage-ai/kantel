@@ -110,7 +110,7 @@ export function createUsageFallback(options: UsageFallbackOptions): UsageFallbac
 		if (known === undefined || aborted()) return false;
 		const host = known.find((each) => each.id === sandbox.hostId);
 		if (host?.features?.includes(USAGE_FEATURE) === true) return false;
-		const reading = await raceAbort(backend.usage(sandbox.id), signal).catch(() => undefined);
+		const reading = await raceAbort(backend.usage(sandbox.id, signal), signal).catch(() => undefined);
 		if (reading === undefined || aborted()) return false;
 		const limit = sandbox.resources?.memoryMb === undefined ? {} : { memLimitBytes: sandbox.resources.memoryMb * MIB };
 		const closed = sandboxSeries.add(

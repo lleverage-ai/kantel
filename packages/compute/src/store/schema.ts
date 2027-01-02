@@ -173,8 +173,15 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		`CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_account ON compute_api_records (${k(`${str("accountId")}, seq`)}) WHERE kind = 'egress'`,
 		// Samples kept beside sandboxes: account teardown.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_sandbox_samples_by_account ON compute_api_records (${k(str("accountId"))}) WHERE kind = 'sandboxSamples'`,
-		// Usage claims, idempotency expiry & GitHub runners.
+		// Usage claims, idempotency prefix teardown & GitHub runners.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_usage_claims_keep_until ON compute_api_records (${k(num("keepUntil"))}) WHERE kind = 'usageClaims'`,
+		// Postgres's primary key uses the database's collation, which can't serve a binary prefix range when non-C.
+		// SQLite's primary key is already binary, so no new SQLite index is added.
+		...(pg
+			? [
+					"CREATE INDEX IF NOT EXISTS compute_api_records_idempotency_by_prefix ON compute_api_records (id COLLATE \"C\") WHERE kind = 'idempotency'",
+				]
+			: []),
 		`CREATE INDEX IF NOT EXISTS compute_api_records_github_runners_by_account ON compute_api_records (${k(`${str("accountId")}, seq`)}) WHERE kind = 'githubRunners'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_integration_state ON compute_api_records (${k(`${str("integrationId")}, ${str("state")}, seq`)}) WHERE kind = 'githubRunnerJobs'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_runner_jobs_by_queued ON compute_api_records (${k(`${str("integrationId")}, ${num("queuedAt")} DESC, ${num("jobId")} DESC`)}) WHERE kind = 'githubRunnerJobs'`,

@@ -849,4 +849,37 @@ describe("HTTP over a port's stream", () => {
 		expect(bytes).toContain("x-forwarded-proto: https\r\n");
 		expect(bytes.split("\r\n\r\n")).toHaveLength(2);
 	});
+
+	it("assembles multi-chunk and empty POST bodies directly into one head+body buffer", async () => {
+		const parts = [new Uint8Array([1, 2, 3]), new Uint8Array([4, 5]), new Uint8Array([6, 7, 8, 9])];
+		const streamed = new Request("https://p.test/upload", {
+			method: "POST",
+			headers: { "content-type": "application/octet-stream" },
+			body: new ReadableStream<Uint8Array>({
+				start(controller) {
+					for (const part of parts) controller.enqueue(part);
+					controller.close();
+				},
+			}),
+			duplex: "half",
+		} as RequestInit);
+		const raw = await requestBytes(streamed, { host: "p.test" });
+		const split = decoder.decode(raw).indexOf("\r\n\r\n");
+		expect(split).toBeGreaterThan(0);
+		expect(decoder.decode(raw.subarray(0, split))).toContain("Content-Length: 9");
+		expect([...raw.subarray(split + 4)]).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+
+		const empty = new Request("https://p.test/empty", {
+			method: "POST",
+			body: new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.close();
+				},
+			}),
+			duplex: "half",
+		} as RequestInit);
+		const emptyText = decoder.decode(await requestBytes(empty, { host: "p.test" }));
+		expect(emptyText).toContain("Content-Length: 0\r\n");
+		expect(emptyText.endsWith("\r\n\r\n")).toBe(true);
+	});
 });

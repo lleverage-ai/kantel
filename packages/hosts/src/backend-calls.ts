@@ -3,7 +3,7 @@
  * the call itself. It needs the hosts service, and keeps nothing.
  */
 import { base64ToBytes, bytesToBase64, KantelError, placementError } from "@kantel/contracts";
-import type { CallOptions } from "./hub-calls.ts";
+import { beforeSend, type CallOptions } from "./hub-calls.ts";
 import type { SandboxTier } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
 
@@ -16,7 +16,7 @@ export interface BackendCalls {
 	/** A call relayed to the sandbox's host. */
 	call<T>(sandboxId: string, method: string, params?: object, options?: BackendCallOptions): Promise<T>;
 	/** The sandbox's type and host; `not_found` for one on no host. */
-	tierOf(sandboxId: string): Promise<{ tier: SandboxTier; hostId: string }>;
+	tierOf(sandboxId: string, signal?: AbortSignal): Promise<{ tier: SandboxTier; hostId: string }>;
 	/** What the host reports doing beyond protocol 1 (`HOST_FEATURES`). */
 	featuresOf(hostId: string): Promise<readonly string[]>;
 	/** The host the sandbox is placed on now, if any. */
@@ -68,8 +68,12 @@ export function createBackendCalls({
 	const call = <T>(sandboxId: string, method: string, params: object = {}, options: BackendCallOptions = {}) =>
 		hosts.sandboxes.call<T>(sandboxId, method, params, options);
 
-	async function tierOf(sandboxId: string): Promise<{ tier: SandboxTier; hostId: string }> {
-		const placement = await hosts.sandboxes.placement(sandboxId);
+	async function tierOf(sandboxId: string, signal?: AbortSignal): Promise<{ tier: SandboxTier; hostId: string }> {
+		if (signal?.aborted) throw new KantelError("aborted", "The call was aborted");
+		const placement = await beforeSend(hosts.sandboxes.placement(sandboxId), signal).catch((error: unknown) => {
+			if (signal?.aborted) throw new KantelError("aborted", "The call was aborted");
+			throw error;
+		});
 		if (placement === undefined) throw new KantelError("not_found", "No such sandbox on any host");
 		return { tier: placement.tier, hostId: placement.hostId };
 	}

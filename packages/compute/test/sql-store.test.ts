@@ -811,6 +811,16 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		await store.sandboxes.put(makeSandbox({ id: "sbx_never_idle", accountId: "acc_idle", idleStopMinutes: null }));
 		expect(await store.sandboxes.hasAny({ accountId: "acc_idle" }, { absent: ["idleStopMinutes"] })).toBe(true);
 
+		// count: matches memory, SQLite and Postgres across equality, exclude, absent and missing fields.
+		expect(await store.sandboxes.count({ accountId: "acc_conn" })).toBe(4);
+		expect(await store.sandboxes.count({ accountId: "acc_missing" })).toBe(0);
+		expect(
+			await store.sandboxes.count({ accountId: "acc_conn" }, { exclude: { state: ["running", "error", "deleted"] } }),
+		).toBe(0);
+		expect(await store.sandboxes.count({ accountId: "acc_conn" }, { exclude: { state: ["deleted"] } })).toBe(3);
+		expect(await store.sandboxes.count({ accountId: "acc_conn" }, { absent: ["deleteOwed"] })).toBe(3);
+		expect(await store.sandboxes.count({ accountId: "acc_idle" }, { absent: ["idleStopMinutes"] })).toBe(1);
+
 		// loadRollupBatch: loads both sandboxes and sandboxSamples together, skipping unknown IDs.
 		await store.sandboxSamples.put({
 			id: sRun.id,
@@ -1493,13 +1503,18 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		expect(await store.pruneGithubRunnerJobs("ghr_1", 400, 10)).toBe(2);
 		expect((await store.githubRunnerJobs.list({ integrationId: "ghr_1" })).map((j) => j.jobId)).toEqual([1, 4]);
 
-		// Idempotency prefix delete (case-sensitive)
+		// Idempotency prefix delete (case-sensitive, wildcard-safe, and surrogate-boundary fallback)
 		await store.idempotency.put({ id: "user:uA:op:1", createdAt: 1, body: "{}" });
 		await store.idempotency.put({ id: "user:uA:op:2", createdAt: 1, body: "{}" });
 		await store.idempotency.put({ id: "user:ua:op:3", createdAt: 1, body: "{}" });
+		await store.idempotency.put({ id: "user:u%_!:op:4", createdAt: 1, body: "{}" });
+		await store.idempotency.put({ id: "user:uXX!:op:5", createdAt: 1, body: "{}" });
+		await store.idempotency.put({ id: "user:\ud7ff:op:6", createdAt: 1, body: "{}" });
 		expect(await store.deleteIdempotencyByPrefix("user:uA:", 1)).toBe(1);
 		expect(await store.deleteIdempotencyByPrefix("user:uA:", 10)).toBe(1);
-		expect(ids(await store.idempotency.list())).toEqual(["user:ua:op:3"]);
+		expect(await store.deleteIdempotencyByPrefix("user:u%_!:", 10)).toBe(1);
+		expect(await store.deleteIdempotencyByPrefix("user:\ud7ff", 10)).toBe(1);
+		expect(ids(await store.idempotency.list())).toEqual(["user:ua:op:3", "user:uXX!:op:5"]);
 
 		// Bulk command, webhook delivery and account history deletes
 		for (let i = 0; i < 3; i++) {
