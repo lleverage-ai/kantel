@@ -260,7 +260,13 @@ function fakeHost(
 					egress: "open",
 					...(options.features === undefined ? {} : { features: options.features }),
 				},
-				sandboxes: [],
+				sandboxes: [...sandboxes].map((id) => ({
+					id,
+					tier: "microvm",
+					size: "default",
+					state: "running",
+					createdAt: 1,
+				})),
 				capacity: { freeMemoryMiB: 14_000, freeDiskGiB: 180, running: 0, stopped: 0, load1: 0, warm: {} },
 			},
 		});

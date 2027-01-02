@@ -130,6 +130,16 @@ export interface HostComputeLink {
 	 */
 	reportExit?(hostId: string, sandboxId: string, error: string, healthAt?: number): Promise<void>;
 	/**
+	 * A host connects without a sandbox placed there (`ComputeService.reportGone`): `at` is when it said so, and `still`
+	 * whether the connection it said it on is its last yet. Called before the host is welcomed there, so a run it is said
+	 * of began before then, unless another connection has taken over.
+	 */
+	reportGone?(
+		hostId: string,
+		sandboxId: string,
+		said: { readonly at: number; readonly still: () => Promise<boolean> },
+	): Promise<void>;
+	/**
 	 * A host connected here (its hello welcomed) or its connection here ended: whether its sandboxes can be reached
 	 * changed (`ComputeService.reportHostConnection`). Called by the gateway holding the connection alone.
 	 */
