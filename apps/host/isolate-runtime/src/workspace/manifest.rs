@@ -4,18 +4,23 @@
 //! Only this command can change it, so a commit is `committed`, or `fenced` if it names a base other than this
 //! manifest.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
+use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde_json::Value;
-use sha2::Digest;
+use serde_json::value::RawValue;
 
 use super::{
     BoxFuture, Capabilities, CatchUp, Commit, CommitReply, FilesystemProvider, Node, ReadError,
     Staged, View, Workspace, apply, check_paths, diff,
 };
 use crate::bridges::{Charge, Store, valid_sha};
+
+/// The opaque generation of a [`ManifestWorkspace`]'s initial version (before any commit changes it).
+const INITIAL_GENERATION: &str = "m-0";
 
 /// A content-addressed blob store: bodies by SHA-256. kantel-host's store bridge ([`Store`]) is one.
 pub trait BlobStore: Send + Sync {
@@ -57,12 +62,38 @@ impl ManifestProvider {
 
 impl FilesystemProvider for ManifestProvider {
     fn open(&self, _sandbox_id: &str, request: &Value) -> Result<Arc<dyn Workspace>> {
-        let raw = request.get("manifest").unwrap_or(&Value::Null);
-        let (entries, unparsed) = parse_manifest_entries(raw);
-        let mut workspace = ManifestWorkspace::new(self.store.clone(), entries);
-        workspace.has_raw_object = raw.is_object();
-        workspace.unparsed = unparsed;
-        Ok(Arc::new(workspace))
+        let raw = request.get("manifest").cloned().unwrap_or(Value::Null);
+        Ok(Arc::new(ManifestWorkspace::from_value(
+            self.store.clone(),
+            raw,
+        )))
+    }
+}
+
+fn parse_manifest_entry(entry: &Value) -> Option<Node> {
+    match entry.get("kind").and_then(Value::as_str) {
+        Some("file") => match entry.get("sha").and_then(Value::as_str) {
+            Some(sha) if valid_sha(sha) => Some(Node::file(
+                sha,
+                entry.get("size").and_then(Value::as_u64).unwrap_or(0),
+                entry
+                    .get("mode")
+                    .and_then(Value::as_u64)
+                    .map(|m| m as u32 & 0o7777)
+                    .unwrap_or(0o644),
+            )),
+            _ => None,
+        },
+        Some("dir") => Some(Node::Dir),
+        Some("symlink") => {
+            entry
+                .get("target")
+                .and_then(Value::as_str)
+                .map(|target| Node::Symlink {
+                    target: target.to_string(),
+                })
+        }
+        _ => None,
     }
 }
 
@@ -73,40 +104,95 @@ fn parse_manifest_entries(manifest: &Value) -> (BTreeMap<String, Node>, Vec<(Str
         return (entries, unparsed);
     };
     for (path, entry) in obj {
-        let node = match entry.get("kind").and_then(Value::as_str) {
-            Some("file") => match entry.get("sha").and_then(Value::as_str) {
-                Some(sha) if valid_sha(sha) => Node::file(
-                    sha,
-                    entry.get("size").and_then(Value::as_u64).unwrap_or(0),
-                    entry
-                        .get("mode")
-                        .and_then(Value::as_u64)
-                        .map(|m| m as u32 & 0o7777)
-                        .unwrap_or(0o644),
-                ),
-                _ => {
-                    unparsed.push((path.clone(), entry.clone()));
-                    continue;
-                }
-            },
-            Some("dir") => Node::Dir,
-            Some("symlink") => match entry.get("target").and_then(Value::as_str) {
-                Some(target) => Node::Symlink {
-                    target: target.to_string(),
-                },
-                None => {
-                    unparsed.push((path.clone(), entry.clone()));
-                    continue;
-                }
-            },
-            _ => {
-                unparsed.push((path.clone(), entry.clone()));
-                continue;
+        match parse_manifest_entry(entry) {
+            Some(node) => {
+                entries.insert(path.clone(), node);
             }
-        };
-        entries.insert(path.clone(), node);
+            None => unparsed.push((path.clone(), entry.clone())),
+        }
     }
     (entries, unparsed)
+}
+
+/// Fast-path entry parser for raw manifest JSON: avoids allocating a `serde_json::Value` tree for valid entries,
+/// falling back to `Value` only for unparsed or non-standard entries so leniency matches [`parse_manifest_entries`].
+#[derive(serde::Deserialize)]
+struct RawEntryFields<'a> {
+    #[serde(default, borrow)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    sha: Option<Cow<'a, str>>,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    mode: Option<u64>,
+    #[serde(default, borrow)]
+    target: Option<Cow<'a, str>>,
+}
+
+struct ParsedManifest(BTreeMap<String, Node>, Vec<(String, Value)>);
+
+impl<'de> serde::Deserialize<'de> for ParsedManifest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ManifestVisitor;
+        impl<'de> Visitor<'de> for ManifestVisitor {
+            type Value = ParsedManifest;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a manifest JSON object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut entries = BTreeMap::new();
+                let mut unparsed = Vec::new();
+                while let Some((path, raw)) = map.next_entry::<String, &'de RawValue>()? {
+                    let parsed = serde_json::from_str::<RawEntryFields<'de>>(raw.get())
+                        .ok()
+                        .and_then(|f| match f.kind.as_deref() {
+                            Some("file") => match f.sha {
+                                Some(sha) if valid_sha(&sha) => Some(Node::file(
+                                    sha.into_owned(),
+                                    f.size.unwrap_or(0),
+                                    f.mode.map(|m| m as u32 & 0o7777).unwrap_or(0o644),
+                                )),
+                                _ => None,
+                            },
+                            Some("dir") => Some(Node::Dir),
+                            Some("symlink") => f.target.map(|t| Node::Symlink {
+                                target: t.into_owned(),
+                            }),
+                            _ => None,
+                        });
+                    if let Some(node) = parsed {
+                        entries.insert(path, node);
+                    } else if let Ok(val) = serde_json::from_str::<Value>(raw.get()) {
+                        match parse_manifest_entry(&val) {
+                            Some(node) => {
+                                entries.insert(path, node);
+                            }
+                            None => unparsed.push((path, val)),
+                        }
+                    }
+                }
+                Ok(ParsedManifest(entries, unparsed))
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(ParsedManifest(BTreeMap::new(), Vec::new()))
+            }
+        }
+        deserializer.deserialize_any(ManifestVisitor)
+    }
+}
+
+fn parse_manifest_raw(json: &str) -> (BTreeMap<String, Node>, Vec<(String, Value)>) {
+    if !json.trim_start().starts_with('{') {
+        return (BTreeMap::new(), Vec::new());
+    }
+    serde_json::from_str::<ParsedManifest>(json)
+        .map(|ParsedManifest(e, u)| (e, u))
+        .unwrap_or_else(|_| {
+            serde_json::from_str::<Value>(json)
+                .map(|v| parse_manifest_entries(&v))
+                .unwrap_or_default()
+        })
 }
 
 /// A manifest's entries. Lenient, as the guest is: an entry it can't read (a file without a valid SHA-256, an unknown
@@ -164,75 +250,76 @@ pub fn apply_catch_up(
     (Value::Object(files), changed)
 }
 
-/// The generation of a manifest: a digest of its entries, so the same files are the same version.
-fn generation(entries: &BTreeMap<String, Node>) -> String {
-    let mut hasher = sha2::Sha256::new();
-    for (path, node) in entries {
-        hasher.update((path.len() as u64).to_le_bytes());
-        hasher.update(path.as_bytes());
-        match node {
-            Node::File {
-                file,
-                size,
-                mode,
-                mtime_ms,
-                hash,
-            } => {
-                hasher.update([0u8]);
-                hasher.update((file.len() as u64).to_le_bytes());
-                hasher.update(file.as_bytes());
-                hasher.update(size.to_le_bytes());
-                hasher.update(mode.to_le_bytes());
-                match mtime_ms {
-                    Some(t) => {
-                        hasher.update([1u8]);
-                        hasher.update(t.to_le_bytes());
-                    }
-                    None => hasher.update([0u8]),
-                }
-                match hash {
-                    Some(v) => {
-                        hasher.update([1u8]);
-                        hasher.update((v.len() as u64).to_le_bytes());
-                        hasher.update(v.as_bytes());
-                    }
-                    None => hasher.update([0u8]),
-                }
-            }
-            Node::Dir => {
-                hasher.update([1u8]);
-            }
-            Node::Symlink { target } => {
-                hasher.update([2u8]);
-                hasher.update((target.len() as u64).to_le_bytes());
-                hasher.update(target.as_bytes());
-            }
-        }
-    }
-    format!("m-{}", hex::encode(hasher.finalize()))
+enum Source {
+    /// Raw JSON manifest string from `/exec`, parsed only on the first workspace op.
+    RawJson(Arc<Box<RawValue>>),
+    /// Manifest `Value` from [`FilesystemProvider::open`], parsed only on the first workspace op.
+    RawValue(Value),
+    /// Already parsed into `versions[0]`, `readable` and `unparsed`.
+    Parsed,
 }
 
 struct State {
+    source: Source,
     /// The versions this workspace gave, oldest first, each with its entries.
+    /// Empty until `source` is parsed; its first version's generation is [`INITIAL_GENERATION`].
     versions: Vec<(String, BTreeMap<String, Node>)>,
     /// Blobs the command may read (its manifest's, every later version's and ones it staged), and each one's size.
     readable: HashMap<String, u64>,
+    /// Entries skipped during parsing (invalid SHA, unknown kind, …), kept only so a direct `manifest()` call on the
+    /// initial version preserves them without cloning the whole request manifest.
+    unparsed: Vec<(String, Value)>,
     /// Set for good once a commit named a base this workspace never gave.
     fenced: Option<String>,
 }
 
 impl State {
-    fn current(&self) -> &(String, BTreeMap<String, Node>) {
-        // Never empty: new() puts the request's manifest first.
+    fn current_generation(&self) -> &str {
+        self.versions
+            .last()
+            .map(|(g, _)| g.as_str())
+            .unwrap_or(INITIAL_GENERATION)
+    }
+
+    fn ensure_parsed(&mut self) {
+        let (entries, unparsed) = match std::mem::replace(&mut self.source, Source::Parsed) {
+            Source::Parsed => return,
+            Source::RawJson(raw) => parse_manifest_raw(raw.get()),
+            Source::RawValue(v) => parse_manifest_entries(&v),
+        };
+        self.readable.reserve(entries.len());
+        for (file, size) in file_ids(&entries) {
+            self.readable.entry(file.clone()).or_insert(size);
+        }
+        self.unparsed = unparsed;
+        self.versions.push((INITIAL_GENERATION.into(), entries));
+    }
+
+    fn current(&mut self) -> &(String, BTreeMap<String, Node>) {
+        self.ensure_parsed();
+        // Never empty: ensure_parsed() or new() puts the initial version first.
         self.versions
             .last()
             .expect("a manifest workspace has a version")
     }
-    fn version(&self, generation: &str) -> Option<&BTreeMap<String, Node>> {
+
+    fn version(&mut self, generation: &str) -> Option<&BTreeMap<String, Node>> {
+        self.ensure_parsed();
         self.versions
             .iter()
             .find(|(g, _)| g == generation)
             .map(|(_, e)| e)
+    }
+
+    fn with_unparsed(&self, mut value: Value) -> Value {
+        if !self.unparsed.is_empty()
+            && let Some(obj) = value.as_object_mut()
+        {
+            for (path, entry) in &self.unparsed {
+                obj.entry(path.clone()).or_insert_with(|| entry.clone());
+            }
+        }
+        value
     }
 }
 
@@ -242,9 +329,6 @@ pub struct ManifestWorkspace {
     state: Mutex<State>,
     /// True when opened from a request whose `manifest` was a JSON object (so `/exec` can pass it straight through).
     has_raw_object: bool,
-    /// Entries `parse_manifest` skipped (invalid SHA, unknown kind, …), kept only so a direct `manifest()` call on
-    /// the initial version still preserves them without cloning the whole request manifest.
-    unparsed: Vec<(String, Value)>,
 }
 
 fn file_ids(entries: &BTreeMap<String, Node>) -> impl Iterator<Item = (&String, u64)> {
@@ -263,24 +347,50 @@ impl ManifestWorkspace {
         ManifestWorkspace {
             store,
             has_raw_object: false,
-            unparsed: Vec::new(),
             state: Mutex::new(State {
-                versions: vec![(generation(&entries), entries)],
+                source: Source::Parsed,
+                versions: vec![(INITIAL_GENERATION.into(), entries)],
                 readable,
+                unparsed: Vec::new(),
                 fenced: None,
             }),
         }
     }
 
-    fn with_unparsed(&self, mut value: Value) -> Value {
-        if !self.unparsed.is_empty()
-            && let Some(obj) = value.as_object_mut()
-        {
-            for (path, entry) in &self.unparsed {
-                obj.entry(path.clone()).or_insert_with(|| entry.clone());
-            }
+    /// Open a manifest workspace from a raw JSON [`Value`] without parsing entries until the first workspace op.
+    pub(crate) fn from_value(store: Arc<dyn BlobStore>, raw: Value) -> ManifestWorkspace {
+        let has_raw_object = raw.is_object();
+        ManifestWorkspace {
+            store,
+            has_raw_object,
+            state: Mutex::new(State {
+                source: Source::RawValue(raw),
+                versions: Vec::new(),
+                readable: HashMap::new(),
+                unparsed: Vec::new(),
+                fenced: None,
+            }),
         }
-        value
+    }
+
+    /// Open a manifest workspace from a raw JSON manifest slice on `/exec`, avoiding both `serde_json::Value` parsing
+    /// and entry map construction until a command actually reads, commits or syncs.
+    pub(crate) fn from_raw_json(
+        store: Arc<dyn BlobStore>,
+        raw: Arc<Box<RawValue>>,
+    ) -> ManifestWorkspace {
+        let has_raw_object = raw.get().trim_start().starts_with('{');
+        ManifestWorkspace {
+            store,
+            has_raw_object,
+            state: Mutex::new(State {
+                source: Source::RawJson(raw),
+                versions: Vec::new(),
+                readable: HashMap::new(),
+                unparsed: Vec::new(),
+                fenced: None,
+            }),
+        }
     }
 }
 
@@ -295,27 +405,30 @@ impl Workspace for ManifestWorkspace {
 
     /// The initial version's entries (with any unparsed entries kept); a later version's entries.
     fn manifest(&self, view: &View) -> Value {
-        let is_first = self.state.lock().unwrap().versions[0].0 == view.generation;
+        let mut state = self.state.lock().unwrap();
+        state.ensure_parsed();
+        let is_first = state.versions[0].0 == view.generation;
         let value = manifest_of(&view.entries);
         if is_first {
-            self.with_unparsed(value)
+            state.with_unparsed(value)
         } else {
             value
         }
     }
 
-    /// Avoids cloning every entry into a [`View`] and re-cloning the JSON manifest on `/exec`: when opened from a
-    /// JSON object manifest and still at its initial version, `/exec` uses the request's own `manifest` object.
+    /// Avoids parsing or cloning entries on `/exec`: when opened from a JSON object manifest and still at its initial
+    /// version, `/exec` uses the request's own `manifest` object and the fixed initial generation (`m-0`).
     fn start_manifest(&self) -> BoxFuture<'_, Result<(String, Option<Value>)>> {
-        let state = self.state.lock().unwrap();
-        let (generation, entries) = state.current();
-        let generation = generation.clone();
-        let manifest = if self.has_raw_object && state.versions.len() == 1 {
+        let mut state = self.state.lock().unwrap();
+        let generation = state.current_generation().to_string();
+        let is_initial = state.versions.len() <= 1;
+        let manifest = if self.has_raw_object && is_initial {
             None
         } else {
-            let value = manifest_of(entries);
+            let entries = state.current().1.clone();
+            let value = manifest_of(&entries);
             Some(if state.versions.len() == 1 {
-                self.with_unparsed(value)
+                state.with_unparsed(value)
             } else {
                 value
             })
@@ -341,7 +454,8 @@ impl Workspace for ManifestWorkspace {
     ) -> BoxFuture<'a, Result<Vec<u8>, ReadError>> {
         Box::pin(async move {
             let size = {
-                let state = self.state.lock().unwrap();
+                let mut state = self.state.lock().unwrap();
+                state.ensure_parsed();
                 match state.readable.get(file) {
                     Some(&size) => size,
                     None => return Err(ReadError::NotFound),
@@ -382,7 +496,7 @@ impl Workspace for ManifestWorkspace {
                     error: error.clone(),
                 });
             }
-            let current = state.current().0.clone();
+            let current = state.current_generation().to_string();
             if commit.base != current {
                 let error = format!(
                     "the command's changes are from {}, not this sandbox's manifest",
@@ -404,6 +518,7 @@ impl Workspace for ManifestWorkspace {
             if let Err(e) = check_paths(&commit) {
                 return Ok(failed(e));
             }
+            state.ensure_parsed();
             // A put names a blob this command staged, or one of its manifest's (content-addressed, so the same bytes).
             let mut sizes = HashMap::with_capacity(commit.puts.len());
             for put in &commit.puts {
@@ -421,9 +536,11 @@ impl Workspace for ManifestWorkspace {
                     put.mode.unwrap_or(0o644) & 0o7777,
                 )
             });
-            let next_generation = generation(&next);
-            let catch_up = diff(&current, &state.current().1, &next_generation, &next);
-            if next_generation != current {
+            let next_generation = format!("m-{}", state.versions.len());
+            let mut catch_up = diff(&current, &state.current().1, &next_generation, &next);
+            if catch_up.changed.is_empty() && catch_up.removed.is_empty() {
+                catch_up.generation = current;
+            } else {
                 state.versions.push((next_generation, next));
             }
             Ok(CommitReply::Committed { catch_up })
@@ -432,12 +549,21 @@ impl Workspace for ManifestWorkspace {
 
     fn sync<'a>(&'a self, base: &'a str) -> BoxFuture<'a, Result<CatchUp>> {
         Box::pin(async move {
-            let state = self.state.lock().unwrap();
-            let Some(from) = state.version(base) else {
+            let mut state = self.state.lock().unwrap();
+            if state.versions.is_empty() && base == INITIAL_GENERATION {
+                return Ok(CatchUp {
+                    from: INITIAL_GENERATION.into(),
+                    generation: INITIAL_GENERATION.into(),
+                    changed: BTreeMap::new(),
+                    removed: Vec::new(),
+                });
+            }
+            state.ensure_parsed();
+            let Some(from) = state.version(base).cloned() else {
                 anyhow::bail!("{base} isn't a version this sandbox's manifest had");
             };
             let (current, entries) = state.current();
-            Ok(diff(base, from, current, entries))
+            Ok(diff(base, &from, current, entries))
         })
     }
 }
@@ -446,6 +572,7 @@ impl Workspace for ManifestWorkspace {
 mod tests {
     use super::*;
     use serde_json::json;
+    use sha2::Digest;
 
     struct NoopStore;
     impl BlobStore for NoopStore {
@@ -462,58 +589,73 @@ mod tests {
         }
     }
 
-    #[test]
-    fn generation_distinguishes_every_entry_field_without_json_serialisation() {
-        let sha = "a".repeat(64);
-        let base = BTreeMap::from([("a".into(), Node::file(&sha, 10, 0o644))]);
-        assert_eq!(generation(&base), generation(&base.clone()));
-        assert!(generation(&base).starts_with("m-"));
+    #[tokio::test]
+    async fn lazy_manifest_skips_parsing_until_first_op_and_preserves_semantics() {
+        let store: Arc<dyn BlobStore> = Arc::new(NoopStore);
+        let sha = "b".repeat(64);
+        let raw_json = json!({
+            "big.bin": { "kind": "file", "sha": sha, "size": 500, "mode": 420 },
+            "sub": { "kind": "dir" },
+            "link": { "kind": "symlink", "target": "a\"b\\c" },
+            "weird": { "kind": "unknown", "extra": 1 },
+        })
+        .to_string();
+        let raw = Arc::new(RawValue::from_string(raw_json).unwrap());
+        let ws = ManifestWorkspace::from_raw_json(store, raw);
 
-        let diff_path = BTreeMap::from([("b".into(), Node::file(&sha, 10, 0o644))]);
-        let diff_size = BTreeMap::from([("a".into(), Node::file(&sha, 11, 0o644))]);
-        let diff_mode = BTreeMap::from([("a".into(), Node::file(&sha, 10, 0o755))]);
-        let with_mtime = BTreeMap::from([(
-            "a".into(),
-            Node::File {
-                file: sha.clone(),
-                size: 10,
-                mode: 0o644,
-                mtime_ms: Some(1234),
-                hash: None,
-            },
-        )]);
-        let with_hash = BTreeMap::from([(
-            "a".into(),
-            Node::File {
-                file: sha.clone(),
-                size: 10,
-                mode: 0o644,
-                mtime_ms: None,
-                hash: Some("h".into()),
-            },
-        )]);
-        let dir = BTreeMap::from([("a".into(), Node::Dir)]);
-        let link = BTreeMap::from([(
-            "a".into(),
-            Node::Symlink {
-                target: sha.clone(),
-            },
-        )]);
-        // Path/file boundary collision check: ("ab", "c") vs ("a", "bc").
-        let ab_c = BTreeMap::from([("ab".into(), Node::Symlink { target: "c".into() })]);
-        let a_bc = BTreeMap::from([(
-            "a".into(),
-            Node::Symlink {
-                target: "bc".into(),
-            },
-        )]);
+        // Neither open nor start_manifest nor sync at initial generation parses the manifest.
+        let (generation, start) = ws.start_manifest().await.unwrap();
+        assert_eq!(generation, INITIAL_GENERATION);
+        assert!(start.is_none());
+        assert!(matches!(
+            ws.state.lock().unwrap().source,
+            Source::RawJson(_)
+        ));
+        let noop_sync = ws.sync(&generation).await.unwrap();
+        assert_eq!(noop_sync.from, INITIAL_GENERATION);
+        assert_eq!(noop_sync.generation, INITIAL_GENERATION);
+        assert!(noop_sync.changed.is_empty() && noop_sync.removed.is_empty());
+        assert!(matches!(
+            ws.state.lock().unwrap().source,
+            Source::RawJson(_)
+        ));
 
-        for other in [
-            diff_path, diff_size, diff_mode, with_mtime, with_hash, dir, link,
-        ] {
-            assert_ne!(generation(&base), generation(&other));
-        }
-        assert_ne!(generation(&ab_c), generation(&a_bc));
+        // Staging a file before the first read still keeps its size once the manifest parses.
+        let staged = ws.stage("new.txt", vec![1u8; 42]).await.unwrap();
+        assert!(matches!(
+            ws.state.lock().unwrap().source,
+            Source::RawJson(_)
+        ));
+
+        // First read triggers lazy parsing, enforces size caps for both manifest and staged blobs.
+        assert_eq!(
+            ws.read(&sha, 100, None).await,
+            Err(ReadError::TooLarge {
+                size: 500,
+                cap: 100
+            })
+        );
+        assert!(matches!(ws.state.lock().unwrap().source, Source::Parsed));
+        assert_eq!(
+            ws.read(&staged.blob, 10, None).await,
+            Err(ReadError::TooLarge { size: 42, cap: 10 })
+        );
+        assert_eq!(
+            ws.read(&"c".repeat(64), 100, None).await,
+            Err(ReadError::NotFound)
+        );
+
+        // Escaped symlink targets and unparsed entries survive raw parsing intact.
+        let view = ws.view().await.unwrap();
+        assert_eq!(
+            view.entries.get("link"),
+            Some(&Node::Symlink {
+                target: "a\"b\\c".into()
+            })
+        );
+        let rebuilt = ws.manifest(&view);
+        assert_eq!(rebuilt["weird"], json!({ "kind": "unknown", "extra": 1 }));
+        assert_eq!(rebuilt["big.bin"]["sha"], sha);
     }
 
     #[tokio::test]

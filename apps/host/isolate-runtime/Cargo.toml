@@ -35,7 +35,7 @@ seccompiler = "0.5"
 libc = "0.2"
 md-5 = "0.10"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 sha1 = "0.10"
 sha2 = "0.10"
 # Background threads are built in but off at start-up: main turns them on after the process has hardened itself,

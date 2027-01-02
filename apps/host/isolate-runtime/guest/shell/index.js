@@ -341,16 +341,17 @@ export function createShell(ops, options = {}) {
 		}
 		if (refused) {
 			const kept = files.unchanged();
-			return {
+			const response = {
 				exitCode: 127,
 				stdout: "",
 				stderr: message(refused.command, "none"),
-				manifest: kept.manifest,
 				changed: kept.changed,
 				timings: { fsMs: t1 - t0, execMs: 0, commitMs: 0, lazyReads: kept.lazyReads ?? 0 },
 				needsMicrovm: refused,
 				effects: "none",
 			};
+			if (kept.manifest !== undefined) response.manifest = kept.manifest;
+			return response;
 		}
 		const result = await bash.exec(request.command);
 		const t2 = performance.now();
@@ -360,10 +361,10 @@ export function createShell(ops, options = {}) {
 			exitCode: result.exitCode,
 			stdout: result.stdout,
 			stderr: result.stderr,
-			manifest: saved.manifest,
 			changed: saved.changed,
 			timings: { fsMs: t1 - t0, execMs: t2 - t1, commitMs: t3 - t2, lazyReads: saved.lazyReads ?? 0 },
 		};
+		if (saved.manifest !== undefined) response.manifest = saved.manifest;
 		if (request.maxAnswerBytes) fitAnswer(response, request.maxAnswerBytes);
 		const unreadable = files.unreadable?.();
 		if (unreadable) note(response, unreadable);

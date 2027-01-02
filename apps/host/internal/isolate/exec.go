@@ -3,6 +3,7 @@ package isolate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -73,10 +74,16 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 	done := s.markBusy()
 	// memoryMiB as on /load: the runtime drops an idle session (idle expiry, eviction at its cap, /reseed) and this
 	// /exec makes it again, with the runtime's default unless it's told the sandbox's.
-	err = r.call(callCtx, "/exec", map[string]any{"sandboxId": p.SandboxID, "command": commandLine(p), "cwd": cwd, "env": env, "manifest": manifest, "timeoutMs": timeout.Milliseconds(), "memoryMiB": memoryMiB}, &res)
+	// omitUnchangedManifest tells newer runtimes to omit `manifest` when the command left the workspace unchanged;
+	// older runtimes ignore the flag and return the full manifest as before.
+	err = r.call(callCtx, "/exec", map[string]any{"sandboxId": p.SandboxID, "command": commandLine(p), "cwd": cwd, "env": env, "manifest": manifest, "timeoutMs": timeout.Milliseconds(), "memoryMiB": memoryMiB, "omitUnchangedManifest": true}, &res)
 	done()
 	if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
 		return proto.ExecResult{ExitCode: 124, TimedOut: true, DurationMs: time.Since(started).Milliseconds()}, nil
+	}
+	if err == nil && res.Manifest == nil && len(res.Changed) > 0 {
+		// Never treat a changed workspace as unchanged: collection and snapshots go by the manifest on disk.
+		err = fmt.Errorf("isolate runtime /exec: %d path(s) changed without a manifest in the answer", len(res.Changed))
 	}
 	if err == nil {
 		// Not under mu, which those who only look at the sandbox wait for.

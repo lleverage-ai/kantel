@@ -17,6 +17,14 @@ const STUCK_GRACE: Duration = Duration::from_secs(1);
 // ---------------------------------------------------------------------------------------------------------------
 // Shell isolates: one thread each, kept while the sandbox is used
 
+/// What the shell thread answers an `Exec` with: the guest's raw JSON string on the normal path (so `/exec` can
+/// forward it without parsing and re-serialising a large manifest), or a structured [`Value`] for rare runtime-built
+/// replies (terminations, pending commits, errors).
+pub enum ShellReply {
+    Raw(String),
+    Value(Value),
+}
+
 pub enum ShellCmd {
     Load {
         mem_mib: usize,
@@ -26,9 +34,10 @@ pub enum ShellCmd {
         sandbox_id: Arc<str>,
         body: String,
         base: String,
+        omit_unchanged: bool,
         workspace: Arc<dyn Workspace>,
         command: Arc<Command>,
-        reply: oneshot::Sender<Value>,
+        reply: oneshot::Sender<ShellReply>,
     },
 }
 
@@ -60,13 +69,41 @@ impl ShellHandle {
         workspace: Arc<dyn Workspace>,
         command: Arc<Command>,
     ) -> Result<Value> {
-        let (reply, rx) = oneshot::channel();
         let base = request["base"].as_str().unwrap_or_default().to_string();
+        let omit_unchanged = request["omitUnchangedManifest"].as_bool().unwrap_or(false);
+        match self
+            .exec_raw(
+                request.to_string(),
+                base,
+                omit_unchanged,
+                workspace,
+                command,
+            )
+            .await?
+        {
+            ShellReply::Raw(s) => Ok(serde_json::from_str(&s)
+                .unwrap_or_else(|e| json!({ "error": format!("bad guest reply: {e}") }))),
+            ShellReply::Value(v) => Ok(v),
+        }
+    }
+
+    /// Run one command from an already-serialised guest request JSON string, returning the guest's raw JSON reply
+    /// without parsing its manifest into a [`Value`] tree.
+    pub(crate) async fn exec_raw(
+        &self,
+        body: String,
+        base: String,
+        omit_unchanged: bool,
+        workspace: Arc<dyn Workspace>,
+        command: Arc<Command>,
+    ) -> Result<ShellReply> {
+        let (reply, rx) = oneshot::channel();
         self.tx
             .send(ShellCmd::Exec {
                 sandbox_id: self.sandbox_id.clone(),
-                body: request.to_string(),
+                body,
                 base,
+                omit_unchanged,
                 workspace,
                 command,
                 reply,
@@ -143,6 +180,7 @@ pub fn spawn_shell(sandbox_id: Arc<str>, mem_mib: usize, warmup: bool) -> ShellH
                             sandbox_id,
                             body,
                             base,
+                            omit_unchanged,
                             workspace,
                             command,
                             reply,
@@ -150,7 +188,9 @@ pub fn spawn_shell(sandbox_id: Arc<str>, mem_mib: usize, warmup: bool) -> ShellH
                             live.budget.reset_exceeded();
                             // A commit an earlier command left running goes first.
                             if let Err(error) = pending_commit(&sandbox_id) {
-                                let _ = reply.send(json!({ "error": error, "retryable": true }));
+                                let _ = reply.send(ShellReply::Value(
+                                    json!({ "error": error, "retryable": true }),
+                                ));
                                 continue;
                             }
                             let sandbox = sandbox_id.to_string();
@@ -209,18 +249,19 @@ pub fn spawn_shell(sandbox_id: Arc<str>, mem_mib: usize, warmup: bool) -> ShellH
                                 live = new_live(Kind::Shell, mem);
                                 let files = stopped_files(
                                     &sandbox,
-                                    starting_manifest(&body),
+                                    || starting_manifest(&body),
+                                    omit_unchanged,
                                     &base,
                                     &workspace,
                                     &commit_slot,
                                 );
-                                let _ = reply.send(stopped_reply(t, mem, &command, files));
+                                let _ = reply.send(ShellReply::Value(stopped_reply(
+                                    t, mem, &command, files,
+                                )));
                                 continue;
                             };
-                            let value = match (result, term) {
-                                (Ok(s), None) => serde_json::from_str(&s).unwrap_or_else(
-                                    |e| json!({ "error": format!("bad guest reply: {e}") }),
-                                ),
+                            let answer = match (result, term) {
+                                (Ok(s), None) => ShellReply::Raw(s),
                                 (_, Some(t)) if t != Term::Exit => {
                                     engine().stats.count_term(t);
                                     engine().stats.rebuilds.fetch_add(1, Ordering::Relaxed);
@@ -243,18 +284,23 @@ pub fn spawn_shell(sandbox_id: Arc<str>, mem_mib: usize, warmup: bool) -> ShellH
                                     ));
                                     let files = stopped_files(
                                         &sandbox,
-                                        starting_manifest(&body),
+                                        || starting_manifest(&body),
+                                        omit_unchanged,
                                         &base,
                                         &workspace,
                                         &commit_slot,
                                     );
-                                    stopped_reply(t, mem, &command, files)
+                                    ShellReply::Value(stopped_reply(t, mem, &command, files))
                                 }
-                                (Ok(s), Some(_)) => serde_json::from_str(&s)
-                                    .unwrap_or_else(|_| json!({ "error": "guest stopped" })),
-                                (Err(e), _) => json!({ "error": format!("{e:#}") }),
+                                (Ok(s), Some(_)) => ShellReply::Value(
+                                    serde_json::from_str(&s)
+                                        .unwrap_or_else(|_| json!({ "error": "guest stopped" })),
+                                ),
+                                (Err(e), _) => {
+                                    ShellReply::Value(json!({ "error": format!("{e:#}") }))
+                                }
                             };
-                            let _ = reply.send(value);
+                            let _ = reply.send(answer);
                             // The heap figure the budget holds against buffers and wasm is the last GC's, and the
                             // buffers of the files a command read count until V8 frees them: after a command that
                             // left a lot of either, collect now (the reply has gone) so the next command isn't

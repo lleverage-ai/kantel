@@ -242,6 +242,99 @@ describe("files a command has read", () => {
 	});
 });
 
+describe("omitUnchangedManifest", () => {
+	async function runWith(
+		manifest: Record<string, unknown>,
+		blobs: Record<string, Uint8Array>,
+		command: string,
+		omitUnchangedManifest: boolean,
+	) {
+		const { createHash } = await import("node:crypto");
+		const shaOf = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+		const store = new Map(Object.entries(blobs));
+		let commits = 0;
+		const ops = {
+			op_kt_workspace_capabilities: () => '{"directories":true,"symlinks":true,"contentAddressed":true}',
+			op_kt_memory_limit: () => 256 * MIB,
+			op_kt_make_room: () => true,
+			op_kt_digest: (_alg: string, bytes: Uint8Array) => new Uint8Array(createHash("sha256").update(bytes).digest()),
+			op_kt_blob_read: async (id: string) => {
+				const b = store.get(id);
+				if (!b) throw new Error("blob: not in this sandbox's files");
+				return b.slice();
+			},
+			op_kt_stage: async (_path: string, bytes: Uint8Array) => {
+				const sha = shaOf(bytes);
+				store.set(sha, bytes.slice());
+				return JSON.stringify({ blob: sha, size: bytes.byteLength, hash: sha });
+			},
+			op_kt_commit: async (raw: string) => {
+				commits++;
+				const c = JSON.parse(raw);
+				const changed: Record<string, unknown> = {};
+				for (const d of c.dirs ?? []) changed[d] = { kind: "dir" };
+				for (const l of c.links ?? []) changed[l.path] = { kind: "symlink", target: l.target };
+				for (const p of c.puts ?? []) {
+					const b = store.get(p.blob);
+					changed[p.path] = { kind: "file", file: p.blob, size: b?.byteLength ?? 0, mode: p.mode ?? 0o644 };
+				}
+				return JSON.stringify({
+					status: "committed",
+					catchUp: { from: c.base, generation: "m-1", changed, removed: c.removes ?? [] },
+				});
+			},
+		};
+		const files = await manifestFilesystem(ops).open({ manifest, base: "m-0", omitUnchangedManifest });
+		const shell = new Bash({ fs: files.fs, cwd: "/workspace" });
+		await shell.exec(command);
+		const saved = await files.finish();
+		return { saved, commits, unchanged: files.unchanged() };
+	}
+
+	it("omits manifest only when opted in and workspace is proven unchanged", async () => {
+		const { createHash } = await import("node:crypto");
+		const payload = text("alpha\n");
+		const sha = createHash("sha256").update(payload).digest("hex");
+		const manifest = { "a.txt": { kind: "file", sha, size: payload.byteLength, mode: 0o644 } };
+
+		// Unchanged with opt-in: manifest omitted, no commit.
+		for (const cmd of ["true", "cat a.txt > /dev/null", "printf 'alpha\\n' > a.txt"]) {
+			const { saved, commits, unchanged } = await runWith(manifest, { [sha]: payload }, cmd, true);
+			expect(saved.changed, cmd).toEqual([]);
+			expect(saved.manifest, cmd).toBeUndefined();
+			expect(unchanged.manifest, cmd).toBeUndefined();
+			expect(commits, cmd).toBe(0);
+		}
+
+		// Unchanged without opt-in: manifest still returned (old agent compat).
+		const compat = await runWith(manifest, { [sha]: payload }, "true", false);
+		expect(compat.saved.changed).toEqual([]);
+		expect(compat.saved.manifest).toEqual(manifest);
+		expect(compat.unchanged.manifest).toEqual(manifest);
+
+		// Any mutation (add, edit, chmod, mkdir, symlink, remove all) always returns manifest.
+		for (const [cmd, expectChanged] of [
+			["echo hi > out.txt", ["out.txt"]],
+			["chmod 755 a.txt", ["a.txt"]],
+			["mkdir empty", ["empty"]],
+			["ln -s a.txt link", ["link"]],
+			["rm a.txt", ["a.txt"]],
+		] as const) {
+			const { saved, commits } = await runWith(manifest, { [sha]: payload }, cmd, true);
+			expect(saved.changed, cmd).toEqual([...expectChanged]);
+			expect(saved.manifest, cmd).toBeDefined();
+			expect(commits, cmd).toBe(1);
+			if (cmd === "rm a.txt") expect(saved.manifest).toEqual({});
+		}
+
+		// Implicit parent directory materialised by InMemoryFs is a real manifest change, never omitted.
+		const implicit = { "sub/a.txt": { kind: "file", sha, size: payload.byteLength, mode: 0o644 } };
+		const res = await runWith(implicit, { [sha]: payload }, "true", true);
+		expect(res.saved.changed).toEqual(["sub"]);
+		expect(res.saved.manifest).toMatchObject({ sub: { kind: "dir" }, "sub/a.txt": implicit["sub/a.txt"] });
+	});
+});
+
 declare global {
 	var __justBashFsError: ((error: unknown) => string | undefined) | undefined;
 }

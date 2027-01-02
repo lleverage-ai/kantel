@@ -51,6 +51,7 @@ export function manifestFilesystem(ops) {
 		let lazyReads = 0;
 		const manifest = request.manifest ?? {};
 		const base = request.base ?? "";
+		const omitUnchanged = request.omitUnchangedManifest === true;
 		// What the workspace keeps, and whether its file ids are the bytes' SHA-256 (Kantel's are): otherwise an id
 		// says nothing about the bytes, and an unchanged file is told by the digest of what the command read.
 		const capabilities = JSON.parse(ops.op_kt_workspace_capabilities());
@@ -118,10 +119,6 @@ export function manifestFilesystem(ops) {
 			origins.set(load, origin);
 			return load;
 		};
-		const files = {};
-		for (const [path, entry] of Object.entries(manifest)) {
-			if (entry.kind === "file") files[abs(path)] = lazy(entry.sha, entry.size, { path, name: path });
-		}
 		/** The SHA-256 of a manifest file's bytes as the command found them, or undefined if they can't be read. */
 		const originalDigest = async (path, entry) => {
 			if (capabilities.contentAddressed) return entry.sha;
@@ -133,29 +130,44 @@ export function manifestFilesystem(ops) {
 				return undefined;
 			}
 		};
-		const fs = new InMemoryFs(files);
+		const fs = new InMemoryFs();
 		const entryAt = entries(fs);
 		await fs.mkdir(ROOT, { recursive: true });
-		for (const [path, entry] of Object.entries(manifest)) {
+		let manifestCount = 0;
+		const nonFiles = [];
+		for (const path in manifest) {
+			if (!Object.hasOwn(manifest, path)) continue;
+			manifestCount++;
+			const entry = manifest[path];
+			if (entry.kind === "file") {
+				fs.writeFileLazy(abs(path), lazy(entry.sha, entry.size, { path, name: path }), {
+					mode: entry.mode ?? 0o644,
+				});
+			} else if (entry.kind === "dir" || entry.kind === "symlink") {
+				nonFiles.push([path, entry]);
+			}
+		}
+		for (const [path, entry] of nonFiles) {
 			if (entry.kind === "dir") await fs.mkdir(abs(path), { recursive: true });
-			else if (entry.kind === "symlink") await fs.symlink(entry.target, abs(path));
-			else if (entry.mode !== 0o644) await fs.chmod(abs(path), entry.mode);
+			else await fs.symlink(entry.target, abs(path));
 		}
 
 		/** Where the file at `full` came from, and its mode, if its entry still holds a body this command was given (see
 		 * `origins`). Never loads a lazy file. */
-		const originOf = (full) => {
-			const entry = entryAt(full);
+		const originOfEntry = (entry) => {
 			if (entry?.type !== "file") return undefined;
 			const origin = origins.get("lazy" in entry ? entry.lazy : entry.content);
 			// Its mode as the manifest has it (special bits too): an untouched setuid or sticky file is still untouched.
 			return origin && { ...origin, mode: entry.mode & 0o7777 };
 		};
+		const originOf = (full) => originOfEntry(entryAt(full));
 		/** The manifest entry of the file at `path`, if it is still that file with its bytes and mode. */
 		const untouched = (path, full) => {
 			const before = manifest[path];
 			const origin = originOf(full);
-			return before?.kind === "file" && origin?.path === path && origin.mode === before.mode ? before : undefined;
+			return before?.kind === "file" && origin?.path === path && origin.mode === (before.mode ?? 0o644)
+				? before
+				: undefined;
 		};
 
 		/** The workspace as a node/python run sees it: untouched files and staged outputs by id (read only if the run
@@ -210,7 +222,7 @@ export function manifestFilesystem(ops) {
 		};
 
 		/** The reply's files when nothing ran. */
-		const unchanged = () => ({ manifest, changed: [], lazyReads });
+		const unchanged = () => ({ manifest: omitUnchanged ? undefined : manifest, changed: [], lazyReads });
 
 		/** Save the command's changes: one commit from the version the command started from, changed files staged
 		 * first. The files as the workspace then holds them, and the commit's outcome when it wasn't `committed`. */
@@ -234,24 +246,24 @@ export function manifestFilesystem(ops) {
 				for (const path of removals) if (path in manifest) paths.add(path);
 				return { manifest: kept, changed: [...paths] };
 			};
-			const next = {};
 			const changed = [];
-			for (const full of fs.getAllPaths()) {
+			let seenInManifest = 0;
+			for (const [full, entry] of fs.data) {
 				const path = rel(full);
 				if (path === undefined || path === "") continue;
-				const before = manifest[path];
+				const before = Object.hasOwn(manifest, path) ? manifest[path] : undefined;
+				if (before !== undefined) seenInManifest++;
 				// A host command's staged output: committed by its blob, without reading it, unless it is what the file
 				// was (its bytes and mode), which is no change.
-				const origin = originOf(full);
+				const origin = originOfEntry(entry);
 				if (origin?.staged) {
-					const { blob, size, hash } = origin.staged;
+					const { blob, hash } = origin.staged;
 					const mode = origin.mode;
 					const same =
 						before?.kind === "file" &&
-						before.mode === mode &&
+						(before.mode ?? 0o644) === mode &&
 						hash !== undefined &&
 						(await originalDigest(path, before)) === hash;
-					next[path] = same ? before : { kind: "file", sha: blob, size, mode };
 					if (!same) {
 						changed.push(path);
 						commit.puts.push({ path, blob, mode });
@@ -260,20 +272,16 @@ export function manifestFilesystem(ops) {
 				}
 				// An untouched file keeps its entry without a stat: stat on a lazy file loads its body, which would read
 				// the whole workspace on every commit.
-				if (untouched(path, full)) {
-					next[path] = before;
+				if (before?.kind === "file" && origin?.path === path && origin.mode === (before.mode ?? 0o644)) {
 					continue;
 				}
-				const stat = await fs.lstat(full);
-				if (stat.isSymbolicLink) {
-					const target = await fs.readlink(full);
-					next[path] = { kind: "symlink", target };
+				if (entry.type === "symlink") {
+					const target = entry.target;
 					if (before?.kind !== "symlink" || before.target !== target) {
 						changed.push(path);
 						commit.links.push({ path, target });
 					}
-				} else if (stat.isDirectory) {
-					next[path] = { kind: "dir" };
+				} else if (entry.type === "directory") {
 					// A workspace that keeps files only has its directories implied by its files' paths: a new one
 					// isn't a change, but what it replaced (a file, a link) is removed.
 					if (before?.kind !== "dir" && capabilities.directories) {
@@ -286,8 +294,9 @@ export function manifestFilesystem(ops) {
 				} else {
 					const bytes = await fs.readFileBuffer(full);
 					const sha = sha256(bytes);
-					const mode = stat.mode & 0o777;
-					const same = before?.kind === "file" && before.mode === mode && (await originalDigest(path, before)) === sha;
+					const mode = entry.mode & 0o777;
+					const same =
+						before?.kind === "file" && (before.mode ?? 0o644) === mode && (await originalDigest(path, before)) === sha;
 					if (!same) {
 						let staged;
 						try {
@@ -302,15 +311,17 @@ export function manifestFilesystem(ops) {
 						changed.push(path);
 						commit.puts.push({ path, blob: staged.blob, mode });
 					}
-					next[path] = { kind: "file", sha, size: bytes.byteLength, mode };
 				}
 			}
-			for (const path of Object.keys(manifest)) {
-				if (path in next) continue;
-				changed.push(path);
-				commit.removes.push(path);
+			// Only scan the manifest for removals when at least one starting path wasn't seen in `fs.data`.
+			if (seenInManifest !== manifestCount) {
+				for (const path in manifest) {
+					if (!Object.hasOwn(manifest, path) || (path !== "" && fs.data.has(abs(path)))) continue;
+					changed.push(path);
+					commit.removes.push(path);
+				}
 			}
-			let saved = { manifest, changed: [] };
+			let saved = { manifest: omitUnchanged ? undefined : manifest, changed: [] };
 			let unsaved;
 			if (changed.length > 0) {
 				const reply = JSON.parse(await ops.op_kt_commit(JSON.stringify(commit)));
@@ -323,6 +334,7 @@ export function manifestFilesystem(ops) {
 					// Failed: nothing of this command's was saved, but the workspace may have changed since its base
 					// (the host's own writes). Fenced: no catch-up.
 					if (reply.catchUp) saved = holds(reply.catchUp, []);
+					else saved = { manifest, changed: [] };
 				}
 			}
 			return { ...saved, commit: unsaved, lazyReads };
