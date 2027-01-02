@@ -1,4 +1,4 @@
-// The Snapshots page (compute console, experimental): an account's saved snapshots, each sandbox's own history, and
+// The Snapshots page (compute console): an account's saved snapshots, each sandbox's own history, and
 // the files in any of them. Saved snapshots have a name, stay until deleted, and new sandboxes start from them; a
 // sandbox's history is taken when it stops, or when asked for, and each is kept for a while. Every call goes through
 // the `SnapshotsSource` the host binds; stories bind it to fixtures. The view is plain state the host can mirror in its

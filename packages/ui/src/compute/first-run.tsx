@@ -110,11 +110,11 @@ export function FirstRun({ addHost, onNew, ownHostHref, cliLogin, now }: FirstRu
 							<Step n={1} state="done" title="Add a host" />
 						) : (
 							<Step n={1} state="current" title="Add a host">
-								{blocked ? null : (
-									<p className="m-0 text-sm text-muted">
-										Run this on the host. It dials out, so it needs no open ports.
-									</p>
-								)}
+								<p className="m-0 text-sm text-muted">
+									{blocked
+										? "A host is a Linux machine your sandboxes run on."
+										: "Run this on the Linux machine your sandboxes will run on. It needs no open ports."}
+								</p>
 								<HostJoinCommand
 									onBlocked={setBlocked}
 									source={addHost.source}

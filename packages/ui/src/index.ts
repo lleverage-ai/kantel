@@ -12,7 +12,7 @@ import "./tokens/tailwind.css";
 // The audit view.
 // The brand: Kantel's mark, wordmark and lockups, in the theme's ink.
 export { KantelLockup, KantelMark, KantelWordmark } from "./brand/kantel.tsx";
-// The compute console (experimental, the compute plane): sandboxes, snapshots, environments and their protected
+// The compute console (the compute plane): sandboxes, snapshots, environments and their protected
 // variables, the account's egress (its log, rules and proxy settings) and each sandbox's, keys, webhooks,
 // OpenTelemetry, organisations, billing on hosted Kantel and a super-admin's hosts, through one `ComputeSource`. Its
 // sample data is `@kantel/ui/compute/fixtures` until the public API lands.

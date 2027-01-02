@@ -478,8 +478,8 @@ memory shows nothing.
 ### HostJoinCommand
 
 The command that joins a new machine, in Add host and the first run (`src/compute/hosts/host-join.tsx`), with how long its
-token has left. While the page is on screen, a command whose token has run out is made again. After two minutes with no
-host it says what to run on the machine.
+token has left and how much the installer downloads. While the page is on screen, a command whose token has run out is
+made again. After two minutes with no host it says what to run on the machine once the installer has finished.
 
 **States:** waiting long, and ran out and made again, in its own stories; an address hosts can't reach, in the
 Console's and the Hosts page's.

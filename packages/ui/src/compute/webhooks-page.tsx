@@ -1,4 +1,4 @@
-// The Webhooks page (compute console, experimental): the endpoints Kantel posts an account's sandbox events to, each
+// The Webhooks page (compute console): the endpoints Kantel posts an account's sandbox events to, each
 // with its URL, the events it gets, an Enabled switch that applies at once and how its last delivery went. Opening an
 // endpoint shows its recent deliveries; its menu sends a test event, edits or deletes it. Add endpoint shows the
 // signing secret once. Every call goes through the `WebhooksSource` the host binds; stories bind it to fixtures.
