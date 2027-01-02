@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -119,13 +118,21 @@ func TestStraysAreFound(t *testing.T) {
 // host's are: they are left alone, noted, found or strays. A confined VM of this host's is the first process of a PID
 // namespace of its own.
 func TestAnotherHostsVMInAContainerIsLeftAlone(t *testing.T) {
-	const vm = `sh -c "sleep 60; :" firecracker --api-sock ` + fc.APISocket + ` --level Warning`
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const args = ` --api-sock ` + fc.APISocket + ` --level Warning`
+	const vm = `sh -c "sleep 60; :" firecracker` + args
 	for name, c := range map[string]struct {
 		script string
+		// inside is how many processes the VM's is below the namespace's first.
+		inside int
 		found  int
 	}{
-		"a container's": {vm + " & wait", 0},
-		"a confined VM": {"exec " + vm, 1},
+		"a container's": {vm + " & wait", 1, 0},
+		"a confined VM": {"exec " + vm, 0, 1},
+		"a confined VM killed, with a thread left": {"KANTEL_FIRST_THREAD_ENDS=1 exec '" + self + "'" + args, 0, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -142,24 +149,28 @@ func TestAnotherHostsVMInAContainerIsLeftAlone(t *testing.T) {
 			go func() { defer close(over); _ = cmd.Wait() }()
 			t.Cleanup(func() { _ = cmd.Process.Kill(); <-over })
 			pid := 0
-			for deadline := time.Now().Add(5 * time.Second); pid == 0; time.Sleep(10 * time.Millisecond) {
+			until(t, "the VM's start", func() bool {
 				select {
 				case <-over:
 					t.Skip("no PID namespace of our own")
 				default:
 				}
-				if time.Now().After(deadline) {
-					t.Fatal("it never started")
+				pid = cmd.Process.Pid
+				for range c.inside + 1 {
+					pid = child(pid)
 				}
-				found, _ := filepath.Glob("/proc/[0-9]*/cmdline")
-				for _, file := range found {
-					at := filepath.Dir(file)
-					cwd, _ := os.Readlink(filepath.Join(at, "cwd"))
+				return pid != 0
+			})
+			threads := func(name, says string) bool {
+				files, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/%s", pid, name))
+				return slices.ContainsFunc(files, func(file string) bool {
 					raw, _ := os.ReadFile(file)
-					if cwd == dir && strings.Contains(string(raw), "--api-sock") {
-						pid, _ = strconv.Atoi(filepath.Base(at))
-					}
-				}
+					return strings.Contains(string(raw), says)
+				})
+			}
+			until(t, "the VM's arguments", func() bool { return threads("cmdline", "--api-sock") })
+			if strings.Contains(c.script, self) {
+				until(t, "its first thread's end", func() bool { return threads("stat", ") Z ") })
 			}
 			if left := processes(t, root).In(dir); len(left) != c.found {
 				t.Errorf("found %d by its directory, not %d", len(left), c.found)
@@ -176,6 +187,13 @@ func TestAnotherHostsVMInAContainerIsLeftAlone(t *testing.T) {
 			}
 		})
 	}
+}
+
+// child is the first process pid started, 0 for none.
+func child(pid int) (first int) {
+	raw, _ := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/children", pid, pid))
+	_, _ = fmt.Sscan(string(raw), &first)
+	return first
 }
 
 // A killed process that doesn't go keeps its memory and its directory: it is counted, no VM is started there, and what was
