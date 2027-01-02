@@ -246,6 +246,7 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 					"CREATE INDEX IF NOT EXISTS compute_api_records_sticky_disk_versions_by_disk ON compute_api_records (kind, json_extract(data, '$.diskId'), seq) WHERE kind = 'stickyDiskVersions'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_sticky_disk_versions_by_account ON compute_api_records (kind, json_extract(data, '$.accountId'), seq) WHERE kind = 'stickyDiskVersions'",
 					"CREATE INDEX IF NOT EXISTS compute_api_records_bundles_by_account ON compute_api_records (kind, json_extract(data, '$.accountId'), seq) WHERE kind = 'bundles'",
+					"CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_account_at ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.at') DESC, seq DESC) WHERE kind = 'egress'",
 				]),
 	];
 }
