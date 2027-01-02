@@ -39,6 +39,10 @@ const (
 	applyTimeoutMs = 600_000
 	// lockWaitSeconds is how long the sandbox side waits for another sync into the same checkout to finish.
 	lockWaitSeconds = 300
+	// inlinePatchLimit is the largest gzipped patch sent inline over exec stdin (192 KiB raw -> 256 KiB base64 in the
+	// API request, ~342 KiB base64 over the host WebSocket — well within the 1 MiB Worker frame and 2 MiB API limits).
+	// Larger patches go up in parts via WriteFile.
+	inlinePatchLimit = 192 * 1024
 )
 
 // Exit codes of the sandbox side, each a failure sync explains.
@@ -115,6 +119,8 @@ type checkout struct {
 	Head string
 	// Recorded is what its .kantel-base-sha holds.
 	Recorded string
+	// HasBase64 is whether the sandbox has a `base64` binary, so small patches can go inline on exec stdin.
+	HasBase64 bool
 }
 
 // baseLabelled is a git.base label and the snapshot it is on.
@@ -381,8 +387,12 @@ type remoteResult struct {
 }
 
 // remoteRun runs a command in the sandbox; a failure when it ended for a reason sync has no words for.
-func remoteRun(ctx context.Context, client *api.Client, sandboxID, command string, timeoutMs int64) (remoteResult, error) {
-	result, err := client.RunCommand(ctx, sandboxID, api.RunCommandBody{Command: command, TimeoutMs: &timeoutMs})
+func remoteRun(ctx context.Context, client *api.Client, sandboxID, command, stdin string, timeoutMs int64) (remoteResult, error) {
+	body := api.RunCommandBody{Command: command, TimeoutMs: &timeoutMs}
+	if stdin != "" {
+		body.Stdin = &stdin
+	}
+	result, err := client.RunCommand(ctx, sandboxID, body)
 	if err != nil {
 		return remoteResult{}, err
 	}
@@ -402,8 +412,8 @@ func probeCheckout(ctx context.Context, client *api.Client, sandboxID, p string)
 		"top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo not-git; exit 0; }; " +
 		`echo "top=$top"; echo "head=$(git rev-parse -q --verify HEAD 2>/dev/null)"; ` +
 		`echo "recorded=$(head -c 200 "$top"/` + baseFile + ` 2>/dev/null | tr -d '[:space:]')"; ` +
-		"command -v gzip >/dev/null && echo gzip=yes; command -v flock >/dev/null && echo flock=yes; true"
-	r, err := remoteRun(ctx, client, sandboxID, command, 60_000)
+		"command -v gzip >/dev/null && echo gzip=yes; command -v flock >/dev/null && echo flock=yes; command -v base64 >/dev/null && echo base64=yes; true"
+	r, err := remoteRun(ctx, client, sandboxID, command, "", 60_000)
 	if err != nil {
 		return checkout{}, err
 	}
@@ -440,7 +450,7 @@ func probeCheckout(ctx context.Context, client *api.Client, sandboxID, p string)
 	if top == "" {
 		top = p
 	}
-	return checkout{Top: top, Head: values["head"], Recorded: values["recorded"]}, nil
+	return checkout{Top: top, Head: values["head"], Recorded: values["recorded"], HasBase64: values["base64"] == "yes"}, nil
 }
 
 // labelledBase is the git.base label on the snapshot sandbox was made from, if it has one. A snapshot that's gone, or
@@ -470,11 +480,15 @@ func labelledBase(ctx context.Context, client *api.Client, sandbox *api.Sandbox)
 
 // applyScript is the sandbox side: one command that cleans, resets, applies and checks the tree. It holds a lock in
 // the checkout's git directory throughout, with flock, so two syncs into one checkout take turns; the lock goes when
-// the command ends, however it ends. Without flock it changes nothing. parts is the patch's parts' glob, or "" when
-// there is no patch.
-func applyScript(top, base, tree, parts, patch string) string {
+// the command ends, however it ends. Without flock it changes nothing. When inline is true, the base64-encoded gzipped
+// patch arrives on stdin; otherwise parts is the patch's parts' glob, or "" when there is no patch.
+func applyScript(top, base, tree, parts, patch string, inline bool) string {
 	cleanUp, apply := "", ""
-	if parts != "" {
+	if inline {
+		cleanUp = "rm -f " + ShellQuote(patch) + "; "
+		apply = "base64 -d | gzip -dc > " + ShellQuote(patch) + " && git apply --index --whitespace=nowarn " + ShellQuote(patch) +
+			" || " + fmt.Sprintf("{ %sexit %d; }; ", cleanUp, exitApply) + cleanUp
+	} else if parts != "" {
 		cleanUp = "rm -f " + parts + " " + ShellQuote(patch) + "; "
 		apply = "cat " + parts + " | gzip -dc > " + ShellQuote(patch) + " && git apply --index --whitespace=nowarn " + ShellQuote(patch) +
 			" || " + fmt.Sprintf("{ %sexit %d; }; ", cleanUp, exitApply) + cleanUp
@@ -486,7 +500,8 @@ func applyScript(top, base, tree, parts, patch string) string {
 		fmt.Sprintf("git cat-file -e %s^{commit} 2>/dev/null || { %sexit %d; }; ", base, cleanUp, exitNoBase) +
 		// Clean first, by the ignore rules the checkout has now: after the reset the base's would count, and a file
 		// ignored by a rule added since would go. A fork's files have new inodes, so reset reads them all again.
-		fmt.Sprintf("git clean -fdq -e /%s && git reset -q --hard %s || { %sexit %d; }; ", baseFile, base, cleanUp, exitReset) +
+		// Redirect stdin from /dev/null so hooks/filters cannot consume an inline patch waiting on fd 0.
+		fmt.Sprintf("{ git clean -fdq -e /%s && git reset -q --hard %s; } </dev/null || { %sexit %d; }; ", baseFile, base, cleanUp, exitReset) +
 		apply +
 		fmt.Sprintf(`t=$(git write-tree) || exit %d; echo "tree=$t"; `, exitTree) +
 		fmt.Sprintf(`[ "$t" = %s ] || { git status --short | head -20 >&2; exit %d; }; `, tree, exitTree) +
@@ -640,21 +655,23 @@ func syncGit(ctx context.Context, client *api.Client, sandboxID string, o syncOp
 		gz = b.Bytes()
 	}
 	uploaded := time.Now()
+	inline := len(gz) > 0 && len(gz) <= inlinePatchLimit && co.HasBase64
 	result, err := func() (remoteResult, error) {
-		if len(gz) > 0 {
+		var stdin string
+		globbed := ""
+		if inline {
+			stdin = base64.StdEncoding.EncodeToString(gz)
+		} else if len(gz) > 0 {
 			if _, err := sendParts(ctx, client, sandboxID, prefix, gz); err != nil {
 				return remoteResult{}, err
 			}
-		}
-		uploaded = time.Now()
-		globbed := ""
-		if len(gz) > 0 {
 			globbed = parts
 		}
-		return remoteRun(ctx, client, sandboxID, applyScript(co.Top, base, local.Tree, globbed, prefix+".patch"), applyTimeoutMs)
+		uploaded = time.Now()
+		return remoteRun(ctx, client, sandboxID, applyScript(co.Top, base, local.Tree, globbed, prefix+".patch", inline), stdin, applyTimeoutMs)
 	}()
 	if err != nil {
-		if len(gz) > 0 {
+		if len(gz) > 0 && !inline {
 			_, _ = client.RunCommand(ctx, sandboxID, api.RunCommandBody{
 				Command: "rm -f " + parts + " " + prefix + ".patch; true", TimeoutMs: api.Ptr(int64(30_000)),
 			})
