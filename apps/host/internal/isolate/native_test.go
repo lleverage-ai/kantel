@@ -112,35 +112,38 @@ func TestVersionTakesUnix(t *testing.T) {
 	}
 }
 
-// A native host updated by its binary alone has workerd and its worker, and no kantel-isolate: it runs workerd.
-func TestNativeWorkerdFallback(t *testing.T) {
-	bundle := t.TempDir()
-	config := `const config :Workerd.Config = (
-  services = [
-    (name = "store", external = (address = "127.0.0.1:7001", http = ())),
-    (name = "egress", external = (address = "127.0.0.1:7002", http = (style = proxy))),
-  ],
-  sockets = [
-    (name = "http", address = "127.0.0.1:8080", http = (), service = "isolate"),
-  ],
-);
-`
-	if err := os.WriteFile(filepath.Join(bundle, "config.capnp"), []byte(config), 0o644); err != nil {
-		t.Fatal(err)
+// A kantel-isolate that takes no Unix sockets, or doesn't answer what it takes, isn't run, and the create says what to do.
+// Once it is replaced, the next create runs it.
+func TestAKantelIsolateWithoutUnixSocketsIsntRun(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "kantel-isolate")
+	ran := filepath.Join(t.TempDir(), "ran")
+	install := func(version string) {
+		t.Helper()
+		script := fmt.Sprintf("#!/bin/sh\n[ \"$1\" = version ] && { %s; exit; }\necho >> %s\nexec %s \"$@\"\n", version, ran, os.Args[0])
+		if err := errors.Join(os.WriteFile(binary+".new", []byte(script), 0o755), os.Rename(binary+".new", binary)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	m := nativeManager(t, Config{LegacyWorkerd: os.Args[0], LegacyBundle: bundle})
+	install("false")
+	m := nativeManager(t, Config{Binary: binary, Assets: t.TempDir()})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	info, err := m.Create(ctx, proto.CreateParams{SandboxID: "iso_workerd", Owner: "acct"})
-	if err != nil {
-		t.Fatal(err)
+	for version, says := range map[string]string{
+		"false":                                  "asking " + binary + " its version",
+		`echo '{"version":"0.0.9"}'`:             "run the install command again",
+		`echo '{"version":"0.0.9","unixSockets'`: "run the install command again",
+	} {
+		install(version)
+		if _, err := m.Create(ctx, proto.CreateParams{SandboxID: "iso_old", Owner: "acct"}); err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("%s: %v", version, err)
+		}
 	}
-	if info.Isolate == nil || info.Isolate.Runtime != "" || info.Isolate.JavaScript {
-		t.Fatalf("workerd's runtime info: %+v", info.Isolate)
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("it was run")
 	}
-	res, err := m.Exec(ctx, proto.ExecParams{SandboxID: "iso_workerd", Command: "echo"}, nil)
-	if err != nil || res.Stdout != "workerd\n" {
-		t.Fatalf("exec: %+v %v", res, err)
+	install(`echo '{"version":"1","unixSockets":true}'`)
+	if _, err := m.Create(ctx, proto.CreateParams{SandboxID: "iso_old", Owner: "acct"}); err != nil {
+		t.Errorf("once replaced: %v", err)
 	}
 }
 

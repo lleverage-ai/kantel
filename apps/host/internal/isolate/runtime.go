@@ -81,29 +81,63 @@ func (r *runtime) alive() bool {
 	}
 }
 
-// call POSTs to the isolate runtime.
-func (r *runtime) call(ctx context.Context, path string, body any, out any) error {
-	raw, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://isolate"+path, bytes.NewReader(raw))
+// What an answer of the runtime may take. One past it is an error, as is one cut short: a runtime is its account's, and may
+// be broken or taken over, and the host holds an answer in memory as it reads it.
+const (
+	// maxExecAnswer is for /exec's: the command's output (at most 64 MiB, a message's to Kantel), the files it leaves, whose
+	// list the runtime takes back with the next command (at most 128 MiB, server.rs's DefaultBodyLimit), and which changed.
+	maxExecAnswer = 256 << 20
+	// maxAnswer is for every other, which has a few numbers and names.
+	maxAnswer = 64 << 10
+)
+
+// ask sends the runtime a request and answers the status and the whole body of its answer.
+func (r *runtime) ask(ctx context.Context, method, path string, body []byte) (status int, answer []byte, err error) {
+	req, err := http.NewRequestWithContext(ctx, method, "http://isolate"+path, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
-	req.Header.Set("content-type", "application/json")
+	if method == http.MethodPost {
+		req.Header.Set("content-type", "application/json")
+	}
 	res, err := r.client.Do(req)
 	if err != nil {
-		return err
+		return 0, nil, fmt.Errorf("isolate runtime %s: %w", path, err)
 	}
 	defer res.Body.Close()
-	data, _ := io.ReadAll(res.Body)
-	if res.StatusCode >= 300 {
+	most := int64(maxAnswer)
+	if path == "/exec" {
+		most = maxExecAnswer
+	}
+	answer, err = io.ReadAll(io.LimitReader(res.Body, most+1))
+	if err != nil {
+		return 0, nil, fmt.Errorf("isolate runtime %s: its answer broke off: %w", path, err)
+	}
+	if int64(len(answer)) > most {
+		return 0, nil, fmt.Errorf("isolate runtime %s: its answer is larger than the %d KiB it may be", path, most>>10)
+	}
+	return res.StatusCode, answer, nil
+}
+
+// call POSTs to the isolate runtime. Its answer is JSON, kept in out unless that is nil.
+func (r *runtime) call(ctx context.Context, path string, body any, out any) error {
+	raw, _ := json.Marshal(body)
+	status, answer, err := r.ask(ctx, http.MethodPost, path, raw)
+	if err != nil {
+		return err
+	}
+	if status >= 300 {
 		var e struct {
 			Error string `json:"error"`
 		}
-		_ = json.Unmarshal(data, &e)
-		return fmt.Errorf("isolate runtime %s: %d %s", path, res.StatusCode, e.Error)
+		_ = json.Unmarshal(answer, &e)
+		return fmt.Errorf("isolate runtime %s: %d %s", path, status, e.Error)
 	}
-	if out != nil {
-		return json.Unmarshal(data, out)
+	if out == nil {
+		out = &json.RawMessage{}
+	}
+	if err := json.Unmarshal(answer, out); err != nil {
+		return fmt.Errorf("isolate runtime %s: its answer isn't whole: %w", path, err)
 	}
 	return nil
 }
@@ -137,17 +171,15 @@ func (h health) info() proto.IsolateRuntime {
 func (h health) legacy() bool { return h.Runtime == "" }
 
 func (r *runtime) health(ctx context.Context) (health, error) {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://isolate/healthz", nil)
-	res, err := r.client.Do(req)
+	status, answer, err := r.ask(ctx, http.MethodGet, "/healthz", nil)
 	if err != nil {
 		return health{}, err
 	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return health{}, fmt.Errorf("isolate runtime /healthz: %d", res.StatusCode)
+	if status != http.StatusOK {
+		return health{}, fmt.Errorf("isolate runtime /healthz: %d", status)
 	}
 	var out health
-	return out, json.NewDecoder(res.Body).Decode(&out)
+	return out, json.Unmarshal(answer, &out)
 }
 
 // waitRuntime waits for the runtime to answer /healthz, and answers what it said.
