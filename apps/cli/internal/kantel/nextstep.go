@@ -31,10 +31,10 @@ func waitsForHost(s api.Sandbox) bool {
 }
 
 // whatNext is what to do about those of sandboxes that aren't working, and what to type, or "" where there is nothing
-// to do. One that has run before may hold memory a resume can't bring back, so a recovery comes after it; one that
+// to do, or only a step this CLI doesn't know. One that has run before may hold memory a resume can't bring back, so a recovery comes after it; one that
 // never has holds nothing yet, so it may as well go.
 func whatNext(c *cli.Context, sandboxes ...api.Sandbox) string {
-	var steps, resumed, restarted, recovered, deleted []string
+	var steps, resumed, restarted, recovered, forked, deleted []string
 	say := func(step string) {
 		if !slices.Contains(steps, step) {
 			steps = append(steps, step)
@@ -65,7 +65,12 @@ func whatNext(c *cli.Context, sandboxes ...api.Sandbox) string {
 		case api.SandboxNextStepDelete:
 			say(s.ID + " can't be started again.")
 			deleted = append(deleted, s.ID)
-		default:
+		case api.SandboxNextStepWait:
+			say(s.ID + " can't start until its host has it again.")
+			if s.LatestSnapshotID != nil {
+				forked = append(forked, s.ID)
+			}
+		case api.SandboxNextStepResume:
 			resumed = append(resumed, s.ID)
 			if s.Usage.RunningSeconds > 0 {
 				restarted = append(restarted, s.ID)
@@ -83,6 +88,10 @@ func whatNext(c *cli.Context, sandboxes ...api.Sandbox) string {
 	offer("Try again", "kantel resume", resumed)
 	offer("If that fails", "kantel recover", restarted)
 	offer("Recover", "kantel recover", recovered)
+	// A fork is of one sandbox: there is no command for several.
+	for _, id := range forked {
+		offer("Fork its snapshot", "kantel fork", []string{id})
+	}
 	offer("Delete", "kantel delete", deleted, "--yes")
 	lines := steps
 	width := 0
@@ -136,4 +145,6 @@ var agentSteps = map[api.SandboxNextStep]string{
 		"from its disk, without any memory it kept.",
 	api.SandboxNextStepRecover: "Restart its machine with sandbox_resume and recover: its disk is kept.",
 	api.SandboxNextStepDelete:  "It can't be started again: delete it with sandbox_delete.",
+	api.SandboxNextStepWait: "It can't start until its host has it again, which is for whoever runs the host to put right. " +
+		"If it has a snapshot, sandbox_fork starts a new one from that.",
 }

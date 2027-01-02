@@ -145,7 +145,7 @@ describe("a sandbox its host no longer has", () => {
 		expect(await given()).toMatchObject({ env: ENV });
 
 		await connectsWith();
-		expect(await now()).toMatchObject({ state: "error", reason: GONE_FROM_HOST_REASON, nextStep: "resume" });
+		expect(await now()).toMatchObject({ state: "error", reason: GONE_FROM_HOST_REASON, nextStep: "wait" });
 		expect(await given()).toBeUndefined();
 
 		const before = host.calls.length;

@@ -311,6 +311,7 @@ export function SandboxPage(props: SandboxPageProps) {
 				now={now}
 				newLike={newLike}
 				newFrom={newFrom}
+				fork={calls}
 				restartOnLatest={menu.restartOnLatest}
 			/>
 			{notice === undefined ? null : <ActionNotice notice={notice} onDismiss={() => setNotice(undefined)} />}

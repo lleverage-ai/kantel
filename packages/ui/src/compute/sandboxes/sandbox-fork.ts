@@ -52,6 +52,11 @@ export const whyNoForkFrom = (sandbox: Pick<Sandbox, "state" | "hostUnreachable"
 			? SANDBOX_STATE_LABELS.lost
 			: undefined;
 
+/** Whether a fork is what there is to do about one that failed: its host no longer has it, and its newest snapshot is left. */
+export const forkIsLeft = (
+	sandbox: Pick<Sandbox, "state" | "nextStep" | "unresponsive" | "snapshot" | "hostUnreachable">,
+): boolean => sandbox.state === "error" && sandbox.nextStep === "wait" && whyNoFork(sandbox) === undefined;
+
 /** Whether a fork of a sandbox is on its way, asked for from any of its menus. */
 export const useForking = (sandboxId: string): boolean =>
 	useSyncExternalStore(forks.subscribe, forks.changing, forks.changing).has(sandboxId);
