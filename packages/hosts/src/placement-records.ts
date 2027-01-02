@@ -29,10 +29,10 @@ export const asReported = (
 			: undefined;
 	if (made === undefined && report.state === placement.state) return placement;
 	const { returned, ...rest } = placement;
-	const back = report.state !== "lost" && (returned === true || placement.state === "lost");
+	const back = report.state === "lost" ? undefined : placement.state === "lost" ? now : returned;
 	return {
 		...rest,
-		...(back ? { returned: true as const } : {}),
+		...(back === undefined ? {} : { returned: back }),
 		...(made === undefined
 			? {}
 			: { size: made.name, vcpus: made.vcpus, memoryMiB: made.memoryMiB, diskGiB: made.diskGiB }),

@@ -56,12 +56,19 @@ export interface SandboxReportsOptions {
 interface Word {
 	readonly sandboxId: string;
 	readonly what: "has it" | "ended it";
+	/** Of an exit, the event that said it; absent, its hello did. */
+	readonly event?: HostEvent;
 	/** `again`: an earlier try failed, and the host may have said more since, or run it again. */
 	say(again: boolean): Promise<unknown>;
 }
 
-/** What the compute plane is still to be told of a host's sandboxes, one of each `what` by sandbox. */
-export type Words = Map<string, Word>;
+/** What the compute plane is still to be told of a host's sandboxes, by what one connection of its has said. */
+export interface Words {
+	/** One of each `what` by sandbox (`wordKey`). */
+	readonly waiting: Map<string, Word>;
+	/** The last event of each sandbox on it: an exit an earlier one said, or its hello, is older than that. */
+	readonly events: Map<string, HostEvent>;
+}
 
 const wordKey = ({ sandboxId, what }: Pick<Word, "sandboxId" | "what">) => `${what} ${sandboxId}`;
 
@@ -244,11 +251,16 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 	 * said no more.
 	 */
 	const unsaid = new Map<string, Words>();
+	/** Keeps a word that failed, to be said again: not an exit its host has said more since, whose own may wait there. */
+	const keep = (left: Words, word: Word) => {
+		if (word.what === "ended it" && left.events.get(word.sandboxId) !== word.event) return;
+		left.waiting.set(wordKey(word), word);
+	};
 	/** Says each of `words`, leaving those that fail in `left`, to be said again on the host's next heartbeat. */
 	const sayOf = (hostId: string, words: readonly Word[], left: Words, again = false): Promise<void> =>
 		eachOf(words, async (word) => {
 			await word.say(again).catch((error: unknown) => {
-				left.set(wordKey(word), word);
+				keep(left, word);
 				const why = error instanceof Error ? error.message : String(error);
 				const { sandboxId, what } = word;
 				log(`[hosts] couldn't report whether host ${hostId} ${what}, sandbox ${sandboxId}, to be tried again: ${why}`);
@@ -264,20 +276,30 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			return latest !== undefined && samePlacement(latest, placement) && latest.fenced === undefined && says(latest);
 		};
 
-	/** That a host has a sandbox again: said until the compute plane has it, which its placement then no longer waits for. */
-	const backWord = (placement: PlacementRecord, heldStill: () => Promise<boolean>): Word => ({
+	/**
+	 * That a host has a sandbox again: said until the compute plane has it, which its placement then no longer waits for. Only
+	 * of the return it was told of, and by the connection that said so (`on`): another's is its own to tell.
+	 */
+	const backWord = (placement: PlacementRecord, on: SaidOn, heldStill: () => Promise<boolean>): Word => ({
 		sandboxId: placement.sandboxId,
 		what: "has it",
 		async say() {
 			const { sandboxId, hostId } = placement;
 			if (compute.link?.reportBack === undefined) return;
-			const still = standing(placement, heldStill, ({ state }) => state !== "lost");
+			/** The return told, once the compute plane has asked whether it stands. */
+			let told: number | undefined;
+			const still = standing(placement, heldStill, ({ state, returned }) => {
+				told = state === "lost" ? undefined : returned;
+				return state !== "lost";
+			});
 			await compute.link.reportBack(hostId, sandboxId, { still });
-			await store.updatePlacement(sandboxId, (latest) => {
-				if (!samePlacement(latest, placement) || latest.returned === undefined) return undefined;
+			if (told === undefined) return;
+			const taken = (latest: PlacementRecord) => {
+				if (!samePlacement(latest, placement) || latest.returned !== told) return undefined;
 				const { returned: _told, ...rest } = latest;
 				return rest;
-			});
+			};
+			await store.updatePlacement(sandboxId, taken, on);
 		},
 	});
 
@@ -356,8 +378,8 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 					const said = { at: now, still: standing(placement, heldStill, ({ state }) => state === "lost") };
 					const say = async () => compute.link?.reportGone?.(hostId, sandboxId, said);
 					words.push({ sandboxId, what: "has it", say });
-				} else if (placement.state === "lost" || placement.returned === true) {
-					words.push(backWord(placement, heldStill));
+				} else if (placement.state === "lost" || placement.returned !== undefined) {
+					words.push(backWord(placement, on, heldStill));
 				}
 				if (watchesHealth && sandbox?.state === "running" && compute.link?.reportHealth !== undefined) {
 					report(
@@ -401,7 +423,10 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			const exit = exitOf(sandbox);
 			const left = unsaid.get(hostId);
 			// What it says now is newer than an exit of it the compute plane has still to be told of.
-			left?.delete(wordKey({ sandboxId: sandbox.id, what: "ended it" }));
+			left?.waiting.delete(wordKey({ sandboxId: sandbox.id, what: "ended it" }));
+			// One deleted has no more to say: it isn't kept for as long as its host stays connected.
+			if (sandbox.state === "deleted") left?.events.delete(sandbox.id);
+			else left?.events.set(sandbox.id, event);
 			let applied: () => void = () => undefined;
 			const applying = Promise.all([
 				eventsApplying.get(sandbox.id),
@@ -448,8 +473,8 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 				const only = (latest: PlacementRecord) => !again || latest.state === sandbox.state || latest.updatedAt <= at;
 				if (!(await applyReport(placement, tier, sandbox, await store.getHost(hostId), on, { only }))) return;
 				applied();
-				if (left !== undefined && (placement.state === "lost" || placement.returned === true)) {
-					await sayOf(hostId, [backWord(placement, heldStill)], left);
+				if (left !== undefined && (placement.state === "lost" || placement.returned !== undefined)) {
+					await sayOf(hostId, [backWord(placement, on, heldStill)], left);
 				}
 				// A running sandbox's guest health, which a host with `guestHealth` sends an event for each time it changes.
 				if (sandbox.state === "running") {
@@ -470,8 +495,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			// did, is all taken again on the host's heartbeats.
 			if (exit !== undefined) {
 				work.catch(() => {
-					const word: Word = { sandboxId: sandbox.id, what: "ended it", say: take };
-					left?.set(wordKey(word), word);
+					if (left !== undefined) keep(left, { sandboxId: sandbox.id, what: "ended it", event, say: take });
 				});
 				const reporting = exitsReporting.get(hostId) ?? new Set<Promise<void>>();
 				exitsReporting.set(hostId, reporting);
@@ -486,17 +510,17 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			report(work);
 		},
 		onHello(hostId) {
-			const left: Words = new Map();
+			const left: Words = { waiting: new Map(), events: new Map() };
 			unsaid.set(hostId, left);
 			exitsBefore.set(left, [...(exitsReporting.get(hostId) ?? [])]);
 			return left;
 		},
 		onHeartbeat(hostId) {
 			const left = unsaid.get(hostId);
-			if (left === undefined || left.size === 0) return;
+			if (left === undefined || left.waiting.size === 0) return;
 			// None is left while they are said, so two heartbeats never say the same one at once.
-			const words = [...left.values()];
-			left.clear();
+			const words = [...left.waiting.values()];
+			left.waiting.clear();
 			report(sayOf(hostId, words, left, true));
 		},
 		onWelcomed(hostId) {

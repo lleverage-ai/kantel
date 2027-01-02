@@ -268,10 +268,11 @@ export interface PlacementRecord {
 	 */
 	readonly deleter?: { readonly by: string; readonly until: number };
 	/**
-	 * Its host has it again, after saying it hadn't (`lost`), and the compute plane is still to be told so: written with the
-	 * state that says it has, and gone once it has been told. So it is told whatever becomes of the gateway meanwhile.
+	 * When its host had it again, after saying it hadn't (`lost`), while the compute plane is still to be told so: written
+	 * with the state that says it has, and gone once it has been told of that very return. So it is told whatever becomes of
+	 * the gateway meanwhile.
 	 */
-	readonly returned?: true;
+	readonly returned?: number;
 }
 
 /** What placement needs from each host's placements: its booked microVM vCPUs and isolate owners. */

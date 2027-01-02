@@ -16,11 +16,12 @@ import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore, type HostStore } from "../src/store.ts";
 import { createTunnelTickets } from "../src/tunnel.ts";
-import { heldStore } from "./barrier.ts";
+import { type Barrier, barrier, heldStore, turn } from "./barrier.ts";
 import { FakeHost } from "./fake-host.ts";
 
 const ROOT = { userId: "usr_root", name: "Root", superAdmin: true };
 const WHY = "its memory guard stopped it";
+const CAPACITY = { freeMemoryMiB: 20_000, freeDiskGiB: 400, running: 0, stopped: 0, load1: 0.1 };
 const closers: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
 	for (const close of closers.splice(0).reverse()) await close();
@@ -37,7 +38,11 @@ async function setup(stamps = true) {
 		throw new Error("the store is away");
 	};
 	const hosts = createMemoryHostStore();
-	const { store: through, quiet } = heldStore({
+	const {
+		store: through,
+		hold,
+		quiet,
+	} = heldStore({
 		...hosts,
 		updatePlacement: async (...args: Parameters<HostStore["updatePlacement"]>) => {
 			fails("placements");
@@ -115,6 +120,7 @@ async function setup(stamps = true) {
 		api,
 		hosts,
 		failing,
+		hold,
 		host,
 		settled,
 		id,
@@ -135,8 +141,7 @@ async function setup(stamps = true) {
 			await settled();
 		},
 		async beats() {
-			const capacity = { freeMemoryMiB: 20_000, freeDiskGiB: 400, running: 0, stopped: 0, load1: 0.1 };
-			host.send({ type: "heartbeat", heartbeat: { capacity } });
+			host.send({ type: "heartbeat", heartbeat: { capacity: CAPACITY } });
 			await settled();
 		},
 		now: () => root.getSandbox(id),
@@ -152,7 +157,7 @@ describe("that a host has a sandbox again", () => {
 		failing.records = 1;
 		await connects(stopped);
 		expect((await now()).reason).toBe(GONE_FROM_HOST_REASON);
-		expect(await returned()).toBe(true);
+		expect(await returned()).toBeDefined();
 
 		await restarts(stopped);
 		expect(await now()).toMatchObject({ state: "error", reason: BACK_ON_HOST_REASON, nextStep: "resume" });
@@ -171,8 +176,47 @@ describe("that a host has a sandbox again", () => {
 		failing.placements = 1;
 		await beats();
 		expect((await now()).reason).toBe(BACK_ON_HOST_REASON);
-		expect(await returned()).toBe(true);
+		expect(await returned()).toBeDefined();
 		await beats();
+		expect(await returned()).toBeUndefined();
+	});
+
+	it("is left for the next connection to say where that took over as it was told", async () => {
+		const { api, hosts, hold, host, connects, settled, id, stopped, now, returned } = await setup();
+		await connects();
+		// Told of by one connection, its host on another before the compute plane asks whether that stands.
+		const real = api.service.reportBack;
+		const told = barrier();
+		vi.spyOn(api.service, "reportBack").mockImplementationOnce(async (...report) => {
+			await told.pass();
+			return real(...report);
+		});
+		host.connect([stopped]);
+		await told.entered;
+		const reading = hold("placementsOn");
+		host.connect([stopped]);
+		await reading.entered;
+		told.open();
+		await turn();
+		await turn();
+		expect(await returned()).toBeDefined();
+		reading.open();
+		await vi.waitFor(async () => expect((await now()).reason).toBe(BACK_ON_HOST_REASON));
+		await settled();
+		expect((await hosts.getPlacement(id))?.returned).toBeUndefined();
+	});
+
+	it("is told of again where it was lost and back again as the first was told", async () => {
+		const { api, hosts, connects, id, stopped, returned } = await setup();
+		await connects();
+		const real = api.service.reportBack;
+		vi.spyOn(api.service, "reportBack").mockImplementationOnce(async (...report) => {
+			await real(...report);
+			await hosts.updatePlacement(id, (latest) => ({ ...latest, returned: 5 }));
+		});
+		await connects(stopped);
+		expect(await returned()).toBe(5);
+		await connects(stopped);
 		expect(await returned()).toBeUndefined();
 	});
 
@@ -186,7 +230,7 @@ describe("that a host has a sandbox again", () => {
 		await connects();
 		failing.records = 1;
 		await says(stopped);
-		expect(await returned()).toBe(true);
+		expect(await returned()).toBeDefined();
 		await connects();
 		expect(await returned()).toBeUndefined();
 	});
@@ -251,6 +295,56 @@ describe.each([
 		await beats();
 		expect((await now()).state).toBe("running");
 	});
+
+	it.each(["as an event said it", "on a heartbeat"])(
+		"never takes the place of a later one, failing late %s",
+		async (when) => {
+			const { root, api, host, beats, settled, id, ended, now } = await setup(stamps);
+			const real = api.service.reportExit;
+			const tries: { readonly at: Barrier; readonly fails: boolean }[] = [];
+			const reported = vi.spyOn(api.service, "reportExit").mockImplementation(async (...report) => {
+				const turnOf = tries.shift();
+				await turnOf?.at.pass();
+				if (turnOf?.fails) throw new Error("the store is away");
+				return real(...report);
+			});
+			const tried = (fails: boolean) => {
+				const at = barrier();
+				tries.push({ at, fails });
+				return at;
+			};
+			const ends = () =>
+				host.send({ type: "event", event: { kind: "sandbox", at: 1, sandbox: host.sandboxes.get(id) } });
+			const running = host.sandboxes.get(id) as HostSandbox;
+			const first = tried(true);
+			host.sandboxes.set(id, { ...running, ...ended });
+			ends();
+			await first.entered;
+			let late = first;
+			if (when === "on a heartbeat") {
+				first.open();
+				await settled();
+				late = tried(true);
+				host.send({ type: "heartbeat", heartbeat: { capacity: CAPACITY } });
+				await late.entered;
+			}
+			// Started again, and ended again, before that one fails.
+			await root.stopSandbox(id, { wait: true });
+			await root.startSandbox(id, { wait: true });
+			const second = tried(true);
+			host.sandboxes.set(id, { ...(host.sandboxes.get(id) as HostSandbox), state: "stopped", error: "it crashed" });
+			ends();
+			await second.entered;
+			second.open();
+			await settled();
+			late.open();
+			await settled();
+			reported.mockClear();
+			await beats();
+			expect(reported.mock.calls.map(([, , error]) => error)).toEqual(["it crashed"]);
+			expect(await now()).toMatchObject({ state: "error", reason: hostExitReason("it crashed") });
+		},
+	);
 
 	it("is said no more once its host says it runs", async () => {
 		const { api, failing, says, beats, ended, now } = await setup(stamps);
