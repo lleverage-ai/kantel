@@ -331,7 +331,7 @@ kantel browser sbx_g2yy5jhyqr                   # starts Chromium: opens its liv
 
 ## Environments and protected variables
 
-An [environment](/sandboxes/environments/) holds the variables, secret files, repositories and grants a new sandbox starts with. A protected variable never enters the sandbox: it gets a `kph_…` placeholder, which the egress proxy swaps for the value only in requests to the destinations you bind it to.
+An [environment](/sandboxes/environments/) holds the variables, secret files, repositories and egress rules a new sandbox starts with. A protected variable never enters the sandbox: it gets a `kph_…` placeholder, which the egress proxy swaps for the value only in requests to the destinations you bind it to.
 
 ```sh
 kantel env create work
@@ -344,8 +344,8 @@ kantel new --env work
 - Setting a protected variable again with a new value rotates it: running sandboxes keep their placeholder and send the new value. It stays protected unless you give `--plain`, and it keeps the bindings the variable has when the new value is written, including any changed since. If someone removed it or made it plain in the meantime, the rotation is refused rather than saving the new value unprotected. `--keep-value` with new `--bind`s changes where it may go without entering it again.
 - `env show <env>` shows a plain variable's value, but for a protected one only `protected` and its bindings. No command prints a protected value, with or without `--json`.
 - `env file <env> <path>` adds a secret file from `--from <file>` or stdin, with `--mode` (default `0600`), and `env file rm` removes one. `env repo add <env> <url> [--path] [--ref]` clones a repository into new sandboxes, and `env repo rm` stops it.
-- `env grant <env> allow|deny <domain> [--method M]… [--path P]…` adds a [grant](/sandboxes/egress-proxy/#grants) for the environment's sandboxes, and `grant <sandbox> …` one for a single sandbox. `env grant rm` and `grant rm` remove one by its ID. Each of these edits sends the list as it read it, and Kantel refuses the write if the list changed in between, so the command reads it again and redoes the edit rather than undoing someone else's change. The domain `*` is every domain.
-- `egress <sandbox>` prints the sandbox's [egress log](/sandboxes/environments/#the-egress-log): each request's time, method, domain and path, whether it was allowed, the refusal's code or the grant that decided, and the protected variables swapped in. `--denied` shows refusals only.
+- `env grant <env> allow|deny <domain> [--method M]… [--path P]…` adds an [egress rule](/sandboxes/egress-proxy/#rules-for-an-environment-or-one-sandbox) for the environment's sandboxes, and `grant <sandbox> …` one for a single sandbox. `env grant rm` and `grant rm` remove one by its ID. Each of these edits sends the list as it read it, and Kantel refuses the write if the list changed in between, so the command reads it again and redoes the edit rather than undoing someone else's change. The domain `*` is every domain.
+- `egress <sandbox>` prints the sandbox's [egress log](/sandboxes/environments/#the-egress-log): each request's time, method, domain and path, whether it was allowed, the refusal's code or the rule that decided, and the protected variables swapped in. `--denied` shows refusals only.
 - `egress policy` shows what every sandbox in the account may reach, as the console's Egress page does. `egress policy allow <domain>…` and `egress policy deny <domain>…` add to its lists, and take off them with `--remove`.
 
 An environment is named by its name or its `env_…` ID.

@@ -20,7 +20,7 @@ func templates() cli.Section {
 func templateListCommand() *cli.Command {
 	return &cli.Command{
 		Name: "template list", Summary: "The account's templates, which new microVMs can be made from",
-		Details: "A template is a microVM's image, vCPUs and memory, variables, setup script and egress grants, which Kantel\n" +
+		Details: "A template is a microVM's image, vCPUs and memory, variables, setup script and egress rules, which Kantel\n" +
 			"builds once so that sandboxes made from it start quickly: kantel new --template <name> makes one. BUILD is how\n" +
 			"its build stands. Templates are made and changed in the console, under Templates; a deployment may have them\n" +
 			"off.",

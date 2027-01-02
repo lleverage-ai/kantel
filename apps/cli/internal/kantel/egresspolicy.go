@@ -17,7 +17,7 @@ func egressPolicyCommand() *cli.Command {
 	return &cli.Command{
 		Name: "egress policy", Summary: "What every sandbox in the account may reach, and the domains it allows and denies",
 		Details: "It is the console's Egress page: anything, only the allowed domains, or nothing. Deny wins. An environment's and a\n" +
-			"sandbox's own grants apply on top (kantel env show <env>, kantel egress <sandbox>). Choose between the three, or\n" +
+			"sandbox's own rules apply on top (kantel env show <env>, kantel egress <sandbox>). Choose between the three, or\n" +
 			"send requests on through a proxy of your own, on that page: it prints the address.",
 		Examples: []cli.Example{
 			{What: "What sandboxes may reach", Line: "kantel egress policy"},

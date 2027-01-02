@@ -1,5 +1,5 @@
 // The Environments pages (compute console): what a sandbox gets from each environment it uses, several in order. The
-// list shows an account's environments; opening one shows its variables, secret files, repositories and egress grants,
+// list shows an account's environments; opening one shows its variables, secret files, repositories and egress rules,
 // each with its own add and remove. A variable can be protected: it's bound to the hosts it may be sent to, every sandbox gets its own
 // `kph_` placeholder for it, and the host's egress proxy swaps the placeholder for the value only on a request to one
 // of those hosts, so the value never enters a sandbox. Every call goes through the `EnvironmentsSource` the host binds.

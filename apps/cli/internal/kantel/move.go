@@ -144,9 +144,9 @@ func upgradeCommand() *cli.Command {
 			noWaitFlag,
 		},
 		Details: "Upgrade when a command says it needs a microVM, or before work an isolate can't do: git, npm or pip\n" +
-			"packages, a build, a server, Docker. The sandbox keeps its ID, name, labels, env, environments, grants and protected\n" +
-			"variables. Its /workspace files are in the microVM at /home/user/workspace, and /workspace links there, so\n" +
-			"its paths still work. A stopped isolate comes back as a running microVM. If the microVM can't be made, the\n" +
+			"packages, a build, a server, Docker. The sandbox keeps its ID, name, labels, env, environments, egress\n" +
+			"rules and protected variables. Its /workspace files are in the microVM at /home/user/workspace, and\n" +
+			"/workspace links there, so its paths still work. A stopped isolate comes back as a running microVM. If the microVM can't be made, the\n" +
 			"isolate is left as it was. Commands sent meanwhile wait for it.\n\n" +
 			"--from starts the microVM from a snapshot of a microVM, as kantel new --from does, such as one with a\n" +
 			"repository cloned and its dependencies installed. The isolate's files are laid over what the snapshot has\n" +

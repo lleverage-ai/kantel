@@ -405,7 +405,7 @@ func TestHelpFitsTheTerminal(t *testing.T) {
 	contains(t, "a flag's second line, under its first", flags, "\n             terminal, and refused anywhere else")
 	// A script or an agent gets each command whole on a line.
 	contains(t, "not a terminal", run(t, []string{"help"}, opts{}).Stdout,
-		"  env                            Environments: variables, secrets, files, repos and grants for new sandboxes\n")
+		"  env                            Environments: variables, secrets, files, repos and egress rules for new sandboxes\n")
 }
 
 // The help opens with what people use every day and the groups; --all has every command.

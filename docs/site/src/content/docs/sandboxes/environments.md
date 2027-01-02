@@ -1,6 +1,6 @@
 ---
 title: Environments and protected variables
-description: Give sandboxes the variables, secret files, repositories and grants they need from named environments, one or several in order. A protected variable never enters the sandbox; the host's egress proxy puts the value into requests to the places you bind it to.
+description: Give sandboxes the variables, secret files, repositories and egress rules they need from named environments, one or several in order. A protected variable never enters the sandbox; the host's egress proxy puts the value into requests to the places you bind it to.
 sidebar:
   badge:
     text: Experimental
@@ -8,7 +8,7 @@ sidebar:
 ---
 
 :::caution[Experimental]
-Environments are part of Kantel's API, which every control plane serves. Protected variables and grants work on sandboxes on [your own hosts](/hosts/), whose egress proxy does the work, not on the built-in stand-in (`KANTEL_COMPUTE_BACKEND=stub`). Their shapes may still change.
+Environments are part of Kantel's API, which every control plane serves. Protected variables and egress rules work on sandboxes on [your own hosts](/hosts/), whose egress proxy does the work, not on the built-in stand-in (`KANTEL_COMPUTE_BACKEND=stub`). Their shapes may still change.
 :::
 
 An environment is a named set of things a sandbox gets. Make one for each kind of work, such as `work` or `ci`, and start sandboxes with it: `kantel new --env work`. A sandbox can have [several](#several-environments), in order, and you can [attach and detach](#attach-and-detach) them while it exists.
@@ -20,11 +20,11 @@ An environment is a named set of things a sandbox gets. Make one for each kind o
 | Variables | Environment variables every command sees. A plain one holds its value. A [protected](#plain-and-protected-variables) one holds a placeholder, never the value |
 | Secret files | Files written into the sandbox once it runs, such as `~/.npmrc`. Kantel keeps their content encrypted and never shows it again, but the sandbox can read them |
 | Repositories | `https://` git repositories cloned into the sandbox once it runs, through the egress proxy |
-| Grants | Rules that allow or refuse requests by domain, method and path, on top of the account's [egress policy](/sandboxes/egress-proxy/#grants) |
+| Egress rules | They allow or refuse requests by domain, method and path, [on top of the account's egress policy](/sandboxes/egress-proxy/#rules-for-an-environment-or-one-sandbox). The command line and the API call them grants |
 
-Changes apply to sandboxes made with the environment, or that it's attached to, after them. The exceptions are a protected variable's value and bindings, and grants, which running sandboxes pick up within seconds.
+Changes apply to sandboxes made with the environment, or that it's attached to, after them. The exceptions are a protected variable's value and bindings, and egress rules, which running sandboxes pick up within seconds.
 
-An [isolate](/sandboxes/types/) sandbox gets the variables, protected ones included, and the grants. Secret files and repositories need a microVM: an isolate keeps files only under `/workspace` and has no `git`. Kantel doesn't skip them silently. Each one that can't be written or cloned is a `sandbox.degraded` event saying why, and the sandbox keeps running.
+An [isolate](/sandboxes/types/) sandbox gets the variables, protected ones included, and the egress rules. Secret files and repositories need a microVM: an isolate keeps files only under `/workspace` and has no `git`. Kantel doesn't skip them silently. Each one that can't be written or cloned is a `sandbox.degraded` event saying why, and the sandbox keeps running.
 
 Names are lower-case letters, digits and hyphens, unique in the account. Each environment has an ID too, such as `env_3k8m2xq9pa`, and every command takes either.
 
@@ -77,7 +77,7 @@ A sandbox can have up to 10 environments, in order. Keep each one to one thing, 
 kantel new --type microvm --env work --env lleverage-github
 ```
 
-Where two set the same variable, secret file path or repository path, the later one wins: here `lleverage-github`'s `GH_TOKEN` over any `GH_TOKEN` in `work`. A protected variable's value comes from the environment that wins its name. Grants add up: the sandbox has every environment's, and where a deny and an allow both match a request, the deny wins. The sandbox's own variables come last, over all of them.
+Where two set the same variable, secret file path or repository path, the later one wins: here `lleverage-github`'s `GH_TOKEN` over any `GH_TOKEN` in `work`. A protected variable's value comes from the environment that wins its name. Egress rules add up: the sandbox has every environment's, and where a deny and an allow both match a request, the deny wins. The sandbox's own variables come last, over all of them.
 
 `kantel env list <sandbox>` lists a sandbox's environments in order, with what each loses to a later one, as the console's sandbox page does.
 
@@ -96,12 +96,12 @@ An attached environment goes last, so it wins over the others, unless `--positio
 When you attach one:
 
 - The sandbox's variables are worked out again from all of its environments as they are now, then its own. New commands see them at once, and so do services that read `/etc/kantel/env`, on hosts that support it. An SSH session or the desktop's terminal sees them once the sandbox restarts.
-- Its grants and protected variables apply by the time the call answers, or soon after where the sandbox's host is slow or away. The answer then has `rulesPending: true`, and so does the sandbox's list of environments until the host has them.
+- Its egress rules and protected variables apply by the time the call answers, or soon after where the sandbox's host is slow or away. The answer then has `rulesPending: true`, and so does the sandbox's list of environments until the host has them.
 - A running sandbox gets its secret files and repositories now, in the background. A stopped one gets them when it next starts, and is shown as pending until then, as is what a running one couldn't be given for now (`pendingUntilStart`). Only its own files are written, and those whose winner the attach changed: files you've edited at other paths stay as they are.
 - Attaching one the sandbox has already moves it, and writes the files the move gives it. Its repositories aren't cloned again.
 - Running processes keep the variables they started with. Restart them to pick up the change.
 
-When you detach one, its variables go from new commands, and its protected variables stop resolving and its grants go by the time the call answers, or soon after, with `rulesPending: true`, where the sandbox's host is slow or away. Secret files it wrote and repositories it cloned stay in the sandbox: remove them yourself if they shouldn't be there. Running processes keep the variables they started with, placeholders included, but a placeholder of the environment's no longer gets its value.
+When you detach one, its variables go from new commands, and its protected variables stop resolving and its egress rules go by the time the call answers, or soon after, with `rulesPending: true`, where the sandbox's host is slow or away. Secret files it wrote and repositories it cloned stay in the sandbox: remove them yourself if they shouldn't be there. Running processes keep the variables they started with, placeholders included, but a placeholder of the environment's no longer gets its value.
 
 Deleting an environment takes it off every sandbox that has it, as a detach does. Each attach and detach is a `sandbox.environments_changed` [event](/api/reference/events/).
 
@@ -153,7 +153,7 @@ It is never in the sandbox, its environment or its disk, a snapshot or a fork, t
 The proxy can swap a placeholder only in a request it can read. It reads:
 
 - plain HTTP requests;
-- HTTPS requests to a bound domain, and to one with a [grant](/sandboxes/egress-proxy/#grants) that names methods or paths.
+- HTTPS requests to a bound domain, and to one with a [rule](/sandboxes/egress-proxy/#rules-for-an-environment-or-one-sandbox) that names methods or paths.
 
 For those domains the proxy ends TLS itself, with a certificate from a certificate authority of the sandbox's own. That authority can only sign for the bound domains, its key never enters the sandbox, and its certificate is in the sandbox's system trust store. The proxy then opens its own TLS connection to the real site and checks that site's certificate against the usual public roots. It offers HTTP/1.1 only, and passes WebSocket upgrades through.
 
@@ -205,12 +205,12 @@ When the proxy refuses a request, or can't complete one, it answers the sandbox 
 | Header | What it holds |
 | --- | --- |
 | `X-Kantel-Proxy-Error` | The code, below |
-| `X-Kantel-Proxy-Rule` | The grant that decided, such as `deny DELETE api.github.com /repos/*` |
+| `X-Kantel-Proxy-Rule` | The rule that decided, such as `deny DELETE api.github.com /repos/*` |
 | `X-Kantel-Proxy-Variable` | The variable whose placeholder was in the wrong place, for `placeholder-unbound` |
 
 | Code | Why |
 | --- | --- |
-| `denied` | A grant refused the request. `X-Kantel-Proxy-Rule` names it |
+| `denied` | A rule refused the request. `X-Kantel-Proxy-Rule` names it |
 | `placeholder-unbound` | The request carried a placeholder to a destination outside the variable's bindings. Nothing was sent |
 | `placeholder-unknown` | The request carried a placeholder that isn't this sandbox's, such as a fork's parent's. It is never swapped, and nothing was sent |
 | `secret-unavailable` | The host couldn't get the value from Kantel, such as while the control plane is unreachable. Nothing was sent |
@@ -259,7 +259,7 @@ A client that pins certificates refuses the proxy's certificate for a domain it 
 
 Two limits are worth knowing:
 
-- **A placeholder in a tunnel the proxy doesn't read isn't seen.** If a program sends a placeholder over HTTPS to a domain it isn't bound to, and no grant has the proxy read that domain, the proxy can't see it, so it can't refuse it. It isn't swapped either, so what arrives there is worthless.
+- **A placeholder in a tunnel the proxy doesn't read isn't seen.** If a program sends a placeholder over HTTPS to a domain it isn't bound to, and no rule has the proxy read that domain, the proxy can't see it, so it can't refuse it. It isn't swapped either, so what arrives there is worthless.
 - **A bound API that hands the value back can leak it.** The proxy scrubs the value from responses, back to the placeholder, so an API that stores a value and echoes it as it was gives the sandbox only the placeholder. An API that can transform what it returns, such as one that stores a value and later serves it base64-encoded, can still hand the real value to the sandbox. Bind narrowly, with path prefixes and methods, to the endpoints that need the credential.
 
 ## The API and the console
@@ -273,9 +273,9 @@ Environments belong to the account, as the [proxy settings](/sandboxes/egress-pr
 | `PUT` and `DELETE /v1/environments/{environmentId}/variables/{name}` | Set a variable, and remove it |
 | `PUT /v1/environments/{environmentId}/files`, `DELETE …/files?path=` | Set a secret file, and remove it |
 | `PUT /v1/environments/{environmentId}/repos` | Replace its repositories |
-| `PUT /v1/environments/{environmentId}/grants` | Replace its grants |
-| `GET /v1/sandboxes/{sandboxId}/egress` | A sandbox's egress log, its protected variables (names and the first 8 characters of their placeholders) and its grants |
-| `PUT /v1/sandboxes/{sandboxId}/grants` | Replace a sandbox's own grants |
+| `PUT /v1/environments/{environmentId}/grants` | Replace its egress rules |
+| `GET /v1/sandboxes/{sandboxId}/egress` | A sandbox's egress log, its protected variables (names and the first 8 characters of their placeholders) and its rules |
+| `PUT /v1/sandboxes/{sandboxId}/grants` | Replace a sandbox's own egress rules |
 | `GET /v1/sandboxes/{sandboxId}/environments` | A sandbox's environments, in order, each with what a later one sets instead (`shadowed`) and whether its files and repositories are still to come (`pending`), and only when the sandbox next starts (`pendingUntilStart`) |
 | `POST /v1/sandboxes/{sandboxId}/environments` | Attach one: `{"environment": "ci", "position": 0}`. Without `position`, it goes last |
 | `DELETE /v1/sandboxes/{sandboxId}/environments/{environmentId}` | Detach one |

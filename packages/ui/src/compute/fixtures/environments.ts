@@ -373,7 +373,7 @@ export function createEnvironmentFixtures(state: FixtureState): EnvironmentsSour
 		setGrants: (id, grants, expected) =>
 			gate(() => {
 				const env = find(environments, id, "environment");
-				requireGrants(expected, env.grants, "The environment's grants");
+				requireGrants(expected, env.grants, "The environment's rules");
 				return putEnvironment({ ...env, grants });
 			}),
 	};

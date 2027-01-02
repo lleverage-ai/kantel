@@ -48,7 +48,7 @@ Store each customer's key in your secret manager, beside the customer's record, 
 ## Picking a sandbox for each task
 
 - **Start in an isolate.** It starts in milliseconds and costs almost nothing, and most of what an agent does fits: calling APIs, reading and reshaping files, short scripts with [`node` and `python`](/sandboxes/types/#node-and-python). Create it when the agent first needs to run something, not when its session starts.
-- **Upgrade when the task needs a machine.** A command that needs something an isolate hasn't got (`git`, a package install, a build, Docker) answers `needsMicrovm`. [Upgrade](/sandboxes/types/#upgrade-an-isolate-to-a-microvm) the sandbox, or create it with `autoUpgrade: true` to have Kantel do it and run the command again. It keeps its ID, files, environments and grants, so your records don't change.
+- **Upgrade when the task needs a machine.** A command that needs something an isolate hasn't got (`git`, a package install, a build, Docker) answers `needsMicrovm`. [Upgrade](/sandboxes/types/#upgrade-an-isolate-to-a-microvm) the sandbox, or create it with `autoUpgrade: true` to have Kantel do it and run the command again. It keeps its ID, files, environments and egress rules, so your records don't change.
 - **Make a microVM up front** only for work you know needs one: a repository to build, a browser, a server with a URL.
 
 ```ts
@@ -73,7 +73,7 @@ An automatic upgrade runs the whole command again, so make commands that may nee
 
 ## Secrets and the network
 
-Put each customer's credentials in an [environment](/sandboxes/environments/) in their organisation, as protected variables. A sandbox made from it gets a placeholder, and the [egress proxy](/sandboxes/egress-proxy/) swaps in the real value only on requests to the hosts it's bound to, so code in the sandbox, a `node` or `python` script included, never holds the secret. Give the environment the grants (allowed hosts and methods) that customer's work needs. `kantel egress <sandbox>`, or the API's egress log, shows every request a sandbox made, and whether a secret went with it.
+Put each customer's credentials in an [environment](/sandboxes/environments/) in their organisation, as protected variables. A sandbox made from it gets a placeholder, and the [egress proxy](/sandboxes/egress-proxy/) swaps in the real value only on requests to the hosts it's bound to, so code in the sandbox, a `node` or `python` script included, never holds the secret. Give the environment the egress rules (allowed hosts and methods) that customer's work needs. `kantel egress <sandbox>`, or the API's egress log, shows every request a sandbox made, and whether a secret went with it.
 
 ## Files in and out
 

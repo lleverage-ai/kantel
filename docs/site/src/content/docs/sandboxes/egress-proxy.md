@@ -1,6 +1,6 @@
 ---
 title: Egress proxy
-description: How a sandbox on your hosts reaches the internet, and how to limit it. Set an account's allow and deny lists, narrow them by method and path with grants, send its traffic on through a proxy of your own with credentials the sandbox never sees, and recognise a refusal.
+description: How a sandbox on your hosts reaches the internet, and how to limit it. Set an account's allow and deny lists, add rules by method and path for an environment or one sandbox, send its traffic on through a proxy of your own with credentials the sandbox never sees, and recognise a refusal.
 sidebar:
   badge:
     text: Experimental
@@ -11,7 +11,7 @@ sidebar:
 The proxy settings are part of Kantel's API, which every control plane serves. They apply to sandboxes on [your own hosts](/hosts/), not the built-in stand-in (`KANTEL_COMPUTE_BACKEND=stub`). Their shapes may still change.
 :::
 
-Every sandbox on a host goes out through one door: the egress proxy that `kantel-host` runs. An account's proxy settings decide which sites the door opens to, and can send what goes through on to a proxy of your own. [Grants](#grants) narrow that by method and path for the sandboxes that use an environment, or for one sandbox.
+Every sandbox on a host goes out through one door: the egress proxy that `kantel-host` runs. An account's proxy settings decide which sites the door opens to, and can send what goes through on to a proxy of your own. [Rules of their own](#rules-for-an-environment-or-one-sandbox) narrow that by method and path for the sandboxes that use an environment, or for one sandbox.
 
 The same proxy puts [protected variables](/sandboxes/environments/) into requests: the sandbox holds a placeholder, and the proxy swaps in the real value only for the destinations it is bound to.
 
@@ -164,34 +164,36 @@ The console's choices for what sandboxes may reach map onto these fields. **Anyt
 
 ### Rules
 
-A rule is a domain:
+An account's rule is a domain:
 
 - `api.github.com` matches that name only;
 - `*.github.com` matches every name under `github.com`, but not `github.com` itself, so list both if you want both;
 - `*` matches every name.
 
-Names are compared without regard to case. A rule doesn't name a port, a path or an address range: `10.0.0.0/8` is accepted, but it matches only a request for the literal name `10.0.0.0/8`, which never happens. Rules apply to the name a program asks the proxy for, before it is resolved. To allow private addresses, use the host's `egressAllowCIDRs` instead. To decide by method or path, use a grant.
+Names are compared without regard to case. A rule doesn't name a port, a path or an address range: `10.0.0.0/8` is accepted, but it matches only a request for the literal name `10.0.0.0/8`, which never happens. Rules apply to the name a program asks the proxy for, before it is resolved. To allow private addresses, use the host's `egressAllowCIDRs` instead. To decide by method or path, use a [rule for an environment or one sandbox](#rules-for-an-environment-or-one-sandbox).
 
-## Grants
+<a id="grants"></a>
 
-A grant allows or refuses requests to a domain, optionally only those with certain methods or paths. An [environment](/sandboxes/environments/) has grants for every sandbox that uses it, and a sandbox can have grants of its own. A sandbox with several environments has all of their grants.
+## Rules for an environment or one sandbox
+
+An [environment](/sandboxes/environments/) can have rules for every sandbox that uses it, and a sandbox can have rules of its own. Each allows or refuses requests to a domain, optionally only those with certain methods or paths. A sandbox with several environments has all of their rules. The command line and the API call these rules grants:
 
 ```sh
 kantel env grant work deny api.github.com --method DELETE --path '/repos/**'
 kantel grant sbx_4kq9x2mt allow uploads.example.com --method PUT --path '/incoming/*'
-kantel egress sbx_4kq9x2mt    # the sandbox's grants and its log
+kantel egress sbx_4kq9x2mt    # the sandbox's rules and its log
 kantel grant rm sbx_4kq9x2mt grt_8f2k
 ```
 
 | Part | What it matches |
 | --- | --- |
-| Domain (`host` in the API) | A name, as in a [rule](#rules): `api.github.com`, or `*.github.com` for the names under it |
+| Domain (`host` in the API) | A name, as in an [account's rule](#rules): `api.github.com`, or `*.github.com` for the names under it |
 | Methods | Any of these methods, such as `DELETE`. None: every method |
 | Paths | Any of these path patterns. `*` matches one segment and `**` the rest, so `/repos/*` matches `/repos/app` but not `/repos/app/issues`, and `/repos/**` matches both. None: every path. The query isn't part of the path |
 
-Grants apply on top of the account's allow and deny rules: its environments' first, then the sandbox's own. Where a deny and an allow both match a request, the deny wins. A change to a running sandbox's own grants is in force once the call answers. Where its host is slow or away the call answers after about 2 seconds at most, with `pending: true`, and Kantel keeps sending the change until the host has it. Running sandboxes pick up a change to an environment's grants within seconds.
+These rules apply on top of the account's: its environments' first, then the sandbox's own. Where a deny and an allow both match a request, the deny wins. A change to a running sandbox's own rules is in force once the call answers. Where its host is slow or away the call answers after about 2 seconds at most, with `pending: true`, and Kantel keeps sending the change until the host has it. Running sandboxes pick up a change to an environment's rules within seconds.
 
-The proxy refuses a request a grant denies with status 403 and two headers, `X-Kantel-Proxy-Error: denied` and `X-Kantel-Proxy-Rule`, which names the grant:
+The proxy refuses a request a rule denies with status 403 and two headers, `X-Kantel-Proxy-Error: denied` and `X-Kantel-Proxy-Rule`, which names the rule:
 
 ```text
 HTTP/1.1 403 Forbidden
@@ -204,9 +206,9 @@ X-Kantel-Proxy-Rule: deny DELETE api.github.com /repos/**
 
 ### Which HTTPS the proxy reads
 
-To match a method or a path in an HTTPS request, the proxy has to read it. It does that only for the domains that need it: one with a grant that names methods or paths, and one a protected variable is bound to. For those, it ends TLS with a certificate from a certificate authority of the sandbox's own, which can sign only for those domains and whose certificate is in the sandbox's trust store, and opens its own verified TLS connection to the real site.
+To match a method or a path in an HTTPS request, the proxy has to read it. It does that only for the domains that need it: one with a rule that names methods or paths, and one a protected variable is bound to. For those, it ends TLS with a certificate from a certificate authority of the sandbox's own, which can sign only for those domains and whose certificate is in the sandbox's trust store, and opens its own verified TLS connection to the real site.
 
-HTTPS to every other domain stays a tunnel the proxy passes on without reading. A grant with only a domain decides on the tunnel as a whole, as a rule does. The proxy reads only port 443, so a tunnel to another port of a domain that a method or path deny grant covers is refused: the proxy couldn't check what goes through it. The same applies to a deny grant with methods or paths on `*`, which no certificate can be made for. Every request on a connection the proxy reads is checked against the sandbox's grants at the time it is sent, so a grant changed while a connection is open applies to that connection's next request. A client that pins certificates refuses the proxy's certificate for an intercepted domain, so give method and path grants only to domains where that is acceptable.
+HTTPS to every other domain stays a tunnel the proxy passes on without reading. A rule with only a domain decides on the tunnel as a whole. The proxy reads only port 443, so a tunnel to another port of a domain that a deny rule with methods or paths covers is refused: the proxy couldn't check what goes through it. The same applies to a deny rule with methods or paths on `*`, which no certificate can be made for. Every request on a connection the proxy reads is checked against the sandbox's rules at the time it is sent, so a rule changed while a connection is open applies to that connection's next request. A client that pins certificates refuses the proxy's certificate for an intercepted domain, so give rules with methods or paths only to domains where that is acceptable.
 
 ## What a refusal looks like
 

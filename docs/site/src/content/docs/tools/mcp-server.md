@@ -85,14 +85,14 @@ pi doesn't take MCP servers. It uses the `kantel` command through its shell inst
 | `sandbox_stop`, `sandbox_resume` | Stop one, keeping its disk (`pause` keeps a microVM's memory too), and bring it back. It brings back one in error too; with `recover` it restarts the machine of one that is stuck, or that a resume couldn't start, and with `latestBase` it restarts one on the latest base image, which loses its memory |
 | `sandbox_extend` | Have a running sandbox stop so many minutes from now, instead of when it was going to |
 | `sandbox_rename` | Give a sandbox another name |
-| `sandbox_upgrade` | Turn an isolate into a microVM with the same ID, files (in `/home/user/workspace`, `/workspace` linked there), env and grants, and wait until it runs. It takes the same `size`, `vcpus`, `memoryGb` and `diskGb`. The tool's description tells the agent to use it when a command needs a microVM, and `autoUpgrade` on `sandbox_create` has an isolate do it by itself. `from` (and `autoUpgradeFrom` on `sandbox_create`) starts the microVM from a snapshot of one, such as the project's prepared one |
+| `sandbox_upgrade` | Turn an isolate into a microVM with the same ID, files (in `/home/user/workspace`, `/workspace` linked there), env and egress rules, and wait until it runs. It takes the same `size`, `vcpus`, `memoryGb` and `diskGb`. The tool's description tells the agent to use it when a command needs a microVM, and `autoUpgrade` on `sandbox_create` has an isolate do it by itself. `from` (and `autoUpgradeFrom` on `sandbox_create`) starts the microVM from a snapshot of one, such as the project's prepared one |
 | `sandbox_fork` | Copies of a sandbox, `count` at a time |
 | `sandbox_delete` | Delete one for good. An `agent` key isn't allowed to |
 | `sandbox_exec` | Run a command line and wait for it: its exit code, stdout and stderr, each cut to about 64 KiB. With `detached`, start it and answer its ID at once |
 | `command_get`, `command_list`, `command_kill` | A command's state and output, waiting up to `waitMs` for it to end, or the part of its stdout or stderr from an `offset`; a sandbox's commands, a page at a time with `cursor`; mark one killed |
 | `file_read`, `file_write`, `file_list` | A sandbox's files, as text or base64: a read answers 64 KiB, or `length` bytes from `offset`, and says when there is more; a write is up to 1 MiB; a directory's entries come a page at a time with `cursor` |
 | `port_expose` | An HTTPS URL for a port in the sandbox |
-| `sandbox_egress` | The sandbox's [outbound requests](/sandboxes/environments/#the-egress-log), newest first: allowed or denied, and by which rule, with the grants that apply to it; only the refused ones with `denied` |
+| `sandbox_egress` | The sandbox's [outbound requests](/sandboxes/environments/#the-egress-log), newest first: allowed or denied, and by which rule, with the rules that apply to it; only the refused ones with `denied` |
 | `snapshot_save`, `snapshot_list` | Save a sandbox's state under a name, and list saved snapshots or one sandbox's history, a page at a time with `cursor` |
 | `browser_open`, `desktop_open` | URLs to watch and drive a microVM's browser or desktop, and the browser's CDP URL |
 

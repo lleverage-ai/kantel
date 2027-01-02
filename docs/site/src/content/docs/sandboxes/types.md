@@ -69,11 +69,11 @@ Each run gets a fresh V8 isolate of its own, started from a snapshot, so a scrip
 - **CPU:** a command's CPU time, its `node` and `python` runs included, is limited, and a run that uses too much is stopped. A command stopped for CPU, memory or time answers exit code 152 (CPU or time) or 137 (memory), and its record has `terminated` saying which.
 - **What's left out:** npm and pip packages (only Pyodide's own, such as numpy), `child_process` and subprocesses, servers and listening sockets, native add-ons, and worker threads. For any of these, [upgrade](#upgrade-an-isolate-to-a-microvm) to a microVM.
 
-Every request a script makes goes through the [egress proxy](/sandboxes/egress-proxy/), as `curl`'s does, so grants and protected variables apply to it and `kantel egress <sandbox>` shows it.
+Every request a script makes goes through the [egress proxy](/sandboxes/egress-proxy/), as `curl`'s does, so egress rules and protected variables apply to it and `kantel egress <sandbox>` shows it.
 
 ## Upgrade an isolate to a microVM
 
-When an isolate's work turns out to need a real machine, such as a `git clone`, an `npm install` or a build, upgrade it. It becomes a microVM with the same ID, name, labels, env, [environments](/sandboxes/environments/), egress grants and protected variables, and its `/workspace` files are in the microVM at `/home/user/workspace`, with `/workspace` a link to them, so the paths a command used still work:
+When an isolate's work turns out to need a real machine, such as a `git clone`, an `npm install` or a build, upgrade it. It becomes a microVM with the same ID, name, labels, env, [environments](/sandboxes/environments/), egress rules and protected variables, and its `/workspace` files are in the microVM at `/home/user/workspace`, with `/workspace` a link to them, so the paths a command used still work:
 
 ```sh
 kantel upgrade sbx_4kq9x2mt
@@ -91,8 +91,8 @@ The body takes `size` or `resources`, as a [create](/sandboxes/lifecycle/#create
 
 - **A running or a stopped isolate** can be upgraded. A stopped one comes back as a running microVM: the files go into a machine that runs. Stop it afterwards if you want it stopped. One that is starting, stopping or in `error` is `conflict`.
 - **Commands and file calls sent during the upgrade wait for it**, as calls during a start do, and then run in the microVM.
-- **If the microVM can't be made**, the call fails with why (`exhausted` when no host has room), and the isolate is left as it was: still running, or still stopped, with its files. A change to its egress made during the upgrade, such as a revoked grant, reaches a running isolate before it runs again; where its host can't take it, the isolate is stopped instead.
-- **If the microVM's egress can't be enforced**, such as a grant revoked during the upgrade that its host can't take, it is stopped before it runs, as any sandbox is. It is still a microVM: the isolate is gone, and starting it again starts the microVM.
+- **If the microVM can't be made**, the call fails with why (`exhausted` when no host has room), and the isolate is left as it was: still running, or still stopped, with its files. A change to its egress made during the upgrade, such as a rule taken out, reaches a running isolate before it runs again; where its host can't take it, the isolate is stopped instead.
+- **If the microVM's egress can't be enforced**, such as a rule taken out during the upgrade that its host can't take, it is stopped before it runs, as any sandbox is. It is still a microVM: the isolate is gone, and starting it again starts the microVM.
 - **If its host doesn't answer**, Kantel doesn't guess. Each upgrade has an ID its host does at most once, and Kantel asks the host what became of it. Until the host can answer, the call fails `unavailable`, and the sandbox stays `starting`. Kantel's sweep then settles it as the microVM, or as the isolate it was, never both. The same goes for an upgrade whose gateway stopped part way.
 - **While its files move to another host, the isolate is held still.** A command already running in it ends first and its writes go with the files. A command or write after that is refused until the upgrade ends.
 - **Its cost** changes at the upgrade: its time as an isolate ends then, at the isolate's rate, and its time as a microVM begins, at its size's rate. A `sandbox.upgraded` [event and webhook](/monitoring/webhooks/) record it, with what moved (`data.files`, `data.bytes`) and how (`data.path`).

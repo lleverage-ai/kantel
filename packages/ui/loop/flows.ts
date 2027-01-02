@@ -1209,29 +1209,29 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
-		name: "a sandbox's Egress tab offers its own grant for a host no rule allows",
+		name: "a sandbox's Egress tab offers its own rule for a host no rule allows",
 		story: "compute--egress-page--no-environment",
 		run: async (page) => {
 			await page.getByRole("button", { name: /example-tracker\.io/ }).click();
 			await page.getByRole("button", { name: "Allow example-tracker.io" }).click();
-			const dialog = page.getByRole("dialog", { name: "Add grant" });
+			const dialog = page.getByRole("dialog", { name: "Add rule" });
 			is("the domain", await dialog.getByRole("textbox", { name: "Domain" }).inputValue(), "example-tracker.io");
-			await dialog.getByRole("button", { name: "Add grant" }).click();
+			await dialog.getByRole("button", { name: "Add rule" }).click();
 			await dialog.waitFor({ state: "detached" });
-			await page.getByRole("button", { name: "Remove the grant for example-tracker.io" }).waitFor();
+			await page.getByRole("button", { name: "Remove the rule for example-tracker.io" }).waitFor();
 		},
 	},
 	{
-		name: "a sandbox's Egress tab keeps its log as it was when its variables and grants arrive",
+		name: "a sandbox's Egress tab keeps its log as it was when its variables and rules arrive",
 		story: "compute--egress-page--log-first",
 		before: (page) => page.clock.install(),
 		run: async (page) => {
 			const denial = page.getByRole("button", { name: /webhook\.site/ });
 			await denial.click();
-			is("read with the rest on its way", await page.getByRole("heading", { name: "Grants" }).count(), 0);
+			is("read with the rest on its way", await page.getByRole("heading", { name: "Rules" }).count(), 0);
 			// As long as the story keeps them back.
 			await page.clock.fastForward(10_000);
-			await page.getByRole("heading", { name: "Grants" }).waitFor();
+			await page.getByRole("heading", { name: "Rules" }).waitFor();
 			is("still open", await denial.getAttribute("aria-expanded"), "true");
 		},
 	},
