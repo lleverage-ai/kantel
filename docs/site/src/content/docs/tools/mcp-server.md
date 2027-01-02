@@ -90,7 +90,7 @@ pi doesn't take MCP servers. It uses the `kantel` command through its shell inst
 | `sandbox_delete` | Delete one for good. An `agent` key isn't allowed to |
 | `sandbox_exec` | Run a command line and wait for it: its exit code, stdout and stderr, each cut to about 64 KiB. With `detached`, start it and answer its ID at once |
 | `command_get`, `command_list`, `command_kill` | A command's state and output, waiting up to `waitMs` for it to end, or the part of its stdout or stderr from an `offset`; a sandbox's commands, a page at a time with `cursor`; mark one killed |
-| `file_read`, `file_write`, `file_list` | A sandbox's files, as text or base64: a read answers 64 KiB, or `length` bytes from `offset`, and says when there is more; a write is up to 1 MiB; a directory's entries come a page at a time with `cursor` |
+| `file_read`, `file_write`, `file_list` | A sandbox's files, as text or base64: a read answers 64 KiB, or `length` bytes from `offset`, and says when there is more; a write is up to 1 MiB, and with `ifAbsent` is made only where nothing is; a directory's entries come a page at a time with `cursor` |
 | `port_expose` | An HTTPS URL for a port in the sandbox |
 | `sandbox_egress` | The sandbox's [outbound requests](/sandboxes/environments/#the-egress-log), newest first: allowed or denied, and by which rule, with the rules that apply to it; only the refused ones with `denied` |
 | `snapshot_save`, `snapshot_list` | Save a sandbox's state under a name, and list saved snapshots or one sandbox's history, a page at a time with `cursor` |
