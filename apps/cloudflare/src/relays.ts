@@ -8,8 +8,15 @@
 import { desktopSocketPath, HOSTS_DESKTOP_PATH, viewerMessage } from "@kantel/hosts/desktop";
 import { createFairBudget } from "@kantel/hosts/fair-budget";
 import { closeQuietly, type PortSink, type PortStream } from "@kantel/hosts/hub";
-import { openPortWebSocket, type PortWebSocket } from "@kantel/hosts/port-websocket";
-import { LEGACY_PORT_COOKIE, PORT_COOKIE, PORT_COOKIE_BASE, upgradePath } from "@kantel/hosts/ports";
+import { openPortWebSocket, type PortWebSocket, PortWebSocketCloseError } from "@kantel/hosts/port-websocket";
+import {
+	LEGACY_PORT_COOKIE,
+	PORT_COOKIE,
+	PORT_COOKIE_BASE,
+	PORT_NOT_RUNNING_STATUS,
+	portNotRunningReason,
+	upgradePath,
+} from "@kantel/hosts/ports";
 import { type PortExposure, RELAY_CLOSE_REVOKED, type RelayAccess } from "@kantel/hosts/relay-access";
 import { HOSTS_TUNNEL_PATH } from "@kantel/hosts/tunnel";
 
@@ -159,6 +166,8 @@ export interface RelaysOptions {
 	readonly openPort: (sandboxId: string, port: number, sink: PortSink) => Promise<PortStream>;
 	/** What each is held in while it is open, and ended by. */
 	readonly access: Pick<RelayAccess, "track" | "start" | "stop" | "size">;
+	/** What an exposed port's WebSocket is told when opening the port fails because its sandbox isn't running. */
+	readonly notRunning?: (sandboxId: string) => Promise<string | undefined>;
 }
 
 export interface Relays {
@@ -175,7 +184,7 @@ export interface Relays {
 	): Promise<{ write(bytes: Uint8Array): void; close(): void } | undefined>;
 }
 
-export function createRelays({ openPort, access }: RelaysOptions): Relays {
+export function createRelays({ openPort, access, notRunning }: RelaysOptions): Relays {
 	/** What every relay holds together of messages from sandboxes still arriving (`openPortWebSocket`'s budget). */
 	const relayBudget = createFairBudget(RELAY_BUDGET);
 	/** Holds a session in the relay's access while it is open; the answer lets go of it. */
@@ -220,7 +229,19 @@ export function createRelays({ openPort, access }: RelaysOptions): Relays {
 				release();
 			};
 			inner = openPortWebSocket(
-				(sink) => openPort(target.sandboxId, target.port, sink),
+				async (sink) => {
+					try {
+						return await openPort(target.sandboxId, target.port, sink);
+					} catch (error) {
+						if (target.exposure !== undefined) {
+							const stopped = await notRunning?.(target.sandboxId).catch(() => undefined);
+							if (stopped !== undefined) {
+								throw new PortWebSocketCloseError(4000 + PORT_NOT_RUNNING_STATUS, portNotRunningReason(stopped));
+							}
+						}
+						throw error;
+					}
+				},
 				target.port,
 				target.path,
 				{

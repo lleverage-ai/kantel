@@ -20,7 +20,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { sweptAsUsed } from "../src/account-hosts.ts";
 import { type ObjectSqlLike, objectSqlDriver } from "../src/audit-outbox.ts";
 import { HOST_REGISTER_BODY_LIMIT } from "../src/bodies.ts";
-import { createStackCompute, type StackCompute } from "../src/compute.ts";
+import { createStackCompute, type StackCompute, SWEEP_AFTER_CONNECT_MS } from "../src/compute.ts";
 import { type GatewayVars, gatewayConfig } from "../src/config.ts";
 import { createGateway } from "../src/gateway.ts";
 import { hostCredential, tunnelTicket } from "../src/host-grants.ts";
@@ -741,7 +741,7 @@ describe("Account hosts on the Worker", () => {
 		const held = await hosts.connect(credential, host.socket);
 		if (held === undefined) throw new Error("The host's credential was refused");
 		host.attach(held, hostId);
-		await expect.poll(() => wakes).toContain(clock + 60_000);
+		await expect.poll(() => wakes).toContain(clock + SWEEP_AFTER_CONNECT_MS);
 		expect(await compute.alarm()).toBeLessThanOrEqual(clock + 60_000);
 
 		held.closed(1006, "gone");

@@ -91,7 +91,7 @@ export function createRelayAccess(options: RelayAccessOptions): RelayAccess {
 	/** Each held session, and when it was last known to be allowed. */
 	const sessions = new Map<RelaySession, number>();
 	const answers = new Map<string, { at: number; allowed: boolean }>();
-	/** The held sessions' questions under way, by what they ask: a look joins one rather than ask it again. */
+	/** Questions under way, by what they ask: both `allowed()` and `check()` join one rather than ask it again. */
 	const asking = new Map<string, Promise<boolean | undefined>>();
 	let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -175,9 +175,10 @@ export function createRelayAccess(options: RelayAccessOptions): RelayAccess {
 
 	return {
 		async allowed(grantee, sandboxId) {
-			const cached = answers.get(keyOf(grantee, sandboxId));
+			const key = keyOf(grantee, sandboxId);
+			const cached = answers.get(key);
 			if (cached !== undefined && now() - cached.at < cacheMs) return cached.allowed;
-			return (await ask(grantee, sandboxId)) === true;
+			return (await once(`access\n${key}`, () => ask(grantee, sandboxId))) === true;
 		},
 		track(session) {
 			// It was let in on a yes just now.

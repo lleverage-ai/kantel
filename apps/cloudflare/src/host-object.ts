@@ -55,6 +55,7 @@ export class KantelHostLink extends DurableObject<Env> {
 			stillExposed: (exposure) => ask({ exposure }),
 		});
 		const openPort: LinkHolder["openPort"] = (sandboxId, port, sink) => holder.openPort(sandboxId, port, sink);
+		const notRunning = (sandboxId: string) => this.#stack().portNotRunning(sandboxId);
 		/** The pages under way, by the request passed on: `createPortServing` bounds them all together. */
 		const pages = createPortServing<Page>(
 			{
@@ -62,7 +63,7 @@ export class KantelHostLink extends DurableObject<Env> {
 					client?.admitted?.(way.passage.sandboxId);
 					return passPort(way.passage, request, {
 						openPort,
-						notRunning: (sandboxId) => this.#stack().portNotRunning(sandboxId),
+						notRunning,
 						scheme: "https",
 						address: client?.address,
 					});
@@ -72,7 +73,7 @@ export class KantelHostLink extends DurableObject<Env> {
 		);
 		this.#serving = {
 			holder,
-			relays: createRelays({ openPort, access }),
+			relays: createRelays({ openPort, access, notRunning }),
 			page: (way, request) => pages(request, way),
 		};
 		return this.#serving;

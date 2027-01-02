@@ -77,8 +77,14 @@ import {
 } from "@kantel/hosts/http";
 import { closeQuietly, type PortSink, type PortStream } from "@kantel/hosts/hub";
 import { joinCompute } from "@kantel/hosts/join-compute";
-import { openPortWebSocket } from "@kantel/hosts/port-websocket";
-import { createPortRouter, type PortRouter, type PortRouterOptions } from "@kantel/hosts/ports";
+import { openPortWebSocket, PortWebSocketCloseError } from "@kantel/hosts/port-websocket";
+import {
+	createPortRouter,
+	PORT_NOT_RUNNING_STATUS,
+	type PortRouter,
+	type PortRouterOptions,
+	portNotRunningReason,
+} from "@kantel/hosts/ports";
 import { preOpenBuffer } from "@kantel/hosts/pre-open-buffer";
 import { FILE_STREAM_ACK_BYTES, HOST_CLOSE_REVOKED, HOST_MAX_MESSAGE_BYTES } from "@kantel/hosts/protocol";
 import {
@@ -99,7 +105,7 @@ import { type WebSocket, WebSocketServer } from "ws";
 import { CLUSTER_PATH, type GatewayCluster } from "./cluster.ts";
 import type { ComputeHostsConfig } from "./compute-config.ts";
 import type { UpgradeHandler } from "./node-http.ts";
-import { refuseUpgrade } from "./upgrade-refusal.ts";
+import { refusalCode, refuseUpgrade } from "./upgrade-refusal.ts";
 
 /** How often telemetry is exported. */
 const TELEMETRY_INTERVAL_MS = 60_000;
@@ -179,6 +185,8 @@ export interface GatewayHostsBackend {
 	readonly tickets: TunnelTickets;
 	/** Exposed ports, when the config names a domain for them. */
 	readonly ports?: PortRouter;
+	/** What an exposed port's client is told when its sandbox isn't running (`ComputeService.portNotRunning`). */
+	readonly notRunning?: (sandboxId: string) => Promise<string | undefined>;
 	/** Whether relayed access may go on; asks the compute API once `bind` is called. */
 	readonly access: RelayAccess;
 	/** This gateway among its replicas, with a database: it serves their calls for hosts connected here. */
@@ -219,6 +227,7 @@ export function gatewayRelay(
 		...(options.intervalMs === undefined ? {} : { intervalMs: options.intervalMs }),
 		...(options.now === undefined ? {} : { now: options.now }),
 	});
+	const notRunning = (sandboxId: string) => stopped?.(sandboxId) ?? Promise.resolve(undefined);
 	const ports =
 		config.portsDomain === undefined
 			? undefined
@@ -229,7 +238,7 @@ export function gatewayRelay(
 					store,
 					stillAllowed: (grantee, sandboxId) => access.allowed(grantee, sandboxId),
 					listed: async (...asked) => (await listing?.(...asked)) ?? false,
-					notRunning: (sandboxId) => stopped?.(sandboxId) ?? Promise.resolve(undefined),
+					notRunning,
 					...(options.now === undefined ? {} : { now: options.now }),
 				});
 	return {
@@ -237,6 +246,7 @@ export function gatewayRelay(
 		config,
 		tickets: createTunnelTickets(store, options.now),
 		...(ports === undefined ? {} : { ports }),
+		notRunning,
 		...(options.cluster === undefined ? {} : { cluster: options.cluster }),
 		access,
 		bind(stillAllowed, listed, notRunning) {
@@ -537,7 +547,7 @@ export function withHostUpgrades(
 	now: () => number = Date.now,
 ): UpgradeHandler | undefined {
 	if (hosts === undefined) return next;
-	const { service: compute, tickets, access } = hosts;
+	const { service: compute, tickets, access, notRunning } = hosts;
 	const sockets = new WebSocketServer({ noServer: true, maxPayload: HOST_MAX_MESSAGE_BYTES });
 	const desktops = createDesktopRoutes({
 		tickets,
@@ -749,7 +759,19 @@ export function withHostUpgrades(
 					accepted.close(RELAY_CLOSE_REVOKED, reason);
 					inner.close();
 				});
-				const paced = pacedByClient(accepted, (sink) => compute.sandboxes.openPort(sandboxId, port, sink));
+				const paced = pacedByClient(accepted, async (sink) => {
+					try {
+						return await compute.sandboxes.openPort(sandboxId, port, sink);
+					} catch (error) {
+						if (session.exposure !== undefined) {
+							const stopped = await notRunning?.(sandboxId).catch(() => undefined);
+							if (stopped !== undefined) {
+								throw new PortWebSocketCloseError(refusalCode(PORT_NOT_RUNNING_STATUS), portNotRunningReason(stopped));
+							}
+						}
+						throw error;
+					}
+				});
 				const inner = openPortWebSocket(
 					paced.open,
 					port,

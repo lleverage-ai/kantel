@@ -180,6 +180,64 @@ describe("relayed access", () => {
 		expect(asked).toBe(2);
 	});
 
+	it("shares one in-flight question across concurrent allowed() calls and check()", async () => {
+		let now = 0;
+		const asked: string[] = [];
+		const gates = new Map<string, () => void>();
+		const responses = new Map<string, boolean | Error>([
+			[`${KEY_1}@sbx_1`, true],
+			[`${KEY_2}@sbx_1`, false],
+		]);
+		const access = createRelayAccess({
+			stillExposed,
+			stillAllowed: async (grantee, sandboxId) => {
+				const id = `${grantee}@${sandboxId}`;
+				asked.push(id);
+				await new Promise<void>((resolve) => {
+					gates.set(id, resolve);
+				});
+				const answer = responses.get(id);
+				if (answer instanceof Error) throw answer;
+				return answer ?? false;
+			},
+			cacheMs: 1000,
+			now: () => now,
+			log: () => undefined,
+		});
+		// Warm cache, then expire it.
+		const warm = access.allowed(KEY_1, "sbx_1");
+		await expect.poll(() => gates.has(`${KEY_1}@sbx_1`)).toBe(true);
+		gates.get(`${KEY_1}@sbx_1`)?.();
+		gates.delete(`${KEY_1}@sbx_1`);
+		expect(await warm).toBe(true);
+		asked.length = 0;
+		now = 1000;
+
+		// A burst of concurrent allowed() calls plus a concurrent check() share one in-flight query per key.
+		access.track({ sandboxId: "sbx_1", grantee: KEY_1, kind: "port 3000", end: () => undefined });
+		const burst = Array.from({ length: 10 }, () => access.allowed(KEY_1, "sbx_1"));
+		const other = access.allowed(KEY_2, "sbx_1");
+		const renewal = access.check();
+		await expect.poll(() => gates.size).toBe(2);
+		expect(asked.sort()).toEqual([`${KEY_1}@sbx_1`, `${KEY_2}@sbx_1`]);
+		gates.get(`${KEY_1}@sbx_1`)?.();
+		gates.get(`${KEY_2}@sbx_1`)?.();
+		gates.clear();
+		expect(await Promise.all(burst)).toEqual(Array(10).fill(true));
+		expect(await other).toBe(false);
+		await renewal;
+
+		// After the in-flight query settles, the next expiry asks afresh, and an error refuses new requests cleanly.
+		now = 2000;
+		asked.length = 0;
+		responses.set(`${KEY_1}@sbx_1`, new Error("db down"));
+		const failed = Promise.all([access.allowed(KEY_1, "sbx_1"), access.allowed(KEY_1, "sbx_1")]);
+		await expect.poll(() => gates.has(`${KEY_1}@sbx_1`)).toBe(true);
+		gates.get(`${KEY_1}@sbx_1`)?.();
+		expect(await failed).toEqual([false, false]);
+		expect(asked).toEqual([`${KEY_1}@sbx_1`]);
+	});
+
 	it("checks on its own every interval once started", async () => {
 		let allowed = true;
 		const access = createRelayAccess({

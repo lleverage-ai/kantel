@@ -90,8 +90,8 @@ export interface PortRouterOptions {
 	listed?(sandboxId: string, port: number, isPublic: boolean): Promise<boolean>;
 	/**
 	 * What a request is told when the sandbox isn't running (`ComputeService.portNotRunning`): stopped, by its idle stop
-	 * or otherwise, and how it is resumed. Undefined while it runs. Asked only once the gate let the request in: for a
-	 * request, when its port didn't answer; for an upgrade, first. Absent: a stopped sandbox's port answers 502.
+	 * or otherwise, and how it is resumed. Undefined while it runs. Asked only once the gate let the request in, when the
+	 * port isn't listed or couldn't be opened. Absent: a stopped sandbox's port answers 502.
 	 */
 	notRunning?(sandboxId: string): Promise<string | undefined>;
 }
@@ -101,6 +101,15 @@ export interface PortRouterOptions {
  * owner resumes it, as for a command (see `@kantel/compute`'s not-running.ts).
  */
 export const PORT_NOT_RUNNING_STATUS = 503;
+
+/**
+ * A stopped sandbox's message (`notRunning`) formatted for a WebSocket close frame: its first sentence (that it is
+ * stopped, and why), cut to 123 UTF-8 bytes. An HTTP request gets the whole page.
+ */
+export function portNotRunningReason(page: string): string {
+	const first = page.split(/(?<=\.)\s/)[0] ?? page;
+	return closeReason(first);
+}
 
 /** Where an upgrade on a port's name may go, or why not. */
 export type PortUpgrade =
@@ -488,17 +497,21 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 			if ((await admitted(exposure, query, honoured ? cookie : undefined)) === undefined) {
 				return { ok: false, status: 401, reason: "This port needs its token" };
 			}
-			if (options.stillAllowed !== undefined && !(await options.stillAllowed(exposure.grantee, exposure.sandboxId))) {
+			const [allowed, listed] = await Promise.all([
+				options.stillAllowed?.(exposure.grantee, exposure.sandboxId) ?? true,
+				isListed(exposure),
+			]);
+			if (!allowed) {
 				return { ok: false, status: 403, reason: "Whoever exposed this port no longer has access" };
 			}
-			const stopped = await options.notRunning?.(exposure.sandboxId).catch(() => undefined);
-			// A close frame's reason holds 123 bytes of UTF-8: the page's first sentence (that it's stopped, and why), cut to
-			// fit. An HTTP request gets the whole page.
-			if (stopped !== undefined) {
-				const first = stopped.split(/(?<=\.)\s/)[0] ?? stopped;
-				return { ok: false, status: PORT_NOT_RUNNING_STATUS, reason: closeReason(first) };
+			if (!listed) {
+				// Its ports may have ended with its machine: then the close reason says what became of that.
+				const stopped = await options.notRunning?.(exposure.sandboxId).catch(() => undefined);
+				if (stopped !== undefined) {
+					return { ok: false, status: PORT_NOT_RUNNING_STATUS, reason: portNotRunningReason(stopped) };
+				}
+				return notExposed;
 			}
-			if (!(await isListed(exposure))) return notExposed;
 			return {
 				ok: true,
 				sandboxId: exposure.sandboxId,
