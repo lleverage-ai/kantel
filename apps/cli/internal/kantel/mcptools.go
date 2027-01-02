@@ -760,14 +760,16 @@ var mcpTools = []mcpTool{
 		},
 	},
 	{
-		Name:        "file_write",
-		Description: "Write a file in a sandbox, making its directories and replacing what was there.",
+		Name: "file_write",
+		Description: "Write a file in a sandbox, making its directories and replacing what was there, or with ifAbsent only where " +
+			"nothing is: pass it for a file you mean to be new.",
 		Schema: schema(properties{
 			sandboxIDProp,
 			str("path", "An absolute path, or one relative to the sandbox user's home."),
 			str("content", "The file's content: text, or base64 with encoding base64."),
 			enum("encoding", "utf8 (default) or base64.", encodings),
 			str("mode", "Octal permissions, such as 0755."),
+			boolean("ifAbsent", "Write only if nothing is at path: otherwise what is there stays, and the call fails."),
 		}, "sandboxId", "path", "content"),
 		Annotations: toolAnnotations{Title: "Write a file", ReadOnlyHint: boolp(false), DestructiveHint: boolp(true), IdempotentHint: boolp(true)},
 		call: func(ctx context.Context, t toolContext, a toolArgs) (toolResult, error) {
@@ -788,7 +790,12 @@ var mcpTools = []mcpTool{
 				body.Encoding = api.Ptr(api.FileEncoding(*v))
 			}
 			var raw json.RawMessage
-			entry, err := t.client.WriteFile(ctx, id, body, api.Raw(&raw))
+			var entry *api.FileEntry
+			if absent := a.optBool("ifAbsent"); absent != nil && *absent {
+				entry, err = createFile(ctx, t.client, id, body, &raw)
+			} else {
+				entry, err = t.client.WriteFile(ctx, id, body, api.Raw(&raw))
+			}
 			if err != nil {
 				return toolResult{}, err
 			}

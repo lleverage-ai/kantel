@@ -90,14 +90,18 @@ export function createEvacuations(options: EvacuationsOptions): Evacuations {
 			console.error("kantel: could not schedule evacuation wake", error),
 		);
 		const { run } = claimed;
-		const lease = keepRenewed(async () => {
-			const renewed = await store.evacuations.update(hostId, (current) =>
-				current.lease?.token === token && current.state === "running"
-					? { ...current, lease: { token, until: now() + EVACUATION_LEASE_MS } }
-					: undefined,
-			);
-			return renewed !== undefined;
-		}, EVACUATION_HEARTBEAT_MS);
+		const lease = keepRenewed(
+			async () => {
+				const renewed = await store.evacuations.update(hostId, (current) =>
+					current.lease?.token === token && current.state === "running"
+						? { ...current, lease: { token, until: now() + EVACUATION_LEASE_MS } }
+						: undefined,
+				);
+				return renewed !== undefined;
+			},
+			EVACUATION_HEARTBEAT_MS,
+			{ what: "renewing an evacuation lease", about: hostId },
+		);
 		const moves = new Map<string, Promise<void>>();
 		try {
 			const evacuator = await evacuatorOf(claimed);

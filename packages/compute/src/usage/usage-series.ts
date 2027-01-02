@@ -104,11 +104,12 @@ export interface UsageMeta {
 }
 
 /**
- * A 5-minute mean, each point counting for as long as it covers: `at` is its start. `readings`: how many points it has. `local`: whether any was taken
- * here rather than passed on (`UsagePoint.shared`), so this replica may keep it. Disk and IO pressure are the means of
- * the points that had them: `noDisk` when none did, no `ioPressure` when none did. `diskReadings` and `ioReadings`:
- * how many points had each, so a longer mean can weight them by those alone. `cpuMax` and `memMaxBytes`: the highest
- * of its points, so a peak outlasts the hour its points are kept for; `memMaxAt` when the memory one was taken.
+ * A 5-minute mean, each point counting for as long as it covers: `at` is its start. `readings`: how many points it has.
+ * `local`: whether any was taken here rather than passed on (`UsagePoint.shared`), so this replica may keep it. Disk
+ * and IO pressure are the means of the points that had them: `noDisk` when none did, no `ioPressure` when none did.
+ * `diskReadings` and `ioReadings`: how many points had each, so a longer mean can weight them by those alone. `cpuMax`
+ * and `memMaxBytes`: the highest of its points, so a peak outlasts the hour its points are kept for; `memMaxAt` when
+ * the memory one was taken.
  */
 export type Rollup = Omit<UsagePoint, "shared"> & {
 	readonly cpuMax: number;

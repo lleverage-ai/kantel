@@ -7,6 +7,7 @@
  * `FILE_STREAM_WINDOW_BYTES` ahead of them: the host's of a write, Kantel's reader's of a read (`ack`). A port's client
  * is kept to a window too (`HOST_FEATURES.portAcks`), and all of a link's streams to one together (stream-window.ts).
  */
+import { HostCallError } from "./host-call-error.ts";
 import type { HostHub } from "./hub.ts";
 import { type Connection, type HubConnections, send } from "./hub-connections.ts";
 import { isObject } from "./is-object.ts";
@@ -90,11 +91,13 @@ export const FILE_STREAM_BUFFER_BYTES = 8 * 1024 * 1024;
 // `FILE_STREAM_WINDOW_BYTES`. The socket's own count isn't enough: under Bun, ws's `bufferedAmount` never comes down
 // again, and a send past its backpressure limit is queued and may be sent twice. Kept well under that limit (16 MiB),
 // so a write never reaches it.
+/** How often a writer waiting for the socket alone looks at it again, as nothing says when it empties. */
 const DRAIN_POLL_MS = 10;
 /** How long opening a stream may take. */
 export const OPEN_TIMEOUT_MS = 20_000;
 
 export const CLOSED_BY_CLIENT = "closed by the client";
+const GIVEN_UP = "given up on before it was open";
 
 export interface HubStreams extends Pick<HostHub, "openFile" | "openPort"> {
 	/** A stream is over, or its sender is: nothing more goes either way. Its sink, if it was still open. */
@@ -130,6 +133,17 @@ export function createHubStreams({ current }: Pick<HubConnections, "current">): 
 			abandon();
 		}
 		send(connection, { type: "stream.close", stream, reason });
+	};
+
+	/**
+	 * Forgets a stream whose opening failed. Where its host never answered (it took too long, or its caller has gone), it
+	 * may be opening it still, or have it open by now, and would wait for a reader it will never have: it is told. A host
+	 * from before it heeded that for one it is still opening does so once it is open, as far as it ever did.
+	 */
+	const giveUp = (connection: Connection, stream: number, error: unknown) => {
+		connection.streams.delete(stream);
+		if (!(error instanceof HostCallError) || !error.unanswered || connection.closed) return;
+		send(connection, { type: "stream.close", stream, reason: GIVEN_UP });
 	};
 
 	/** Kantel's end of a port's stream the host opened. */
@@ -178,7 +192,7 @@ export function createHubStreams({ current }: Pick<HubConnections, "current">): 
 				const params = { sandboxId, port, stream, ...(sink.acks === true ? { acks: true } : {}) };
 				await this.call(hostId, HostMethods.portOpen, params, { timeoutMs: OPEN_TIMEOUT_MS, ...opening });
 			} catch (error) {
-				connection.streams.delete(stream);
+				giveUp(connection, stream, error);
 				throw error;
 			}
 			return portStream(connection, stream, sink);
@@ -194,7 +208,7 @@ export function createHubStreams({ current }: Pick<HubConnections, "current">): 
 				const call: HostFileOpen = { ...params, stream, ...(params.op === "read" ? { acks: true } : {}) };
 				opened = await this.call(hostId, HostMethods.fileOpen, call, { timeoutMs: OPEN_TIMEOUT_MS, ...opening });
 			} catch (error) {
-				connection.streams.delete(stream);
+				giveUp(connection, stream, error);
 				throw error;
 			}
 			const size = isObject(opened) ? (opened as { readonly size?: unknown }).size : undefined;
@@ -205,14 +219,21 @@ export function createHubStreams({ current }: Pick<HubConnections, "current">): 
 				params.op === "write" && open()
 					? connection.window.open(FILE_LEAST_BYTES, FILE_STREAM_WINDOW_BYTES)
 					: undefined;
-			let wake: (() => void) | undefined;
+			/** The writers that wait (`drained`), each to look again: on every ack, and once the stream is over. */
+			const draining = new Set<() => void>();
+			const wake = () => {
+				for (const look of [...draining]) look();
+			};
 			if (window !== undefined) {
 				connection.senders.set(stream, {
 					taken(bytes) {
 						if (window.taken(bytes)) sink.taken?.();
-						wake?.();
+						wake();
 					},
-					end: () => window.end(),
+					end() {
+						window.end();
+						wake();
+					},
 				});
 			}
 			const handle: FileStreamHandle = {
@@ -232,28 +253,22 @@ export function createHubStreams({ current }: Pick<HubConnections, "current">): 
 					if (params.op === "read" && open()) send(connection, { type: "stream.ack", stream, acked: bytes });
 				},
 				drained() {
-					const waiting = () => {
-						if (!open()) return false;
-						if (window !== undefined && window.room() <= 0) return true;
-						const buffered = connection.socket.bufferedAmount?.();
-						return buffered !== undefined && buffered >= FILE_STREAM_BUFFER_BYTES;
-					};
-					if (!waiting()) return Promise.resolve();
-					// Checked again on each ack, and every DRAIN_POLL_MS for the socket (and for a stream that ended).
+					const windowFull = () => window !== undefined && window.room() <= 0;
+					const socketFull = () => (connection.socket.bufferedAmount?.() ?? 0) >= FILE_STREAM_BUFFER_BYTES;
 					return new Promise<void>((resolve) => {
 						let timer: ReturnType<typeof setTimeout> | undefined;
-						const check = () => {
-							if (waiting()) return;
+						const look = () => {
 							if (timer !== undefined) clearTimeout(timer);
-							wake = undefined;
+							if (open() && windowFull()) return;
+							if (open() && socketFull()) {
+								timer = setTimeout(look, DRAIN_POLL_MS);
+								return;
+							}
+							draining.delete(look);
 							resolve();
 						};
-						const poll = () => {
-							check();
-							if (wake === check) timer = setTimeout(poll, DRAIN_POLL_MS);
-						};
-						wake = check;
-						timer = setTimeout(poll, DRAIN_POLL_MS);
+						draining.add(look);
+						look();
 					});
 				},
 			};

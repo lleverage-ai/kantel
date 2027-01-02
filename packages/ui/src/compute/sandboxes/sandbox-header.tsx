@@ -12,6 +12,7 @@ import {
 	HOST_UNREACHABLE_NOTICE,
 	idleStopText,
 	type Sandbox,
+	type SavedSnapshot,
 	type SnapshotsSource,
 	stoppedByText,
 } from "../compute-model.ts";
@@ -169,8 +170,8 @@ function LostNotice({
 	newFrom: ((snapshotId: string) => void) | undefined;
 }) {
 	const { id, accountId, hostId } = sandbox;
-	const { state, reload } = useLoad(
-		() => snapshots.survivor({ id, accountId, hostId }),
+	const { state, reload } = useLoad<SavedSnapshot | undefined>(
+		(_show, signal) => snapshots.survivor({ id, accountId, hostId }, signal),
 		[snapshots, id, accountId, hostId],
 	);
 	const left = state.status === "ready" ? state.value : undefined;

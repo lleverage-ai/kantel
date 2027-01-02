@@ -222,7 +222,7 @@ func fileIn(raw json.RawMessage, p string) *savedFile {
 }
 
 // NoProtectedValues is what the CLI says, before it changes anything, on a deployment that keeps no protected values.
-const NoProtectedValues = "this deployment doesn't support protected variables or secret files; plain variables, repos and grants still work"
+const NoProtectedValues = "this deployment doesn't support protected variables or secret files; plain variables, repos and egress rules still work"
 
 // protectedValuesOffered is whether the deployment keeps protected variables and secret files, as GET /v1/whoami says:
 // false only when it says so. An older deployment that doesn't say, or a failed read, is nil, and the write is tried.

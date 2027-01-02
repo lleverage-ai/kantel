@@ -5,7 +5,7 @@
 // on the few routes whose bodies are files of any size (`streamsRequestBody`): those reach the handler at once with the
 // body as a stream, which the handler reads as it can.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import { type Duplex, Readable } from "node:stream";
 import { bodyLimit } from "@kantel/compute";
 import { refuseUpgrade } from "./upgrade-refusal.ts";
@@ -24,7 +24,7 @@ export interface Listening {
 
 /** The largest request body read; the APIs refuse bodies over 1 MiB themselves, this only bounds memory. */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
-/** How long the rest of a body refused for its size is read and dropped before the connection is closed on it. */
+/** How long the rest of a body is read and dropped, once its request has been answered, before its connection is closed. */
 const REFUSED_BODY_MS = 2_000;
 
 /**
@@ -72,6 +72,52 @@ function drained(outgoing: ServerResponse, timeoutMs: number): Promise<boolean> 
 		outgoing.on("drain", onDrain);
 		outgoing.on("close", onClose);
 	});
+}
+
+/** What an answer is sent with: its headers by name, each cookie on its own. */
+type AnswerHeaders = Record<string, string | string[]>;
+
+/**
+ * Answers a client that is still sending its body, and closes the connection: the rest is read and dropped for a moment
+ * first, or until it ends. Closing on it at once resets the connection, and a client that reads only once it has sent
+ * everything would see that and never its answer. The answer says its length, so a client that reads meanwhile has all of
+ * it at once, and is ended only as the connection closes, which both Node and Bun do with its end.
+ */
+function answerWhileSending(
+	incoming: IncomingMessage,
+	socket: Socket,
+	outgoing: ServerResponse,
+	status: number,
+	headers: AnswerHeaders,
+	body: Uint8Array,
+): void {
+	outgoing.writeHead(status, { ...headers, "content-length": String(body.byteLength), connection: "close" });
+	outgoing.flushHeaders();
+	if (body.byteLength > 0) outgoing.write(body);
+	const close = () => {
+		clearTimeout(timer);
+		outgoing.end();
+		incoming.destroy();
+	};
+	const timer = setTimeout(() => {
+		close();
+		socket.destroy();
+	}, REFUSED_BODY_MS);
+	socket.once("close", () => clearTimeout(timer));
+	if (!incoming.destroyed) {
+		// Whoever read it until now would pause it again.
+		incoming.removeAllListeners("data");
+		incoming.on("end", close);
+		incoming.resume();
+		return;
+	}
+	// A body its handler let go of says nothing more, its end included, and its connection is read no further for it: so
+	// what comes is read off the connection itself, in place of the HTTP parser.
+	socket.removeAllListeners("data");
+	socket.on("data", () => undefined);
+	socket.on("end", close);
+	socket.pause();
+	socket.resume();
 }
 
 function toRequest(incoming: IncomingMessage, body: Buffer | undefined, signal: AbortSignal): Request {
@@ -124,19 +170,23 @@ function incomingRequest(incoming: IncomingMessage, signal: AbortSignal): Reques
 	return toStreamedRequest(incoming, `http://${incoming.headers.host ?? "localhost"}${incoming.url ?? "/"}`, signal);
 }
 
+function headersOf(response: Response): AnswerHeaders {
+	const headers: AnswerHeaders = {};
+	response.headers.forEach((value, name) => {
+		headers[name] = value;
+	});
+	const cookies = response.headers.getSetCookie();
+	if (cookies.length > 0) headers["set-cookie"] = cookies;
+	return headers;
+}
+
 async function write(
 	response: Response,
 	outgoing: ServerResponse,
 	head: boolean,
 	drainTimeoutMs: number,
 ): Promise<void> {
-	const headers: Record<string, string | string[]> = {};
-	response.headers.forEach((value, name) => {
-		headers[name] = value;
-	});
-	const cookies = response.headers.getSetCookie();
-	if (cookies.length > 0) headers["set-cookie"] = cookies;
-	outgoing.writeHead(response.status, headers);
+	outgoing.writeHead(response.status, headersOf(response));
 	outgoing.flushHeaders();
 	if (response.body === null || head) {
 		outgoing.end();
@@ -189,28 +239,12 @@ export async function listen(handler: FetchHandler, port: number, options: Liste
 			outgoing.end(JSON.stringify({ error: { code: "invalid", message } }));
 			incoming.destroy();
 		};
-		/**
-		 * As `refuse`, to a client still sending: the rest is read and dropped for a moment first. Closing on it at once
-		 * resets the connection, and the client may never see why.
-		 */
+		/** As `refuse`, to a client still sending. */
 		const refuseWhileSending = (status: number, message: string) => {
 			if (outgoing.headersSent) return;
 			chunks.length = 0;
-			const body = JSON.stringify({ error: { code: "invalid", message } });
-			outgoing.writeHead(status, {
-				"content-type": "application/json",
-				"content-length": Buffer.byteLength(body),
-				connection: "close",
-			});
-			outgoing.write(body);
-			const done = () => {
-				clearTimeout(timer);
-				outgoing.end();
-				incoming.destroy();
-			};
-			const timer = setTimeout(done, REFUSED_BODY_MS);
-			incoming.on("end", done);
-			incoming.on("close", () => clearTimeout(timer));
+			const body = Buffer.from(JSON.stringify({ error: { code: "invalid", message } }));
+			answerWhileSending(incoming, incoming.socket, outgoing, status, { "content-type": "application/json" }, body);
 		};
 		// Making the Request is in the try too: a Host header that makes no URL is a 500, never a throw out of the server.
 		const answer = async (request: () => Request): Promise<Response> => {
@@ -226,6 +260,7 @@ export async function listen(handler: FetchHandler, port: number, options: Liste
 			}
 		};
 		if (streamsRequestBody(incoming.method, incoming.url)) {
+			// Taken now: a body its handler lets go of no longer says which connection it came by.
 			const { socket } = incoming;
 			// No deadline for the whole body, only for a pause in it. A body the handler isn't reading yet (its queue full,
 			// so `incoming` paused) is the handler's wait, not the client's, and doesn't count.
@@ -253,22 +288,14 @@ export async function listen(handler: FetchHandler, port: number, options: Liste
 					await response.body?.cancel().catch(() => {});
 					return;
 				}
-				await write(response, outgoing, incoming.method === "HEAD", drainTimeoutMs);
 				disarm();
-				// Answered without reading all of the body (a refusal, or a sign-in that failed): once the answer is out,
-				// stop taking the rest rather than read a large upload nobody wants.
-				if (!incoming.complete && !socket.destroyed) {
-					if (!outgoing.writableFinished && !outgoing.destroyed) {
-						await new Promise<void>((done) => {
-							outgoing.once("finish", () => done());
-							outgoing.once("close", () => done());
-						});
-					}
-					incoming.destroy();
-					// The socket too: a body the handler cancelled has let go of it already, and a client still sending would read
-					// its answer only once the connection is given up on.
-					socket.destroy();
+				if (incoming.complete || socket.destroyed) {
+					await write(response, outgoing, false, drainTimeoutMs);
+					return;
 				}
+				// Answered without reading all of the body: a refusal, or a sign-in that failed, so a few words of JSON.
+				const body = await response.bytes();
+				answerWhileSending(incoming, socket, outgoing, response.status, headersOf(response), body);
 			})().catch(() => outgoing.destroy());
 			return;
 		}

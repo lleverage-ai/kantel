@@ -5,7 +5,11 @@ import { KantelError } from "@kantel/contracts";
 import { loggedAs } from "@kantel/contracts/failure-log";
 import type { SandboxBackend } from "../backend.ts";
 import type { ComputeStore, StoredHost, StoredPool } from "../store.ts";
+import { UNDELETED_SANDBOX_STATES } from "../store.ts";
 import type { TemplateChanges } from "../templates/template-changes.ts";
+
+/** States in which a sandbox still belongs to its host for pool-move checks (`holdsSandboxes`). */
+const HOST_HELD_SANDBOX_STATES = UNDELETED_SANDBOX_STATES.filter((state) => state !== "moving");
 
 export interface HostPoolMovesOptions {
 	readonly store: Pick<ComputeStore, "hosts" | "sandboxes" | "listUnattributedSandboxes">;
@@ -43,8 +47,8 @@ export function createHostPoolMoves(options: HostPoolMovesOptions): HostPoolMove
 				}
 			}
 		}
-		// Only check whether any non-deleted sandbox names the host (`SELECT 1 ... LIMIT 1`), skipping payloads.
-		return store.sandboxes.hasAny({ hostId }, { exclude: { state: ["deleted", "moving"] } });
+		// Seek the positive states in `compute_api_records_sandboxes_by_host_state` so deleted sandbox history is never scanned.
+		return store.sandboxes.hasAny({ hostId }, { anyOf: { state: HOST_HELD_SANDBOX_STATES } });
 	}
 
 	/**

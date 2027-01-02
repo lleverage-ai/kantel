@@ -2,8 +2,9 @@
 // The command line shows a code and opens `/device?code=…`; the page shows what is asking to sign in and what it will
 // get, and Approve makes it, which the terminal collects on its next poll. A sign-in that asks for a personal token
 // gets one acting as the person in all their accounts, or only the one the account switcher has open; any member may
-// approve that. An older terminal's sign-in gets an API key in the open account, which needs admin there. Without a code in the address the person types the one their terminal shows. Every call
-// goes through the `DeviceLoginsSource` the host binds; stories bind it to fixtures.
+// approve that. An older terminal's sign-in gets an API key in the open account, which needs admin there. Without a
+// code in the address the person types the one their terminal shows. Every call goes through the `DeviceLoginsSource`
+// the host binds; stories bind it to fixtures.
 
 import { type FormEvent, useEffect, useState } from "react";
 import { Button } from "../primitives/button.tsx";

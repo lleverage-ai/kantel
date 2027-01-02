@@ -20,7 +20,7 @@ import {
 import { after, allPages, type Context, historyPage, isCode, LIST_PAGE, type UiSandbox } from "./shared.ts";
 import { uploadFile } from "./upload.ts";
 
-/** Every sandbox of the account, `show` getting the first page at once while any further pages load. */
+/** Every sandbox of the account, `show` getting bounded incremental batches while further pages load. */
 async function listSandboxes(
 	context: Context,
 	accountId: string,
@@ -29,18 +29,17 @@ async function listSandboxes(
 ): Promise<UiSandbox[]> {
 	const { api } = context;
 	const view = (sandbox: Sandbox) => sandboxOf(sandbox, context);
-	// The first page is shown at once so rows appear without waiting on the rest; later pages gather unmapped and map
-	// once after names settle, avoiding double-mapping every page when environment or bucket names are fetched.
+	// Publish on doubling page boundaries (1, 2, 4, 8, …) so rows beyond page 1 appear promptly while total
+	// intermediate list work stays O(n) rather than O(n * pages), reusing already-mapped rows across publishes.
 	const raw: Sandbox[] = [];
-	let firstPage: UiSandbox[] | undefined;
-	let mappedRest: UiSandbox[] | undefined;
-	let firstShown = false;
+	const mapped: UiSandbox[] = [];
+	let pages = 0;
+	let nextShow = 1;
 	let asked = false;
 	let names = Promise.resolve();
-	const mappedSoFar = (items: readonly Sandbox[]): UiSandbox[] => {
-		if (firstPage === undefined) return items.map(view);
-		if (mappedRest === undefined) mappedRest = items.slice(firstPage.length).map(view);
-		return [...firstPage, ...mappedRest];
+	const mapUpTo = (items: readonly Sandbox[]): UiSandbox[] => {
+		while (mapped.length < items.length) mapped.push(view(items[mapped.length]!));
+		return mapped;
 	};
 	const sandboxes = await allPages(
 		(cursor) =>
@@ -50,21 +49,21 @@ async function listSandboxes(
 			),
 		(page, more) => {
 			raw.push(...page);
-			if (more && !firstShown) {
-				firstShown = true;
-				firstPage = page.map(view);
-				show?.([...firstPage]);
+			pages += 1;
+			if (show !== undefined && more && pages === nextShow) {
+				nextShow *= 2;
+				show([...mapUpTo(raw)]);
 			}
 			const waiting = () => {
 				asked = true;
-				if (!more) show?.(mappedSoFar(raw));
+				if (!more && show !== undefined) show([...mapUpTo(raw)]);
 			};
 			names = names.then(() => learnNames(context, accountId, page, waiting, signal));
 		},
 	);
 	await names;
 	signal?.throwIfAborted();
-	return asked ? sandboxes.map(view) : mappedSoFar(sandboxes);
+	return asked ? sandboxes.map(view) : mapUpTo(sandboxes);
 }
 
 /** What a create asks the API for. */

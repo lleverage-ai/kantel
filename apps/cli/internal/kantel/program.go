@@ -86,9 +86,8 @@ func Program() *cli.Program {
 			cli.ExitOwn: "exec, attach, logs or ssh -- <command> failed itself, in any of the ways above: otherwise they " +
 				"exit with the command's own code (124 when it timed out)",
 		},
-		Hint: Hint,
-		Instead: map[string]string{"shell": "ssh", "connect": "ssh", "run": "exec", "cp": "scp",
-			"commands": "ps", "pause": "stop --pause", "unpause": "resume"},
+		Hint:     Hint,
+		Instead:  instead(),
 		Complete: complete,
 		// The update notice (notice.go): a check started as a command starts, its line printed when it is done.
 		Before: beforeCommand,

@@ -357,6 +357,8 @@ const FLOWS: readonly Flow[] = [
 			await page.keyboard.press("n");
 			const made = page.getByRole("dialog", { name: "New sandbox" });
 			await made.waitFor();
+			// Enter does nothing until what it can be made with has been read.
+			await made.locator("button[type=submit]:enabled").waitFor();
 			await page.keyboard.type("My box");
 			await page.keyboard.press("Enter");
 			await made.waitFor({ state: "hidden" });
@@ -506,6 +508,9 @@ const FLOWS: readonly Flow[] = [
 			await page.getByText("No saved snapshots match.").waitFor();
 			await page.getByRole("button", { name: "Clear search" }).click();
 			is("focus", await search.evaluate((element) => element === document.activeElement), true);
+			// Clearing the search mounts the first rows alone, and the rest as they are scrolled to.
+			await settles("first window mounted", () => rows.count(), 100);
+			await rows.last().scrollIntoViewIfNeeded();
 			await settles("all of them", async () => (await rows.count()) > 200, true);
 			await search.blur();
 			await page.keyboard.press("/");
@@ -517,8 +522,11 @@ const FLOWS: readonly Flow[] = [
 		story: "compute--snapshots-page--saved-many",
 		run: async (page) => {
 			const search = page.getByRole("searchbox", { name: "Search saved snapshots" });
-			const last = page.locator("[data-snapshot]").last();
-			await settles("all of them", async () => (await page.locator("[data-snapshot]").count()) > 200, true);
+			const rows = page.locator("[data-snapshot]");
+			await settles("first window mounted", () => rows.count(), 100);
+			await rows.last().scrollIntoViewIfNeeded();
+			await settles("all of them", async () => (await rows.count()) > 200, true);
+			const last = rows.last();
 			await last.scrollIntoViewIfNeeded();
 			const box = await last.boundingBox();
 			is("the last is on screen", box !== null && box.y + box.height <= 901, true);
@@ -1264,16 +1272,20 @@ const FLOWS: readonly Flow[] = [
 	{
 		name: "an upload goes on while another tab shows, and Cancel lets go of it",
 		story: "compute--sandbox-page--files",
+		before: (page) => page.clock.install(),
 		run: async (page) => {
-			const chooser = page.waitForEvent("filechooser");
-			await page.getByRole("button", { name: "Upload", exact: true }).click();
-			await (await chooser).setFiles([
-				{ name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("1") },
-				{ name: "two.txt", mimeType: "text/plain", buffer: Buffer.from("2") },
-			]);
-			await page.getByRole("button", { name: "Cancel two.txt" }).press("Enter");
-			is("rows", await page.locator("[data-upload]").count(), 1);
-			await page.getByRole("link", { name: "Overview" }).click();
+			await page.locator('[data-entry="home/user/notes.md"]').waitFor();
+			await held(page, async () => {
+				const chooser = page.waitForEvent("filechooser");
+				await page.getByRole("button", { name: "Upload", exact: true }).click();
+				await (await chooser).setFiles([
+					{ name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("1") },
+					{ name: "two.txt", mimeType: "text/plain", buffer: Buffer.from("2") },
+				]);
+				await page.getByRole("button", { name: "Cancel two.txt" }).press("Enter");
+				await settles("rows", () => page.locator("[data-upload]").count(), 1);
+				await page.getByRole("link", { name: "Overview" }).click();
+			});
 			await page.getByRole("link", { name: "Files" }).click();
 			await page.locator('[data-entry="home/user/one.txt"]').waitFor();
 			await page.locator("[data-upload=done]").waitFor();
@@ -1283,15 +1295,20 @@ const FLOWS: readonly Flow[] = [
 	{
 		name: "an upload cancelled on its way says it may be there until its folder has been read again",
 		story: "compute--sandbox-page--files",
+		before: (page) => page.clock.install(),
 		run: async (page) => {
-			const chooser = page.waitForEvent("filechooser");
-			await page.getByRole("button", { name: "Upload", exact: true }).click();
-			await (await chooser).setFiles([{ name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("1") }]);
-			await page.locator("[data-upload=sending]").waitFor();
-			await page.getByRole("button", { name: "Cancel one.txt" }).press("Enter");
-			await page
-				.getByText("It may have arrived before it was cancelled: look in /home/user.", { exact: true })
-				.waitFor();
+			await page.locator('[data-entry="home/user/notes.md"]').waitFor();
+			// Neither the upload's end nor the read of its folder comes before what is said has been seen.
+			await held(page, async () => {
+				const chooser = page.waitForEvent("filechooser");
+				await page.getByRole("button", { name: "Upload", exact: true }).click();
+				await (await chooser).setFiles([{ name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("1") }]);
+				await page.locator("[data-upload=sending]").waitFor();
+				await page.getByRole("button", { name: "Cancel one.txt" }).press("Enter");
+				await page
+					.getByText("It may have arrived before it was cancelled: look in /home/user.", { exact: true })
+					.waitFor();
+			});
 			await page.locator("[data-upload]").waitFor({ state: "detached" });
 			is("the file", await page.locator('[data-entry="home/user/one.txt"]').count(), 0);
 		},

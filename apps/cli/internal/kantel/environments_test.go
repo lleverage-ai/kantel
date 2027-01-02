@@ -365,7 +365,7 @@ func TestEnvShowAndList(t *testing.T) {
 	matches(t, "protected", shown.Stdout, `GH_TOKEN\s+protected\s+api\.github\.com`)
 	matches(t, "file", shown.Stdout, `/home/user/\.npmrc\s+0600\s+42 B`)
 	contains(t, "repo", shown.Stdout, "https://github.com/acme/app")
-	matches(t, "grant", shown.Stdout, `grt_1\s+deny DELETE api\.github\.com /repos/\*\*`)
+	matches(t, "rule", shown.Stdout, `(?m)^Rules:\n.*\n\s*grt_1\s+deny DELETE api\.github\.com /repos/\*\*`)
 	noSecret(t, "show", shown)
 
 	for _, argv := range [][]string{{"env", "show", "work", "--json"}, {"env", "list", "--json"}, {"env", "list"}} {
@@ -527,7 +527,7 @@ func TestEnvFilesReposAndGrants(t *testing.T) {
 		jsonEq(t, "rm body", last(removed).Body, `{"grants":[],"expected":[{"id":"grt_1","action":"deny","host":"api.github.com","methods":["DELETE"],"paths":["/repos/**"]}]}`)
 		unknown := run(t, []string{"env", "grant", "rm", "work", "grt_9"}, opts{routes: r})
 		eq(t, "unknown exit", unknown.Code, 1)
-		contains(t, "unknown", unknown.Stderr, "work has no grant grt_9")
+		contains(t, "unknown", unknown.Stderr, "work has no rule grt_9")
 	})
 }
 
@@ -594,6 +594,7 @@ func TestSandboxGrantsAndEgress(t *testing.T) {
 		eq(t, "exit", all.Code, 0)
 		eq(t, "limit", strings.Join(all.Calls[0].Query["limit"], ""), "50")
 		contains(t, "protected", all.Stdout, "GH_TOKEN (kph_7Qx2…) to api.github.com")
+		matches(t, "rules", all.Stdout, `(?m)^rules\s+deny DELETE api\.github\.com`)
 		matches(t, "header", all.Stdout, `(?m)^TIME\s+METHOD\s+DESTINATION\s+DECISION\s+CODE/RULE\s+SWAPPED$`)
 		matches(t, "denied", all.Stdout, `2026-11-03 14:05:09\s+POST\s+evil\.example/collect\s+denied 403\s+placeholder-unbound`)
 		matches(t, "allowed", all.Stdout, `GET\s+api\.github\.com/user\s+allowed 200\s+GH_TOKEN`)

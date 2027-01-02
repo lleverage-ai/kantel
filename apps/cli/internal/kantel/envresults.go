@@ -73,7 +73,7 @@ func describeEnvironment(c *cli.Context, e api.Environment) string {
 		envSection(c, "Variables", []string{"NAME", "VALUE", "SENT ONLY TO"}, variables),
 		envSection(c, "Files", []string{"PATH", "MODE", "SIZE", "UPDATED"}, files),
 		envSection(c, "Repos", []string{"URL", "PATH", "REF"}, repos),
-		envSection(c, "Grants", []string{"ID", "RULE"}, grants),
+		envSection(c, "Rules", []string{"ID", "RULE"}, grants),
 	}
 	if e.GitSigning != nil {
 		s := e.GitSigning
@@ -91,7 +91,7 @@ func environmentTable(c *cli.Context, environments []api.Environment) string {
 		rows = append(rows, []string{e.ID, e.Name, fmt.Sprint(len(e.Variables)), fmt.Sprint(len(e.Files)),
 			fmt.Sprint(len(e.Repos)), fmt.Sprint(len(e.Grants)), fmt.Sprint(e.SandboxCount), cli.Ago(e.UpdatedAt, now(c))})
 	}
-	return cli.Table(c.Style, []string{"ID", "NAME", "VARIABLES", "FILES", "REPOS", "GRANTS", "SANDBOXES", "UPDATED"}, rows)
+	return cli.Table(c.Style, []string{"ID", "NAME", "VARIABLES", "FILES", "REPOS", "RULES", "SANDBOXES", "UPDATED"}, rows)
 }
 
 // destination is where a request went: its host, a port other than 443 or 80, and its path (never the query).
@@ -135,7 +135,7 @@ func describeEgress(c *cli.Context, egress api.SandboxEgress, deniedOnly bool) s
 		{"sandbox", egress.SandboxID + " (" + egress.SandboxName + ")"},
 		{"environments", environmentsText(ids, names)},
 		{"protected", strings.Join(protected, "; ")},
-		{"grants", strings.Join(grants, "; ")},
+		{"rules", strings.Join(grants, "; ")},
 	})
 	if len(egress.Entries) == 0 {
 		if deniedOnly {

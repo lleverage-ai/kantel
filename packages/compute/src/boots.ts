@@ -233,10 +233,11 @@ export function createBoots(options: BootsOptions): Boots {
 
 	/**
 	 * An ordinary boot's lease (`StoredSandbox.booting`), written with its move to `starting` from `latest`: said now, with
-	 * the state it is booted from, and, from paused, what it was paused as, for its settling to put back. Kept from that move on (`claims.keep`), through the
-	 * boot's preparation, queueing and publishing, so the sweep, on any gateway, never settles a boot this gateway is still
-	 * at. Once it ends with the sandbox still `starting` (its preparation or publish failed, its host's answer was lost),
-	 * the lease goes quiet, and the sweep settles it from what its host has (`settleStuckStart`).
+	 * the state it is booted from, and, from paused, what it was paused as, for its settling to put back. Kept from
+	 * that move on (`claims.keep`), through the boot's preparation, queueing and publishing, so the sweep, on any
+	 * gateway, never settles a boot this gateway is still at. Once it ends with the sandbox still `starting` (its
+	 * preparation or publish failed, its host's answer was lost), the lease goes quiet, and the sweep settles it from
+	 * what its host has (`settleStuckStart`).
 	 */
 	const bootLease = (latest: StoredSandbox): Pick<StoredSandbox, "booting"> => ({
 		booting: {

@@ -8,10 +8,12 @@ import type { AccountFence } from "./accounts/account-fence.ts";
 import {
 	actingAccount,
 	keyPrincipal,
+	memberId,
 	newApiKeySecret,
 	newPersonalTokenSecret,
 	type PersonPrincipal,
 	type Principal,
+	personRoleFrom,
 	requireGrantable,
 	requirePerson,
 	requireScope,
@@ -124,19 +126,22 @@ export function createCredentials(options: CredentialsOptions): Credentials {
 	});
 
 	/**
-	 * A personal access token for `person`, as `createPersonalToken` and a personal device sign-in make one: its scopes
-	 * and accounts held to the token `person` signed in with, if any, and every account named checked as one they may act
-	 * in now. Not stored: the caller stores it, once the rest of what it does is done.
+	 * Checks that `person` may make a personal access token with these limits: expiry, scopes and accounts held to the
+	 * token `person` signed in with, if any, and every account named checked as one they may act in now. Mints no secret,
+	 * so `createPersonalToken` checks once before `once` without discarding a generated secret and hash.
 	 */
-	async function newPersonalToken(
+	async function checkPersonalToken(
 		person: PersonPrincipal,
 		input: {
-			readonly name: string;
 			readonly scopes?: readonly computeSchema.ApiKeyScope[];
 			readonly accounts?: readonly string[];
 			readonly expiresInDays?: number;
 		},
-	): Promise<{ token: StoredPersonalToken; secret: string }> {
+	): Promise<{
+		readonly days: number;
+		readonly scopes: readonly computeSchema.ApiKeyScope[] | undefined;
+		readonly accounts: readonly string[] | undefined;
+	}> {
 		const days = input.expiresInDays ?? computeSchema.PERSONAL_TOKEN_DEFAULT_DAYS;
 		if (days > computeSchema.PERSONAL_TOKEN_MAX_DAYS) {
 			throw new KantelError(
@@ -165,21 +170,54 @@ export function createCredentials(options: CredentialsOptions): Credentials {
 				throw new KantelError("forbidden", "A token can only make tokens for the accounts it has");
 			}
 		}
-		for (const accountId of accounts ?? []) {
+		if (accounts !== undefined && accounts.length === 1) {
+			const accountId = accounts[0]!;
 			if ((await roleIn(store, person, accountId)) === undefined) {
 				throw new KantelError("forbidden", `You can't act in ${accountId}`);
 			}
+		} else if (accounts !== undefined && accounts.length > 1) {
+			// Batch all named accounts and their memberships into one round trip instead of two sequential reads per account.
+			const memberIds = accounts.map((accountId) => memberId(accountId, person.userId));
+			const [accountRows, memberRows] = await Promise.all([
+				store.accounts.list(undefined, { id: accounts }),
+				store.members.list(undefined, { id: memberIds }),
+			]);
+			const accountsById = new Map(accountRows.map((account) => [account.id, account]));
+			const membersById = new Map(memberRows.map((member) => [member.id, member]));
+			for (const accountId of accounts) {
+				const role = personRoleFrom(
+					person,
+					accountId,
+					accountsById.get(accountId),
+					membersById.get(memberId(accountId, person.userId)),
+				);
+				if (role === undefined) throw new KantelError("forbidden", `You can't act in ${accountId}`);
+			}
 		}
-		const expiresAt = Math.min(now() + days * DAY_MS, limits?.expiresAt ?? Number.POSITIVE_INFINITY);
+		return { days, scopes, accounts };
+	}
+
+	/** Mints a personal access token after `checkPersonalToken` has authorised its limits. Not stored yet. */
+	async function mintPersonalToken(
+		person: PersonPrincipal,
+		name: string,
+		checked: {
+			readonly days: number;
+			readonly scopes: readonly computeSchema.ApiKeyScope[] | undefined;
+			readonly accounts: readonly string[] | undefined;
+		},
+	): Promise<{ token: StoredPersonalToken; secret: string }> {
+		const createdAt = now();
+		const expiresAt = Math.min(createdAt + checked.days * DAY_MS, person.token?.expiresAt ?? Number.POSITIVE_INFINITY);
 		const { secret, prefix, hash } = await newPersonalTokenSecret();
 		return {
 			token: {
 				id: randomId("pat"),
-				name: input.name,
+				name,
 				prefix,
-				...(scopes === undefined ? {} : { scopes }),
-				...(accounts === undefined ? {} : { accounts }),
-				createdAt: now(),
+				...(checked.scopes === undefined ? {} : { scopes: [...checked.scopes] }),
+				...(checked.accounts === undefined ? {} : { accounts: [...checked.accounts] }),
+				createdAt,
 				expiresAt,
 				secretHash: hash,
 				userId: person.userId,
@@ -239,14 +277,14 @@ export function createCredentials(options: CredentialsOptions): Credentials {
 					);
 				}
 				// A personal token acts as its approver with their role, so any member may approve one: no account:admin.
-				const { token, secret } = await newPersonalToken(person, {
-					name: login.clientName,
+				const checked = await checkPersonalToken(person, {
 					...(body.preset === undefined
 						? {}
 						: { scopes: computeSchema.API_KEY_PRESETS[body.preset].filter((scope) => scope !== "hosts:admin") }),
 					...(body.accounts === undefined ? {} : { accounts: body.accounts }),
 					expiresInDays: Math.min(body.expiresInDays ?? DEVICE_LOGIN_KEY_DAYS, computeSchema.PERSONAL_TOKEN_MAX_DAYS),
 				});
+				const { token, secret } = await mintPersonalToken(person, login.clientName, checked);
 				// The token is stored before the approval names it, so a poll never finds an approval without it; should the
 				// approval lose to another decision, the token is revoked, never handed to anyone.
 				await store.personalTokens.put(token);
@@ -423,9 +461,9 @@ export function createCredentials(options: CredentialsOptions): Credentials {
 								? []
 								: computeSchema.API_KEY_PRESETS[body.preset].filter((scope) => scope !== "hosts:admin")),
 						]);
-			// Checked before `once`, so a retry answered the first call's secret is held to what the caller may make now.
-			await newPersonalToken(person, {
-				name: body.name,
+			// Checked before `once`, so a retry answered the first call's secret is held to what the caller may make now,
+			// without minting a secret and hash that a fresh call would discard.
+			const checked = await checkPersonalToken(person, {
 				...(scopes === undefined ? {} : { scopes }),
 				...(body.accounts === undefined ? {} : { accounts: body.accounts }),
 				...(body.expiresInDays === undefined ? {} : { expiresInDays: body.expiresInDays }),
@@ -435,12 +473,7 @@ export function createCredentials(options: CredentialsOptions): Credentials {
 				"createPersonalToken",
 				{ body, idempotencyKey },
 				async () => {
-					const { token, secret } = await newPersonalToken(person, {
-						name: body.name,
-						...(scopes === undefined ? {} : { scopes }),
-						...(body.accounts === undefined ? {} : { accounts: body.accounts }),
-						...(body.expiresInDays === undefined ? {} : { expiresInDays: body.expiresInDays }),
-					});
+					const { token, secret } = await mintPersonalToken(person, body.name, checked);
 					await store.personalTokens.put(token);
 					return { token: personalTokenView(token), secret };
 				},

@@ -6,10 +6,11 @@
  * from one goes on a host holding it with room (`SandboxSpec.snapshotCopies`), else on another eligible host that
  * fetches it first; a sandbox forked or upgraded from one goes on the host its ref names. A template snapshot's `ref`
  * is `{hostId}/{snapshotId}`, and a sandbox made from it goes on its host, or any other with a copy of it
- * (`SandboxTemplateBoot.snapshotHosts`), or boots the template fresh elsewhere when those are full. Desktops, browsers and SSH are reached through tunnel URLs
- * with tickets (`tunnel.ts`): the desktop's Selkies stream at a page on the gateway (`desktop.ts`), view-only enforced
- * there when the ticket says so, Chromium's DevTools WebSocket passed through for `connectOverCDP`, and sshd as raw TCP for an `ssh -o ProxyCommand=…`. Exposed ports
- * are offered when the gateway has a wildcard name for them (`ports.ts`), token-gated unless exposed `public`.
+ * (`SandboxTemplateBoot.snapshotHosts`), or boots the template fresh elsewhere when those are full. Desktops, browsers
+ * and SSH are reached through tunnel URLs with tickets (`tunnel.ts`): the desktop's Selkies stream at a page on the
+ * gateway (`desktop.ts`), view-only enforced there when the ticket says so, Chromium's DevTools WebSocket passed
+ * through for `connectOverCDP`, and sshd as raw TCP for an `ssh -o ProxyCommand=…`. Exposed ports are offered when the
+ * gateway has a wildcard name for them (`ports.ts`), token-gated unless exposed `public`.
  *
  * Mounts go to a host with every create, start, resume, fork and recover, but only those its features say it can do
  * (`mountHandoff`); the others are answered `failed`. Large files stream over `sandbox.files.open` on a host that

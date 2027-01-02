@@ -20,8 +20,8 @@ type UiSavedSnapshot = Awaited<ReturnType<SnapshotsSource["saved"]>>[number];
 const NAMES_AT_ONCE = 6;
 
 /**
- * How many of a lost sandbox's saved snapshots are looked at for one another host holds, and how many are asked for one
- * by one, side by side, where a list can't say.
+ * How many of a lost sandbox's saved snapshots each page asks for while looking for a copy another host holds, and how
+ * many are asked for one by one, side by side, on an older gateway whose list omits hosts.
  */
 const SURVIVORS = 100;
 const SURVIVORS_ASKED = 6;
@@ -112,23 +112,54 @@ export function snapshotsSource({ api, sandboxNames }: Context): SnapshotsSource
 				return sandboxName === undefined ? entry : { ...entry, sandboxName };
 			});
 		},
-		survivor: async ({ id, accountId, hostId }) => {
-			// Newest first.
-			const { items } = await api.listSnapshots({
-				account: accountId,
-				sandboxId: id,
-				kind: "saved",
-				hosts: true,
-				limit: SURVIVORS,
-			});
-			// A gateway from before a list had their hosts: only a snapshot's details say.
-			const read = items.some(({ hosts }) => hosts !== undefined)
-				? items
-				: await Promise.all(items.slice(0, SURVIVORS_ASKED).map(({ id }) => api.getSnapshot(id)));
-			const left = read.find(({ hosts }) => heldElsewhere(hosts ?? [], hostId));
-			if (left !== undefined) return savedSnapshotOf(left, "");
-			// Whether an older one is left isn't known.
-			if (read.length < items.length) throw new Error("Only the newest saved snapshots could be checked.");
+		survivor: async ({ id, accountId, hostId }, signal) => {
+			const request = signal === undefined ? {} : { signal };
+			const seenCursors = new Set<string>();
+			let cursor: string | undefined;
+			let detailsAsked = 0;
+			// Newest first, following every page until a copy on another host turns up or none is left.
+			do {
+				const { items, nextCursor } = await api.listSnapshots(
+					{
+						account: accountId,
+						sandboxId: id,
+						kind: "saved",
+						hosts: true,
+						limit: SURVIVORS,
+						...after(cursor),
+					},
+					request,
+				);
+				if (items.length > 0) {
+					// A gateway from before a list had their hosts: only a snapshot's details say.
+					const listedWithHosts = items.some(({ hosts }) => hosts !== undefined);
+					const read = listedWithHosts
+						? items
+						: await Promise.all(
+								items
+									.slice(0, Math.max(0, SURVIVORS_ASKED - detailsAsked))
+									.map(({ id: snapshotId }) => api.getSnapshot(snapshotId, request)),
+							);
+					if (!listedWithHosts) detailsAsked += read.length;
+					const left = read.find(({ hosts }) => heldElsewhere(hosts ?? [], hostId));
+					if (left !== undefined) return savedSnapshotOf(left, "");
+					if (read.some(({ state, hosts }) => state === "ready" && hosts === undefined)) {
+						throw new Error("Saved snapshots couldn't be checked for copies on other hosts.");
+					}
+					// Whether an older one is left isn't known once the older-gateway detail cap is reached.
+					if (
+						!listedWithHosts &&
+						(read.length < items.length || (nextCursor !== undefined && detailsAsked >= SURVIVORS_ASKED))
+					) {
+						throw new Error("Only the newest saved snapshots could be checked.");
+					}
+				}
+				if (nextCursor !== undefined) {
+					if (seenCursors.has(nextCursor)) throw new Error("Saved snapshots couldn't all be checked.");
+					seenCursors.add(nextCursor);
+				}
+				cursor = nextCursor;
+			} while (cursor !== undefined);
 			return undefined;
 		},
 		history: async (sandboxId, accountId) => {

@@ -5,9 +5,10 @@
  * console's files are another Worker's (wrangler.console.jsonc), so a change to the console alone never needs one.
  *
  * The Worker's fingerprint is a SHA-256 over what a version is made of: the bundle `wrangler deploy --dry-run` writes
- * (its `--outdir`, less the dated note wrangler leaves there), the config handed to wrangler (wrangler.deploy.json: bindings, vars, routes), the container apps'
- * build contexts when the config has any, and the secrets file the deploy uploads with it, when there is one. Only the
- * digest is kept, as the version's message (`fingerprint <hex>`); nothing in it reads back to a secret.
+ * (its `--outdir`, less the dated note wrangler leaves there), the config handed to wrangler (wrangler.deploy.json:
+ * bindings, vars, routes), the container apps' build contexts when the config has any, and the secrets file the deploy
+ * uploads with it, when there is one. Only the digest is kept, as the version's message (`fingerprint <hex>`); nothing
+ * in it reads back to a secret.
  *
  * `harbour` is up to date when every version its latest deployment serves carries this fingerprint. Anything else (no
  * deployment, a version made by hand such as `wrangler secret put`, a gradual rollout of two, an error asking

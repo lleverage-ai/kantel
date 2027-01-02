@@ -472,7 +472,7 @@ export function SegmentedControl<T extends string>({
 			{options.map((option, index) => {
 				const checked = option.value === value;
 				return (
-					// biome-ignore lint/a11y/useSemanticElements: WAI-ARIA radio group pattern with roving focus; native radios cannot be styled as segments as simply.
+					// biome-ignore lint/a11y/useSemanticElements: native radios are harder to style as segments.
 					<button
 						key={option.value}
 						ref={(element) => {

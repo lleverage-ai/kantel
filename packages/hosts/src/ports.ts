@@ -143,10 +143,10 @@ export interface PortClient {
 export interface PortRouter {
 	readonly domain: string;
 	/**
-	 * The URL, with its token unless public: the only time the token is shown, and when the exposure was made. A port exposed already gets a new exposure,
-	 * which ends the sessions of the one before; but one that is public, and asked for as public, is left as it is while
-	 * whoever exposed it has access. `ifAbsent`: only when the port isn't exposed already, which is then left as it is and
-	 * refused (`conflict`), so its token and grantee survive.
+	 * The URL, with its token unless public: the only time the token is shown, and when the exposure was made. A port
+	 * exposed already gets a new exposure, which ends the sessions of the one before; but one that is public, and asked
+	 * for as public, is left as it is while whoever exposed it has access. `ifAbsent`: only when the port isn't exposed
+	 * already, which is then left as it is and refused (`conflict`), so its token and grantee survive.
 	 */
 	expose(
 		sandboxId: string,

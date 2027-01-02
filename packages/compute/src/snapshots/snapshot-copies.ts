@@ -140,8 +140,9 @@ export function couldTakeCopy(
  * copies (`SNAPSHOT_COPY_FEATURES`, its mesh address), is of an architecture a serving holder is, may hold the account's
  * data, has the room the snapshot takes and `SNAPSHOT_FETCH_HEADROOM_BYTES` more where it says what it has free, has the
  * account's saved snapshot allowance for it where it has a limit (`savedBytesLeft`), and has no holder of it but a fetch older than
- * `COPY_FETCH_MS` (nor was asked for one within `COPY_PASSED_OVER_MS` and didn't take it). Of those: one its memory restores on first (for a snapshot with
- * memory), then one on its runtime (the same host image, so it has its root image), then the most disk free.
+ * `COPY_FETCH_MS` (nor was asked for one within `COPY_PASSED_OVER_MS` and didn't take it). Of those: one its memory
+ * restores on first (for a snapshot with memory), then one on its runtime (the same host image, so it has its root
+ * image), then the most disk free.
  */
 export function copyTarget(
 	snapshot: CopiedSnapshot,

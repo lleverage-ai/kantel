@@ -26,6 +26,11 @@ type Error struct {
 	Code string
 	Hint string
 	Exit int
+	// guesses are the lines its hint says, for a guess at another line that leads to this one.
+	guesses []Guess
+	// clean is a hint with nothing secret in it already, whose lines' words are quoted (Program.text): nothing may be replaced
+	// in it, as that would undo the quotes.
+	clean bool
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -111,6 +116,8 @@ func unreachableHint(e *api.UnreachableError) string {
 // code rather than prose; else `<program>: <code>: <message>` (Kantel's errors) or `<program>: <message>`, and the
 // hint and the usage line after it.
 func FailureText(program string, f Failure, asJSON bool, usage string, s Styler) string {
+	// Here, as every failure comes by, whoever worded it and whatever of what was typed it repeats.
+	f.Message, f.Hint, f.Reason = withoutKeys(f.Message), withoutKeys(f.Hint), withoutKeys(f.Reason)
 	if asJSON {
 		line := Marshal(map[string]Failure{"error": f}, "")
 		return string(line) + "\n"
@@ -213,11 +220,17 @@ func editDistance(a, b string) int {
 
 // DidYouMean is ` Did you mean x?` or ` Did you mean x, y or z?`, or nothing.
 func DidYouMean(options []string) string {
-	switch len(options) {
-	case 0:
+	if len(options) == 0 {
 		return ""
-	case 1:
-		return " Did you mean " + options[0] + "?"
 	}
-	return " Did you mean " + strings.Join(options[:len(options)-1], ", ") + " or " + options[len(options)-1] + "?"
+	return " Did you mean " + oneOf(options) + "?"
+}
+
+// oneOf is options as a person says them: x, or x, y or z.
+func oneOf(options []string) string {
+	last := len(options) - 1
+	if last == 0 {
+		return options[0]
+	}
+	return strings.Join(options[:last], ", ") + " or " + options[last]
 }

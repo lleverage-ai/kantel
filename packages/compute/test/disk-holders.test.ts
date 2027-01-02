@@ -35,6 +35,7 @@ import {
 	type StoredDiskHolder,
 } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 
 const opened: ComputeApi[] = [];
 const cleanups: (() => Promise<void>)[] = [];
@@ -679,6 +680,7 @@ describe("disk holders", () => {
 			builtFrom: { baseImage: "kantel/sandbox", baseDigest: "", pinned: false, kernel: "k", firecracker: "f" },
 			startedAt: 1,
 		} as const;
+		await openAccounts(tom.api.store, "acc_1");
 		await tom.api.store.templateSnapshots.put(entry);
 		// Each report a moment after the last, so it is the host's newest.
 		const held = (hostId: string, mapDigest: string, made: { cpu?: typeof cpu; runtime?: string } = { cpu, runtime }) =>

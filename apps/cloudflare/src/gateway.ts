@@ -7,12 +7,17 @@
  * | `/v1/whoami`, `/v1/sandboxes`, `/v1/snapshots` and the rest of the compute API | the compute plane (`src/compute.ts`, `@kantel/compute`) |
  * | `/v1/me`, `/v1/projects`, `/v1/keys`, members and invites | who is signed in, their projects and keys (`@kantel/identity/http`) |
  * | `/v1/audit/…` | the audit query API (`@kantel/audit/http`) |
- * | `/auth/otp/start`, `/auth/otp/verify`, `/auth/session/cookie`, `/auth/session/end`, on the public origin only | email-code sign-in (`@kantel/identity/otp/http`), with open sign-up (`src/sign-up.ts`) |
- * | `/auth/oauth/<provider>/start`, `/callback` and `/auth/oauth/session`, on the public origin only, for a provider whose client is set | sign-in with GitHub and Google (`@kantel/identity/oauth`), with the same open sign-up; 404 everywhere else |
+ * | `/auth/otp/…`, `/auth/session/…` | email-code sign-in (`@kantel/identity/otp/http`) |
+ * | `/auth/oauth/…` | sign-in with GitHub and Google (`@kantel/identity/oauth`) |
  * | every other `/v1/…` | 404 |
  *
  * In that order, as the self-hosted gateway has them (`apps/selfhosted/src/gateway/gateway.ts`): the compute API
  * answers only its own routes and passes on the rest.
+ *
+ * The `/auth/…` routes are on the public origin only, and both sign-ins have open sign-up (`src/sign-up.ts`). Email codes
+ * have `/auth/otp/start`, `/auth/otp/verify`, `/auth/session/cookie` and `/auth/session/end`. A provider whose client is
+ * set has `/auth/oauth/<provider>/start`, its `/callback` and `/auth/oauth/session`. For any other provider, and on any
+ * other origin, those are 404.
  *
  * The agent plane's routes (sessions, workspaces, skills, memory, schedules, sharing, connections, tool servers,
  * approvals, the vault, passkeys, attachments and browsers) were removed with it; they are kept in git history on the
@@ -32,9 +37,10 @@
  * limit.
  *
  * Before any of that, a browser's write that doesn't come from the console is refused (403, `@kantel/identity/csrf`):
- * a request that changes something (or carries the console's session key) and has no `Authorization` header must say it is from the origin it was sent to
- * (`Origin`, and `Sec-Fetch-Site: same-origin` when sent), so Access's cookie can't sign in a page elsewhere, a sandbox's
- * port under the same site included. An API key or a Kantel session sent as a bearer passes unchanged.
+ * a request that changes something (or carries the console's session key) and has no `Authorization` header must say it
+ * is from the origin it was sent to (`Origin`, and `Sec-Fetch-Site: same-origin` when sent), so Access's cookie can't
+ * sign in a page elsewhere, a sandbox's port under the same site included. An API key or a Kantel session sent as a
+ * bearer passes unchanged.
  */
 import { createAuditQueryHandler } from "@kantel/audit/http";
 import {

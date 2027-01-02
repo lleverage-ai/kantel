@@ -60,10 +60,6 @@ function Step({ n, state, title, children }: { n: number; state: StepState; titl
 	);
 }
 
-const Command = ({ children }: { children: string }) => (
-	<code className="font-mono text-code whitespace-nowrap">{children}</code>
-);
-
 /** Making a sandbox, from here or with the CLI; without `onNew`, what of the CLI can be done until it can be made. */
 function MakeOne({ onNew, login }: { onNew: (() => void) | undefined; login: string | undefined }) {
 	return (
@@ -77,9 +73,6 @@ function MakeOne({ onNew, login }: { onNew: (() => void) | undefined; login: str
 				</>
 			)}
 			<CliSetup login={login} next={onNew === undefined ? undefined : "kantel new"} />
-			<p className="m-0 text-sm text-muted">
-				<Command>kantel agent setup</Command> teaches a project's coding agents to use Kantel.
-			</p>
 		</>
 	);
 }

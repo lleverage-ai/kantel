@@ -1,6 +1,6 @@
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
 import { KantelError } from "@kantel/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import { type BootOptions, bootDroppedMemory, type SandboxBackend } from "../src/backend.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
@@ -361,6 +361,64 @@ describe("image patching on", () => {
 		await report(HOST_BEHIND, rebasedAt + 1);
 		expect((await tom.getSandbox(sandbox.id)).base?.version).toBe(HOST_BEHIND);
 		expect((await api.store.sandboxes.get(sandbox.id))?.baseAt).toBe(rebasedAt + 1);
+	});
+
+	it("reads reported sandbox bases in chunks without loading full records, and keeps only the newest per sandbox", async () => {
+		const store = createMemoryStore();
+		const gets = vi.spyOn(store.sandboxes, "get");
+		const bases = vi.spyOn(store, "sandboxBases");
+		const updates = vi.spyOn(store.sandboxes, "update");
+		const { api, tom } = setup(indexed, undefined, undefined, store);
+		const first = await tom.createSandbox({ wait: true });
+		const template = await store.sandboxes.get(first.id);
+		if (template === undefined) throw new Error("missing sandbox");
+		const hostId = template.hostId ?? "host_a";
+		// 95 sandboxes on `hostId` (spanning two 80-ID chunks), plus one deleted and one on another host.
+		const reported: { sandboxId: string; base: string; baseAt?: number }[] = [];
+		for (let i = 0; i < 95; i++) {
+			const id = `sbx_batch_${i}`;
+			await store.sandboxes.put({
+				...template,
+				id,
+				hostId,
+				state: "running",
+				base: i === 0 ? undefined : HOST_BEHIND,
+				baseAt: i === 0 ? undefined : 5_000,
+			});
+			reported.push({ sandboxId: id, base: i === 1 ? HOST_LATEST : HOST_BEHIND, baseAt: i === 1 ? 6_000 : 5_000 });
+		}
+		await store.sandboxes.put({ ...template, id: "sbx_deleted", hostId, state: "deleted", base: undefined });
+		await store.sandboxes.put({
+			...template,
+			id: "sbx_other",
+			hostId: "host_other",
+			state: "running",
+			base: undefined,
+		});
+		// Duplicate reports for `sbx_batch_0` (newer before older) and `sbx_batch_2` (older before newer).
+		reported.push(
+			{ sandboxId: "sbx_batch_0", base: HOST_LATEST, baseAt: 9_000 },
+			{ sandboxId: "sbx_batch_0", base: HOST_OLDEST, baseAt: 7_000 },
+			{ sandboxId: "sbx_batch_2", base: HOST_OLDEST, baseAt: 7_000 },
+			{ sandboxId: "sbx_batch_2", base: HOST_LATEST, baseAt: 8_000 },
+			{ sandboxId: "sbx_deleted", base: HOST_LATEST, baseAt: 9_000 },
+			{ sandboxId: "sbx_other", base: HOST_LATEST, baseAt: 9_000 },
+		);
+
+		gets.mockClear();
+		bases.mockClear();
+		updates.mockClear();
+		await api.service.recordBases(hostId, { sandboxes: reported });
+
+		expect(gets).not.toHaveBeenCalled();
+		expect(bases).toHaveBeenCalledTimes(2);
+		// Only the three sandboxes whose base changed or was missing were updated (not unchanged, deleted or other-host ones).
+		expect(updates).toHaveBeenCalledTimes(3);
+		expect(await store.sandboxes.get("sbx_batch_0")).toMatchObject({ base: HOST_LATEST, baseAt: 9_000 });
+		expect(await store.sandboxes.get("sbx_batch_1")).toMatchObject({ base: HOST_LATEST, baseAt: 6_000 });
+		expect(await store.sandboxes.get("sbx_batch_2")).toMatchObject({ base: HOST_LATEST, baseAt: 8_000 });
+		expect((await store.sandboxes.get("sbx_deleted"))?.base).toBeUndefined();
+		expect((await store.sandboxes.get("sbx_other"))?.base).toBeUndefined();
 	});
 
 	it("fills in the base of a snapshot saved before its host versioned its images", async () => {

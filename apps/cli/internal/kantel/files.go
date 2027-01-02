@@ -2,6 +2,7 @@ package kantel
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -55,8 +56,10 @@ func shortLine(line string) string {
 
 // outputFlags are how much of a command's output logs and attach print.
 var outputFlags = []cli.Flag{
+	{Name: "follow", Type: cli.Bool, Short: "f",
+		Description: "Go on printing it while the command runs: the default, so this changes nothing"},
 	{Name: "no-follow", Type: cli.Bool, Description: "Print what there is now and stop"},
-	{Name: "tail", Type: cli.String, Value: "<n>", Description: "Start from the last n lines of its stdout, and of its stderr (at most 1 MiB of each)"},
+	{Name: "tail", Type: cli.String, Value: "<n>", Tried: []string{"n", "lines"}, Description: "Start from the last n lines of its stdout, and of its stderr (at most 1 MiB of each)"},
 }
 
 const outputFlagsDetails = "--no-follow exits with the code of a command that has ended, and 0 for one still running, which it says on\n" +
@@ -70,7 +73,11 @@ func outputOptions(c *cli.Context) (followOptions, error) {
 	if err == nil && tail != nil && c.JSON {
 		err = cli.Usage("--json prints the command's whole record: leave out --tail")
 	}
-	return followOptions{tail: tail, once: c.Bool("no-follow")}, err
+	follow, said := c.Parsed.BoolSet("follow")
+	if err == nil && follow && c.Bool("no-follow") {
+		err = cli.Usage("give --follow or --no-follow, not both")
+	}
+	return followOptions{tail: tail, once: c.Bool("no-follow") || said && !follow}, err
 }
 
 var commandArgs = []cli.Arg{{Name: "sandbox"}, {Name: "command"}}
@@ -168,6 +175,7 @@ func psCommand() *cli.Command {
 		Name:    "ps",
 		Summary: "A sandbox's commands, newest first, running ones included",
 		Args:    SandboxArg,
+		Meant:   psMeant,
 		Flags:   []cli.Flag{cursorFlag},
 		Run: func(c *cli.Context) error {
 			client, err := Client(c)
@@ -222,6 +230,7 @@ func killCommand() *cli.Command {
 		Name:    "kill",
 		Summary: "Stop a running command, and everything it started",
 		Args:    commandArgs,
+		Meant:   killMeant,
 		Run: func(c *cli.Context) error {
 			client, err := Client(c)
 			if err != nil {
@@ -296,26 +305,40 @@ func filesPutCommand() *cli.Command {
 		Name:    "files put",
 		Summary: "Copy a local file (up to 1 MiB) into a sandbox",
 		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "local"}, {Name: "remote"}},
+		Flags: []cli.Flag{{Name: "no-replace", Type: cli.Bool,
+			Description: "Write it only if nothing is there: otherwise what is there stays, and this fails"}},
 		Details: "A local path of - reads stdin. A binary file is sent as base64; an executable keeps its mode. kantel scp\n" +
-			"copies a bigger file.",
+			"copies a bigger file, and replaces what is there.\n\n" +
+			"--no-replace is decided as the file is put in place, so a file made at the same moment isn't replaced\n" +
+			"either. With it, a file of any size goes into a microVM. An older Kantel or host can't do it, and refuses\n" +
+			"with nothing written.",
 		Run: func(c *cli.Context) error {
 			local := c.Arg(1)
 			p := resolvePath(c.IO.Cwd, local)
 			source := c.IO.Stdin
+			var file *os.File
 			if local != "-" {
-				f, err := os.Open(p)
-				if err != nil {
+				var err error
+				if file, err = os.Open(p); err != nil {
 					return err
 				}
-				defer f.Close()
-				source = f
+				defer file.Close()
+				source = file
 			}
 			// One byte over is enough to tell that it is too big.
 			content, err := io.ReadAll(io.LimitReader(source, maxFile+1))
 			if err != nil {
 				return err
 			}
-			if len(content) > maxFile {
+			keeps := c.Bool("no-replace")
+			large := len(content) > maxFile
+			if large && keeps {
+				// A larger one is read again from its start, which a pipe can't be.
+				if file == nil || !isRegular(file) {
+					return cli.Fail("what is piped in is over 1 MiB, the most files put sends of it. Save it to a file, and put that")
+				}
+			}
+			if large && !keeps {
 				what, from := local, ShellQuote(local)
 				if local == "-" {
 					what, from = "stdin", "<file>"
@@ -334,7 +357,22 @@ func filesPutCommand() *cli.Command {
 				return err
 			}
 			var raw json.RawMessage
-			entry, err := client.WriteFile(c.Ctx, c.Arg(0), writeBody(c.Arg(2), content, mode), api.Raw(&raw))
+			var entry *api.FileEntry
+			switch {
+			case large:
+				var info os.FileInfo
+				if info, err = file.Stat(); err == nil {
+					entry, err = createLargeFile(c.Ctx, client, c.Arg(0), c.Arg(2), file, info.Size(), mode, &raw)
+				}
+			case keeps:
+				entry, err = createFile(c.Ctx, client, c.Arg(0), writeBody(c.Arg(2), content, mode), &raw)
+			default:
+				entry, err = client.WriteFile(c.Ctx, c.Arg(0), writeBody(c.Arg(2), content, mode), api.Raw(&raw))
+			}
+			var refused *api.Error
+			if keeps && errors.As(err, &refused) && refused.Reason == fileExists {
+				return &cli.Hinted{Err: err, Hint: "Without --no-replace, files put replaces it."}
+			}
 			if err != nil {
 				return err
 			}
@@ -344,6 +382,12 @@ func filesPutCommand() *cli.Command {
 			return nil
 		},
 	}
+}
+
+// isRegular is whether f is a file on a disk, not a pipe or a device.
+func isRegular(f *os.File) bool {
+	info, err := f.Stat()
+	return err == nil && info.Mode().IsRegular()
 }
 
 func filesGetCommand() *cli.Command {
@@ -406,7 +450,7 @@ func filesRmCommand() *cli.Command {
 		Name:    "files rm",
 		Summary: "Delete a file, or with -r a directory and everything in it",
 		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "path"}},
-		Flags:   []cli.Flag{{Name: "recursive", Type: cli.Bool, Short: "r", Description: "Delete a directory and everything in it"}},
+		Flags:   []cli.Flag{{Name: "recursive", Type: cli.Bool, Short: "r", Tried: []string{"R", "rf", "fr"}, Description: "Delete a directory and everything in it"}},
 		Run: func(c *cli.Context) error {
 			p := c.Arg(1)
 			client, err := Client(c)

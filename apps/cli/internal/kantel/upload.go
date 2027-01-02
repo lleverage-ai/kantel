@@ -104,15 +104,7 @@ func putBySignedURLWith(ctx context.Context, client *api.Client, sandboxID, p st
 		return false, nil
 	}
 	body := &steadyFile{f: f, size: size, was: was}
-	req, err := signedRequest(ctx, client, http.MethodPut, signed.URL, body)
-	if err != nil {
-		return false, nil
-	}
-	req.ContentLength = size
-	// Asked first: a proxy that takes no body this long, or a gateway already streaming as many files as it may, says so
-	// before any of it is sent.
-	req.Header.Set("Expect", "100-continue")
-	res, err := signedClient(client).Do(req)
+	res, err := putSigned(ctx, client, signed.URL, body)
 	if body.changed.Load() {
 		return false, cli.Fail(f.Name() + " changed while it was uploaded")
 	}
@@ -126,6 +118,19 @@ func putBySignedURLWith(ctx context.Context, client *api.Client, sandboxID, p st
 	}
 	return res.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(res.Body, 64*1024)).Decode(&written) == nil &&
 		written.Size == size && written.Mode == mode, nil
+}
+
+// putSigned sends body to a signed upload URL.
+func putSigned(ctx context.Context, client *api.Client, signed string, body *steadyFile) (*http.Response, error) {
+	req, err := signedRequest(ctx, client, http.MethodPut, signed, body)
+	if err != nil {
+		return nil, err
+	}
+	req.ContentLength = body.size
+	// Asked first: a proxy that takes no body this long, or a gateway already streaming as many files as it may, says so
+	// before any of it is sent.
+	req.Header.Set("Expect", "100-continue")
+	return signedClient(client).Do(req)
 }
 
 // steadyFile reads size bytes of f, failing rather than giving the last of them where f is no longer as it was: the

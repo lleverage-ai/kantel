@@ -343,7 +343,7 @@ func (c *Client) Do(ctx context.Context, call Call, opts ...CallOption) error {
 				return err
 			}
 		} else if status >= 400 {
-			apiErr := errorOf(status, answer)
+			apiErr := ErrorOf(status, answer)
 			apiErr.RetryAfter = retryAfter
 			why = apiErr
 			// Kantel's own answer is the call's outcome, even a 503, unless it says when to come back; a proxy's failure,
@@ -521,7 +521,10 @@ func kantelAnswered(answer []byte) bool {
 	return json.Unmarshal(answer, &body) == nil && body.Error != nil && body.Error.Code != nil
 }
 
-func errorOf(status int, answer []byte) *Error {
+// ErrorOf is Kantel's refusal as its answer has it: its error's code, message, details and reason, or the nearest code to
+// the status where the answer is no JSON of Kantel's, such as a proxy's page. It is for a call Do doesn't make, as to a
+// signed URL; Do answers it already.
+func ErrorOf(status int, answer []byte) *Error {
 	var body struct {
 		Error *struct {
 			Code    string         `json:"code"`

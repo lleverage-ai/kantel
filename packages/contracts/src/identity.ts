@@ -537,6 +537,17 @@ export interface IdentityDirectory {
 	): Promise<Role | undefined>;
 
 	/**
+	 * `roleOf` for each of `on`, in their order, all read at once: a project, or the organisation as a whole
+	 * (`undefined`). A worker call, as `roleOf` is.
+	 */
+	rolesOf(
+		ctx: SystemContext,
+		actor: Actor,
+		organisationId: OrganisationId,
+		on: readonly (ProjectId | undefined)[],
+	): Promise<readonly (Role | undefined)[]>;
+
+	/**
 	 * Whether `actor` signed in with a live API key of `organisationId` that carries `permission`. People, agents and
 	 * services without a key never do. A worker call: the gateway asks it as `system`; any other actor is `forbidden`.
 	 */

@@ -158,7 +158,7 @@ var methodWord = regexp.MustCompile(`^[A-Z]+$`)
 // parseGrant is a grant from the command line: `allow|deny <domain>`, --method and --path.
 func parseGrant(action, hostText string, methodTexts, pathTexts []string) (api.EgressGrantInput, error) {
 	if action != "allow" && action != "deny" {
-		return api.EgressGrantInput{}, cli.Usage(`a grant is allow or deny, not "` + action + `"`)
+		return api.EgressGrantInput{}, cli.Usage(`a rule is allow or deny, not "` + action + `"`)
 	}
 	host := "*"
 	if hostText != "*" {
@@ -251,7 +251,7 @@ func withoutGrant(grants []api.EgressGrant, id, where string) ([]api.EgressGrant
 		}
 	}
 	if len(kept) == len(grants) {
-		return nil, cli.Fail(where + " has no grant " + id)
+		return nil, cli.Fail(where + " has no rule " + id)
 	}
 	return kept, nil
 }

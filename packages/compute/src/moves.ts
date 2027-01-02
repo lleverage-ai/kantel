@@ -372,8 +372,8 @@ export function createMoves(options: MovesOptions): Moves {
 	 * never stopping it. Asked again for the same move once it is `starting`, it is done.
 	 *
 	 * Its env and ports are the record's as of this write: an attach or a detach, or a port exposed or hidden, changes them
-	 * while it runs, as its first copy is made, and all but a hide are refused while it is `starting`. Its egress and signing are as this write numbers them, or newer: they may
-	 * change yet, and are sent before it is published.
+	 * while it runs, as its first copy is made, and all but a hide are refused while it is `starting`. Its egress and
+	 * signing are as this write numbers them, or newer: they may change yet, and are sent before it is published.
 	 */
 	async function stopForMove(
 		sandboxId: string,

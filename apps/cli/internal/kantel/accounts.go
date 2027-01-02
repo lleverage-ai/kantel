@@ -388,7 +388,7 @@ func orgCreateCommand() *cli.Command {
 func orgJoinCommand() *cli.Command {
 	return &cli.Command{
 		Name: "org join", Summary: "Join an organisation with an invite's code",
-		Args:  []cli.Arg{{Name: "code"}},
+		Args:  []cli.Arg{{Name: "code", Secret: true}},
 		Flags: []cli.Flag{useFlag},
 		Run: func(c *cli.Context) error {
 			client, err := Client(c)
@@ -715,6 +715,7 @@ func inviteListCommand() *cli.Command {
 func inviteCreateCommand() *cli.Command {
 	return &cli.Command{
 		Name: "invite create", Summary: "Invite someone to the organisation; its code is shown once",
+		Meant: cli.StrayIs("email"),
 		Flags: []cli.Flag{
 			{Name: "email", Type: cli.String, Value: "<email>", Description: "Only this person may use it, and Kantel emails it"},
 			{Name: "role", Type: cli.String, Value: "<member|admin|owner>", Description: "Their role (member)"},

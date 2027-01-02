@@ -66,11 +66,11 @@ export type BytesOnHosts = Set<string>;
 /**
  * The stub backend with template builds held (`builds`), its hosts' runtime changeable (`runtime`, and which hosts have
  * one, `runtimeHosts`), its sizes given (`sizes`, each host's too), more hosts (`moreHosts`), a host made one from before
- * custom shapes, which makes only its named sizes (`hostSizes`), what it was asked recorded (machines made, user snapshots deleted, template snapshots deleted: by ref, or
- * by ID when they have none), and `refuse`: template snapshot deletions failing while `deletes` is set, a template
- * snapshot's host full while `snapshotHost` is (a create from one boots fresh instead, `Placement.bootedFresh`), and
- * every create failing while `creates` is. A build on any of its hosts makes its bytes there (`bytesOnHosts`, which
- * services over one store share).
+ * custom shapes, which makes only its named sizes (`hostSizes`), what it was asked recorded (machines made, user
+ * snapshots deleted, template snapshots deleted: by ref, or by ID when they have none), and `refuse`: template snapshot
+ * deletions failing while `deletes` is set, a template snapshot's host full while `snapshotHost` is (a create from one
+ * boots fresh instead, `Placement.bootedFresh`), and every create failing while `creates` is. A build on any of its
+ * hosts makes its bytes there (`bytesOnHosts`, which services over one store share).
  */
 export function controllableBackend(
 	options: {

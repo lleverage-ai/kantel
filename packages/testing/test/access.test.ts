@@ -22,7 +22,16 @@ function setUp() {
 	});
 	deps.tenancy.session({ id: "sess-sibling", organisationId: ORG, projectId: "proj-a", agentId: "a" });
 	const as = (actor: CallContext["actor"], organisationId = ORG): CallContext => ({ actor, organisationId });
-	const allows = (ctx: CallContext, check: Omit<AccessCheck, "operation">) => deps.access.allows(ctx, check);
+	/** What `allows` says, which `allowsEach` must say of the same. */
+	const allows = async (ctx: CallContext, check: Omit<AccessCheck, "operation">) => {
+		const said = await deps.access.allows(ctx, check);
+		const { projectId, needed, ...rest } = check;
+		if (Object.keys(rest).length === 0) {
+			const each = await deps.access.allowsEach(ctx, [projectId, "proj-missing", projectId], needed);
+			expect([each[0], each[2]]).toEqual([said, said]);
+		}
+		return said;
+	};
 	return { deps, owner, reader, ci, parent, child, as, allows };
 }
 

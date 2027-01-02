@@ -129,7 +129,7 @@ export const ORGANISATIONS_CAP = 100;
 /** The most people `GET /v1/members` names; past it, the rest are left out. */
 export const MEMBERS_CAP = 1000;
 
-/** The handler reads roles as itself: `roleOf` is a worker call. */
+/** The handler reads roles as itself: `roleOf` and `rolesOf` are worker calls. */
 const IDENTITY_HTTP_CONTEXT = systemContext("identity.http");
 
 /** The most projects `GET /v1/me` reads roles for; past it, project roles are left out (the organisation's stays). */
@@ -189,6 +189,7 @@ export interface IdentityHandlerOptions {
 		| "createProject"
 		| "listRoleBindings"
 		| "roleOf"
+		| "rolesOf"
 		| "authorize"
 		| "createServiceIdentity"
 		| "issueApiKey"
@@ -275,11 +276,15 @@ async function heldRoles(
 	let read = 0;
 	do {
 		const page = await identity.listProjects(ctx, { limit: 100, ...(cursor === undefined ? {} : { cursor }) });
-		for (const project of page.items) {
-			if (read >= ME_ROLE_PROJECT_CAP) return roles;
-			read += 1;
-			const role = await identity.roleOf(IDENTITY_HTTP_CONTEXT, caller.actor, caller.organisationId, project.id);
-			if (role !== undefined && stronger(role, organisationRole)) roles.push({ projectId: project.id, role });
+		const projectIds = page.items.slice(0, ME_ROLE_PROJECT_CAP - read).map(({ id }) => id);
+		read += projectIds.length;
+		const held =
+			projectIds.length === 0
+				? []
+				: await identity.rolesOf(IDENTITY_HTTP_CONTEXT, caller.actor, caller.organisationId, projectIds);
+		for (const [at, projectId] of projectIds.entries()) {
+			const role = held[at];
+			if (role !== undefined && stronger(role, organisationRole)) roles.push({ projectId, role });
 		}
 		cursor = page.nextCursor;
 	} while (cursor !== undefined && read < ME_ROLE_PROJECT_CAP);

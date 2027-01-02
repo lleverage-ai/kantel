@@ -225,12 +225,12 @@ for (const kind of testDatabaseKinds()) {
 				});
 				let gated = true;
 				const access = {
-					async allows() {
+					async allowsEach(_ctx: CallContext, on: readonly unknown[]) {
 						if (gated) {
 							gated = false;
 							await gate;
 						}
-						return true;
+						return on.map(() => true);
 					},
 					async require(_ctx: CallContext, check: { projectId?: string }) {
 						return check.projectId === undefined ? {} : { projectId: check.projectId };
@@ -410,40 +410,33 @@ describe("startAuditRelay", () => {
 	});
 });
 
-describe("viewableProjects concurrency", () => {
-	it("checks project access concurrently in bounded batches and keeps only allowed projects", async () => {
+describe("the projects a query may show", () => {
+	it("are asked about once, however many there are, and only the allowed ones shown", async () => {
 		const database = await nodeSqliteDatabase.open();
 		try {
 			await migrateAudit(database.driver);
-			let inFlight = 0;
-			let peak = 0;
+			const asked: (readonly (string | undefined)[])[] = [];
+			const unused = async () => {
+				throw new Error("unused");
+			};
 			const guard: ProjectAccess = {
-				async require() {
-					throw new Error("unused");
-				},
-				async allows(_ctx, check) {
-					inFlight += 1;
-					peak = Math.max(peak, inFlight);
-					await new Promise((resolve) => setTimeout(resolve, 10));
-					inFlight -= 1;
-					return check.projectId !== undefined && Number(check.projectId.slice("proj-".length)) % 2 === 0;
-				},
-				async resource() {
-					throw new Error("unused");
-				},
-				async allowsResource() {
-					return undefined;
+				require: unused,
+				allows: unused,
+				resource: unused,
+				allowsResource: unused,
+				async allowsEach(_ctx, on) {
+					asked.push(on);
+					return on.map((projectId) => projectId !== undefined && Number(projectId.slice("proj-".length)) % 2 === 0);
 				},
 			};
 			const store = createSqlAuditStore({ driver: database.driver, access: guard });
-			await store.append(
-				SYSTEM,
-				Array.from({ length: 20 }, (_, i) => event(`e-${i}`, { projectId: `proj-${i}`, at: 1_000 + i })),
-			);
+			expect((await store.query(reader, {})).items).toEqual([]);
+			await store.append(SYSTEM, [
+				...Array.from({ length: 20 }, (_, i) => event(`e-${i}`, { projectId: `proj-${i}`, at: 1_000 + i })),
+			]);
 			const page = await store.query(reader, {}, { limit: 100 });
 			expect(page.items.map((item) => item.projectId)).toEqual(Array.from({ length: 10 }, (_, i) => `proj-${i * 2}`));
-			expect(peak).toBeGreaterThan(1);
-			expect(peak).toBeLessThanOrEqual(16);
+			expect(asked.map((on) => on.length)).toEqual([20]);
 		} finally {
 			await database.close();
 		}

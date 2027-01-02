@@ -1,8 +1,10 @@
 /** Templates in SQL (`store/templates.ts`). */
 import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import {
+	insertSql,
 	nextSeq,
 	parse,
+	refuseClosed,
 	SELECT_DATA,
 	SELECT_VERSIONED,
 	sqlCollection,
@@ -28,8 +30,6 @@ function sqlTemplateWrites(driver: SqlDriver): TemplateWrites {
 	const postgres = driver.dialect === "postgres";
 	const seq = nextSeq(postgres);
 	const seqParams = (kind: string): SqlValue[] => (postgres ? [] : [kind]);
-	const insertTemplate = `INSERT INTO compute_api_records (kind, id, seq, version, data)
-		VALUES (?, ?, ${seq}, 1, ?) ON CONFLICT (kind, id) DO NOTHING`;
 	const insertVersion = `INSERT INTO compute_api_records (kind, id, seq, version, data)
 		SELECT ?, ?, ${seq}, 1, ?
 		WHERE EXISTS (SELECT 1 FROM compute_api_records WHERE kind = ? AND id = ? AND data = ?)
@@ -62,11 +62,10 @@ function sqlTemplateWrites(driver: SqlDriver): TemplateWrites {
 		async insert(template, version) {
 			const data = JSON.stringify(template);
 			const writeId = crypto.randomUUID();
-			await batch([
-				{ sql: insertTemplate, params: [TEMPLATES, template.id, ...seqParams(TEMPLATES), data] },
-				versionStatement(version, data, writeId),
-			]);
-			return recordedBy(version.id, writeId);
+			await batch([insertSql(driver, TEMPLATES, template, "leave"), versionStatement(version, data, writeId)]);
+			if (await recordedBy(version.id, writeId)) return true;
+			await refuseClosed(driver, template.accountId);
+			return false;
 		},
 		async update(id, change) {
 			for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {

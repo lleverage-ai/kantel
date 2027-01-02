@@ -34,6 +34,7 @@ describe("SandboxSsh", () => {
 		expect(html).toContain("curl -fsSL https://kantel.dev/cli.sh | sh");
 		expect(html).toContain("Install it, then sign it in to this Kantel once:");
 		expect(html.indexOf("kantel login --url https://app.kantel.dev")).toBeGreaterThan(html.indexOf("cli.sh"));
+		expect(html.indexOf("kantel agent setup")).toBeGreaterThan(html.indexOf("kantel login"));
 	});
 
 	it("gives an isolate the same command and set-up, as a shell, with no plain ssh, which it has no server for", () => {
