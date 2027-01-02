@@ -81,6 +81,13 @@ const many =
 		return [...first, ...jobs];
 	};
 
+/** Two hundred in the console, whose page is as tall as its window: they scroll under the search, which stays in view. */
+export const SavedMany: Story = () => (
+	<main className="kt-fill flex h-screen flex-col overflow-y-auto">
+		<Scenario change={many("comes")} />
+	</main>
+);
+
 /** One found among two hundred by its label. */
 export const Searched: Story = () => <Scenario change={many("comes")} search="commit=c0ffee2a" />;
 

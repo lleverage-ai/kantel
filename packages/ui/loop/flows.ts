@@ -376,6 +376,19 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "the saved snapshots scroll under their search, which stays in view",
+		story: "compute--snapshots-page--saved-many",
+		run: async (page) => {
+			const search = page.getByRole("searchbox", { name: "Search saved snapshots" });
+			const last = page.locator("[data-snapshot]").last();
+			await settles("all of them", async () => (await page.locator("[data-snapshot]").count()) > 200, true);
+			await last.scrollIntoViewIfNeeded();
+			const box = await last.boundingBox();
+			is("the last is on screen", box !== null && box.y + box.height <= 901, true);
+			is("so is the search", ((await search.boundingBox())?.y ?? -1) >= 0, true);
+		},
+	},
+	{
 		name: "Hosts on a phone has Add beside its title, and the rest in a menu",
 		story: "compute--hosts-page--mobile",
 		page: phone,

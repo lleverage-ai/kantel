@@ -206,7 +206,7 @@ export function SavedList({
 	const found = savedMatching(saved, search);
 	const partial = state.partial === true;
 	return (
-		<div ref={list} className="flex min-w-0 flex-col gap-3">
+		<div ref={list} className="kt-fill flex min-w-0 flex-col gap-3">
 			<div className={narrow ? "min-w-0" : "max-w-(--kt-popover-width)"}>
 				<ListSearch
 					ref={searchRef}
