@@ -467,6 +467,40 @@ func TestPushSendsAFewSmallFilesDirectly(t *testing.T) {
 		eq(t, "exit", r.Code, 0)
 		eq(t, "archive commands", cmds, 2)
 	})
+
+	t.Run("HTML-heavy UTF-8 file falls back to base64 to stay within maxBody", func(t *testing.T) {
+		base := t.TempDir()
+		dir := filepath.Join(base, "app")
+		_ = os.MkdirAll(dir, 0o755)
+		html := []byte(strings.Repeat("<p>x</p>", 100_000))
+		_ = os.WriteFile(filepath.Join(dir, "index.html"), html, 0o755)
+		var got written
+		var rawLen int
+		o := space(base)
+		o.routes = routes{
+			"PUT /v1/sandboxes/sbx_test1/files": func(c call) any {
+				got = bodyOf(c)
+				rawLen = len(c.Raw)
+				return map[string]any{"path": got.Path, "size": len(html)}
+			},
+		}
+		r := run(t, []string{"push", "sbx_test1", "app", "--to", "/srv/app"}, o)
+		eq(t, "exit", r.Code, 0)
+		eq(t, "encoding", got.Encoding, "base64")
+		eq(t, "mode", got.Mode, "0755")
+		eq(t, "roundtrip", bytes.Equal(decoded(got), html), true)
+		if rawLen > maxBody {
+			t.Fatalf("request body %d exceeds maxBody %d", rawLen, maxBody)
+		}
+	})
+
+	t.Run("smallTree ignores missing entries when counting regular files", func(t *testing.T) {
+		root := t.TempDir()
+		files(t, root, "only.ts")
+		small, hasFiles := smallTree(root, []string{"only.ts", "gone1", "gone2", "gone3", "gone4", "gone5", "gone6", "gone7"})
+		eq(t, "small", small, true)
+		eq(t, "hasFiles", hasFiles, true)
+	})
 }
 
 var cleanUp = regexp.MustCompile(`^rm -f /tmp/\.kantel-push-([0-9a-f]{12})-\*; rm -rf /home/user/app/\.kantel-push-([0-9a-f]{12}); find -L /home/user/app -name \.kantel-in-([0-9a-f]{12}) `)

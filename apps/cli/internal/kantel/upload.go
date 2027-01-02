@@ -34,17 +34,24 @@ func textOf(content []byte) (string, bool) {
 	return string(content), true
 }
 
-// writeBody is a file's write: as text where it is, else base64.
+// writeBody is a file's write: as text where it is (and its JSON stays within maxBody), else base64.
 func writeBody(p string, content []byte, mode string) api.WriteFileBody {
 	body := api.WriteFileBody{Path: p}
-	if text, ok := textOf(content); ok {
-		body.Content, body.Encoding = text, api.Ptr(api.FileEncodingUtf8)
-	} else {
-		body.Content, body.Encoding = base64.StdEncoding.EncodeToString(content), api.Ptr(api.FileEncodingBase64)
-	}
 	if mode != "" {
 		body.Mode = &mode
 	}
+	if text, ok := textOf(content); ok {
+		body.Content, body.Encoding = text, api.Ptr(api.FileEncodingUtf8)
+		// Go's json.Marshal escapes <, > and & as six-byte sequences; fall back to base64 if escaping pushes the
+		// request past maxBody.
+		if len(p)*6+len(content)*6+128 <= maxBody {
+			return body
+		}
+		if raw, err := json.Marshal(body); err == nil && len(raw) <= maxBody {
+			return body
+		}
+	}
+	body.Content, body.Encoding = base64.StdEncoding.EncodeToString(content), api.Ptr(api.FileEncodingBase64)
 	return body
 }
 
@@ -426,21 +433,19 @@ func uploadTree(ctx context.Context, client *api.Client, sandboxID, root string,
 	return done, err
 }
 
-// smallTree reports whether files fit in one parallel wave of single-call writes (at most transferConcurrency files,
-// each and in total within maxFile) rather than packing and extracting an archive, and whether any regular file is
-// present to send.
+// smallTree reports whether existing regular files in files fit in one parallel wave of single-call writes (at most
+// transferConcurrency files, each and in total within maxFile) rather than packing and extracting an archive, and
+// whether any regular file is present to send.
 func smallTree(root string, files []string) (small, hasFiles bool) {
-	if len(files) > transferConcurrency {
-		return false, len(files) > 0
-	}
+	var count int
 	var total int64
 	for _, file := range files {
 		info, err := os.Stat(filepath.Join(root, file))
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		hasFiles = true
-		if info.Size() > maxFile {
+		count++
+		if count > transferConcurrency || info.Size() > maxFile {
 			return false, true
 		}
 		total += info.Size()
@@ -448,7 +453,7 @@ func smallTree(root string, files []string) (small, hasFiles bool) {
 			return false, true
 		}
 	}
-	return true, hasFiles
+	return true, count > 0
 }
 
 // uploadTreeTo copies files into target as the sandbox takes it best: file by file for a few small files or into an
