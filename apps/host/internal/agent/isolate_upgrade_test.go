@@ -1,50 +1,40 @@
 package agent
 
 import (
-	"io"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
+	"strings"
 	"testing"
 )
 
-// A native host installed with workerd, and updated by its binary alone (a self-update fetches kantel-host only),
-// keeps its isolate tier on workerd until kantel-isolate is installed: it never comes up with no tier.
-func TestNativeHostUpdatedFromWorkerd(t *testing.T) {
-	newHost := func(t *testing.T, root string) (*Host, error) {
-		cfg := Config{Root: root, Tiers: []string{"isolate"}, IsolateRuntime: "native", Egress: "open"}
+// A native host installed with workerd, which ran every account's isolates as the host's own user, doesn't run it: it says to
+// run the install command again, which brings kantel-isolate.
+func TestANativeHostDoesntRunWorkerd(t *testing.T) {
+	root := t.TempDir()
+	// What an install from before kantel-isolate left: workerd and its worker, at their default paths.
+	for p, mode := range map[string]os.FileMode{filepath.Join("bin", "workerd"): 0o755, filepath.Join("isolate", "config.capnp"): 0o644} {
+		p = filepath.Join(root, p)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte("#!/bin/sh\nexit 1\n"), mode)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Whether the operator asked for isolates by name, or for every tier the host can run.
+	for _, tiers := range [][]string{{"isolate"}, nil} {
+		var said strings.Builder
+		cfg := Config{Root: root, Tiers: tiers, IsolateRuntime: "native", Egress: "open"}
 		cfg.Defaults()
-		return New(cfg, "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+		h, err := New(cfg, "test", slog.New(slog.NewTextHandler(&said, nil)))
+		if err == nil {
+			h.Close()
+			t.Fatalf("tiers %v: it started", tiers)
+		}
+		if !strings.Contains(err.Error(), "install command") {
+			t.Errorf("tiers %v: it doesn't say what to do: %v", tiers, err)
+		}
+		if !strings.Contains(said.String(), "isolate tier off") || !strings.Contains(said.String(), "install command") {
+			t.Errorf("tiers %v: the log doesn't say that it runs no isolates: %s", tiers, said.String())
+		}
 	}
-	write := func(t *testing.T, p string, mode os.FileMode) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 1\n"), mode); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	t.Run("workerd only", func(t *testing.T) {
-		root := t.TempDir()
-		// What an install from before kantel-isolate left: workerd and its worker, at their default paths.
-		write(t, filepath.Join(root, "bin", "workerd"), 0o755)
-		write(t, filepath.Join(root, "isolate", "config.capnp"), 0o644)
-		h, err := newHost(t, root)
-		if err != nil {
-			t.Fatalf("a host with workerd alone didn't start: %v", err)
-		}
-		defer h.Close()
-		if !slices.Contains(h.Tiers(), "isolate") {
-			t.Fatalf("tiers %v: no isolate tier", h.Tiers())
-		}
-	})
-
-	t.Run("neither", func(t *testing.T) {
-		if _, err := newHost(t, t.TempDir()); err == nil {
-			t.Fatal("a host with no isolate runtime at all started with no tier")
-		}
-	})
 }

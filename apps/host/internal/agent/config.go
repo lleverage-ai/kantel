@@ -46,11 +46,6 @@ type Config struct {
 	// (default Root/bin/kantel-isolate and Root/isolate-assets); the VM runtime has both in its image.
 	IsolateBinary string `json:"isolateBinary,omitempty"`
 	IsolateAssets string `json:"isolateAssets,omitempty"`
-	// Workerd and IsolateBundle are the native isolate runtime from before kantel-isolate: workerd and its worker's
-	// directory. A native host runs them only while it has no IsolateBinary and IsolateAssets (one updated to this
-	// version by the binary alone), until the install is run again.
-	Workerd       string `json:"workerd,omitempty"`
-	IsolateBundle string `json:"isolateBundle,omitempty"`
 
 	// Tiers to run; default every tier the host can.
 	Tiers []string `json:"tiers,omitempty"`
@@ -305,26 +300,6 @@ func (c Config) RunsVMs() bool {
 
 // OwnCosign is Kantel's own copy of cosign, kept at the version kantel-host pins (images.FetchCosign).
 func (c Config) OwnCosign() string { return filepath.Join(c.Root, "bin", "cosign") }
-
-// legacyNativeRuntime is the workerd binary and isolate worker directory a native host installed before
-// kantel-isolate has (Workerd and IsolateBundle as its config saved them, else their old defaults), or empty when
-// it has none.
-func (c *Config) legacyNativeRuntime() (workerd, bundle string) {
-	workerd, bundle = c.Workerd, c.IsolateBundle
-	if workerd == "" {
-		workerd = filepath.Join(c.Root, "bin", "workerd")
-	}
-	if bundle == "" {
-		bundle = filepath.Join(c.Root, "isolate")
-	}
-	if st, err := os.Stat(workerd); err != nil || st.IsDir() {
-		return "", ""
-	}
-	if _, err := os.Stat(filepath.Join(bundle, "config.capnp")); err != nil {
-		return "", ""
-	}
-	return workerd, bundle
-}
 
 func (c *Config) autoUpdate() bool { return c.AutoUpdate == nil || *c.AutoUpdate }
 
