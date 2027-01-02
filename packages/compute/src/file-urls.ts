@@ -47,6 +47,67 @@ function endingOnce(body: ReadableStream<Uint8Array>, mayEnd: () => Promise<void
 	);
 }
 
+/** How often whoever made a download's URL is asked about again while it is sent. */
+export const DOWNLOAD_ASK_MS = 5_000;
+/**
+ * How long a download goes on while that can't be told, as an open connection to a port does (`RELAY_RENEW_WITHIN_MS`):
+ * a database's restart cuts nobody off.
+ */
+export const DOWNLOAD_UNTOLD_MS = 60_000;
+
+/**
+ * `body`, which fails once `may` refuses it (a `KantelError`). That is asked every `DOWNLOAD_ASK_MS` beside the bytes,
+ * which wait for no answer, and only as they are taken: nothing is sent to a reader that has stopped.
+ */
+function whileAllowed(
+	body: ReadableStream<Uint8Array>,
+	may: () => Promise<unknown>,
+	now: () => number,
+): ReadableStream<Uint8Array> {
+	const reader = body.getReader();
+	let askedAt = now();
+	let asking = false;
+	/** When the first question since the last yes was asked, while there is one. */
+	let untoldSince: number | undefined;
+	let refused: unknown;
+	const ask = () => {
+		asking = true;
+		askedAt = now();
+		untoldSince ??= askedAt;
+		may()
+			.then(
+				() => {
+					untoldSince = undefined;
+				},
+				(error: unknown) => {
+					if (error instanceof KantelError) refused = error;
+				},
+			)
+			.finally(() => {
+				asking = false;
+			});
+	};
+	return new ReadableStream<Uint8Array>(
+		{
+			async pull(controller) {
+				if (untoldSince !== undefined && now() - untoldSince >= DOWNLOAD_UNTOLD_MS) {
+					refused ??= new KantelError("unavailable", "Access to this file couldn't be checked: download it again");
+				}
+				if (refused !== undefined) {
+					await reader.cancel(refused).catch(() => undefined);
+					throw refused;
+				}
+				if (!asking && now() - askedAt >= DOWNLOAD_ASK_MS) ask();
+				const { done, value } = await reader.read();
+				if (done) controller.close();
+				else controller.enqueue(value);
+			},
+			cancel: (reason) => reader.cancel(reason),
+		},
+		{ highWaterMark: 0 },
+	);
+}
+
 /** What file URLs need of the service. */
 export interface FileUrlsDeps {
 	readonly store: ComputeStore;
@@ -198,7 +259,12 @@ export function createFileUrls(deps: FileUrlsDeps) {
 			const streams = offered(backend.fileStreams, CANT_STREAM);
 			if (request.method === "HEAD") return answer(null, await streams.size(sandbox.id, grant.path));
 			const file = await streams.read(sandbox.id, grant.path);
-			return answer(file.body, file.size);
+			// A large file takes a while to send, so its URL's maker is asked about again as it goes. Not its URL's time, as
+			// for an upload.
+			return answer(
+				whileAllowed(file.body, () => makerMay(grant), now),
+				file.size,
+			);
 		},
 	};
 }
