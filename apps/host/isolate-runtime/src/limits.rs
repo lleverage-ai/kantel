@@ -14,10 +14,11 @@
 //!   process, which is why the heap is read in the GC epilogue instead.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use deno_core::v8;
+use tokio::sync::Notify;
 
 pub const MIB: usize = 1024 * 1024;
 /// Heap V8 is given while a terminated execution unwinds (the isolate is discarded afterwards).
@@ -138,6 +139,8 @@ pub struct Budget {
     armed: AtomicBool,
     /// Set when this budget refused an allocation; the isolate is being terminated.
     pub exceeded: AtomicBool,
+    /// Wakes any `Watched::tripped()` waiter as soon as `exceeded` or `Watched::term` is set.
+    tripped: Notify,
     /// V8's initial heap limit, as the near-heap-limit callback last saw it (0 if it never ran): what a reused isolate's
     /// limit is restored to after the callback raised it.
     initial_heap_limit: AtomicUsize,
@@ -171,6 +174,7 @@ impl Budget {
             suspect: AtomicBool::new(false),
             armed: AtomicBool::new(false),
             exceeded: AtomicBool::new(false),
+            tripped: Notify::new(),
             initial_heap_limit: AtomicUsize::new(0),
             handle: OnceLock::new(),
             #[cfg(feature = "v8-sandbox")]
@@ -307,6 +311,7 @@ impl Budget {
         if let Some(h) = self.handle.get() {
             h.terminate_execution();
         }
+        self.tripped.notify_waiters();
     }
     /// The total is over the limit (seen by the GC epilogue, or the watchdog's follow-up to one): stop the running
     /// command once, if one is running.
@@ -316,9 +321,11 @@ impl Budget {
                 .exceeded
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
-            && let Some(h) = self.handle.get()
         {
-            h.terminate_execution();
+            if let Some(h) = self.handle.get() {
+                h.terminate_execution();
+            }
+            self.tripped.notify_waiters();
         }
     }
     /// After a GC (`full`: a mark-compact): record the heap in use, and stop the isolate if heap + buffers + wasm is
@@ -595,11 +602,17 @@ impl Watched {
     }
     /// Resolves once this isolate has been stopped, so the run can abandon the in-flight call. Awaiting a terminated
     /// call to its error instead leaves the isolate in a state where dropping it aborts V8, so callers race this
-    /// against the call and, when it wins, drop the call future unpolled. Polls because the watchdog is a separate
-    /// thread; a command runs at most a few seconds so the 2 ms tick is negligible.
+    /// against the call and, when it wins, drop the call future unpolled. Registers the waiter before checking
+    /// [`term`](Self::term) so a stop landing between the check and the await cannot be lost.
     pub async fn tripped(&self) {
-        while self.term().is_none() {
-            tokio::time::sleep(Duration::from_millis(2)).await;
+        loop {
+            let notified = self.budget.tripped.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.term().is_some() {
+                return;
+            }
+            notified.await;
         }
     }
     /// Stop this isolate now for `t` (first reason wins).
@@ -607,10 +620,13 @@ impl Watched {
         let _ = self
             .term
             .compare_exchange(0, t.code(), Ordering::SeqCst, Ordering::SeqCst);
-        let _gate = self.gate.lock().unwrap();
-        if !self.done.load(Ordering::SeqCst) {
-            self.handle.terminate_execution();
+        {
+            let _gate = self.gate.lock().unwrap();
+            if !self.done.load(Ordering::SeqCst) {
+                self.handle.terminate_execution();
+            }
         }
+        self.budget.tripped.notify_waiters();
     }
     /// The follow-up to a full GC that found the total over the limit: if no GC since has cleared it (the program
     /// stopped allocating) and it is still over a moment later (time for V8 to free the buffers that GC found dead),
@@ -682,6 +698,7 @@ impl Drop for Guard {
 }
 
 static WATCHED: Mutex<Vec<Weak<Watched>>> = Mutex::new(Vec::new());
+static WATCH_WAKE: Condvar = Condvar::new();
 static STARTED: OnceLock<()> = OnceLock::new();
 
 /// Watch the isolate on the current thread, working on `command` in `scope`, until the returned guard is dropped.
@@ -711,23 +728,44 @@ pub fn watch(
         over_ticks: AtomicU32::new(0),
     });
     w.budget.arm(true);
-    WATCHED.lock().unwrap().push(Arc::downgrade(&w));
+    let wake = {
+        let mut list = WATCHED.lock().unwrap();
+        let was_empty = list.is_empty();
+        list.push(Arc::downgrade(&w));
+        was_empty
+    };
+    if wake {
+        WATCH_WAKE.notify_one();
+    }
     Guard { w }
 }
 
-/// One watchdog thread for the process: every few milliseconds it adds each running isolate's thread CPU to its
-/// command's total and terminates past the CPU budget or the wall deadline (memory is enforced on the isolate's own
-/// thread: the budget, the GC epilogue and the near-heap-limit callback; the watchdog never touches V8 state — doing
-/// so from another thread would abort the process — it only keeps terminating an isolate whose budget is exceeded).
+/// One watchdog thread for the process: while at least one isolate is watched it wakes every few milliseconds to add
+/// each isolate thread's CPU to its command's total and terminate past the CPU budget or the wall deadline (memory is
+/// enforced on the isolate's own thread: the budget, the GC epilogue and the near-heap-limit callback; the watchdog
+/// never touches V8 state — doing so from another thread would abort the process — it only keeps terminating an isolate
+/// whose budget is exceeded). When nothing is watched it parks on `WATCH_WAKE` so an idle host has zero wake-ups.
 fn watchdog() {
+    let mut live: Vec<Arc<Watched>> = Vec::new();
     loop {
         std::thread::sleep(TICK);
-        let live: Vec<Arc<Watched>> = {
+        {
             let mut list = WATCHED.lock().unwrap();
-            list.retain(|w| w.upgrade().is_some_and(|w| !w.done.load(Ordering::SeqCst)));
-            list.iter().filter_map(|w| w.upgrade()).collect()
-        };
-        for w in live {
+            list.retain(|w| match w.upgrade() {
+                Some(w) if !w.done.load(Ordering::SeqCst) => {
+                    live.push(w);
+                    true
+                }
+                _ => false,
+            });
+            if live.is_empty() {
+                while list.is_empty() {
+                    list = WATCH_WAKE.wait(list).unwrap();
+                }
+                continue;
+            }
+        }
+        for w in live.drain(..) {
             if w.done.load(Ordering::SeqCst) {
                 continue;
             }
@@ -772,6 +810,7 @@ pub fn near_heap_limit(
             fired = true;
             handle.terminate_execution();
         }
+        budget.tripped.notify_waiters();
         raised_heap_limit(current, initial)
     }
 }
@@ -930,5 +969,101 @@ mod tests {
         assert_eq!(Term::Memory.exit_code(), 137);
         assert_eq!(Term::Cpu.exit_code(), 152);
         assert_eq!(Term::Wall.exit_code(), 152);
+    }
+
+    static TEST_WATCH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[tokio::test]
+    async fn tripped_wakes_on_stop_refuse_trip_and_near_heap_limit_without_losing_races() {
+        let _serial = TEST_WATCH_LOCK.lock().await;
+        crate::init_v8();
+        let mut rt = deno_core::JsRuntime::new(deno_core::RuntimeOptions::default());
+        let handle = rt.v8_isolate().thread_safe_handle();
+
+        // 1. Stop/refuse/trip/near_heap_limit firing BEFORE tripped() is awaited resolves immediately.
+        for kind in ["stop", "refuse", "trip", "near_heap_limit"] {
+            let budget = Budget::new(10 * MIB);
+            let cmd = Command::new(Duration::from_secs(10), Duration::from_secs(10));
+            let guard = watch(handle.clone(), cmd, budget.clone(), Scope::Child);
+            let w = guard.watched().clone();
+            match kind {
+                "stop" => w.stop(Term::Cancel),
+                "refuse" => budget.refuse(),
+                "trip" => budget.trip(),
+                "near_heap_limit" => {
+                    let mut cb = near_heap_limit(&budget, handle.clone());
+                    let _ = cb(10 * MIB, 10 * MIB);
+                }
+                _ => unreachable!(),
+            }
+            tokio::time::timeout(Duration::from_millis(100), w.tripped())
+                .await
+                .unwrap_or_else(|_| panic!("{kind}: tripped() did not resolve when already set"));
+            assert!(w.term().is_some(), "{kind}: term() was None");
+            drop(guard);
+            rt.v8_isolate().cancel_terminate_execution();
+        }
+
+        // 2. Concurrent stop/refuse/trip/near_heap_limit racing with tripped() never loses a wakeup.
+        for kind in ["stop", "refuse", "trip", "near_heap_limit"] {
+            for _ in 0..200 {
+                let budget = Budget::new(10 * MIB);
+                let cmd = Command::new(Duration::from_secs(10), Duration::from_secs(10));
+                let guard = watch(handle.clone(), cmd, budget.clone(), Scope::Child);
+                let w = guard.watched().clone();
+                let w2 = w.clone();
+                let b2 = budget.clone();
+                let h2 = handle.clone();
+                let stopper = std::thread::spawn(move || match kind {
+                    "stop" => w2.stop(Term::Cancel),
+                    "refuse" => b2.refuse(),
+                    "trip" => b2.trip(),
+                    "near_heap_limit" => {
+                        let mut cb = near_heap_limit(&b2, h2);
+                        let _ = cb(10 * MIB, 10 * MIB);
+                    }
+                    _ => unreachable!(),
+                });
+                tokio::time::timeout(Duration::from_secs(2), w.tripped())
+                    .await
+                    .unwrap_or_else(|_| panic!("{kind}: lost wakeup in tripped()"));
+                stopper.join().unwrap();
+                drop(guard);
+                rt.v8_isolate().cancel_terminate_execution();
+            }
+        }
+        drop(rt);
+    }
+
+    #[tokio::test]
+    async fn watchdog_parks_when_idle_and_wakes_for_next_command() {
+        let _serial = TEST_WATCH_LOCK.lock().await;
+        crate::init_v8();
+        let mut rt = deno_core::JsRuntime::new(deno_core::RuntimeOptions::default());
+        let handle = rt.v8_isolate().thread_safe_handle();
+
+        // Start watchdog and let it go idle.
+        {
+            let budget = Budget::new(10 * MIB);
+            let cmd = Command::new(Duration::from_secs(10), Duration::from_secs(10));
+            let _guard = watch(handle.clone(), cmd, budget, Scope::Command);
+        }
+        // Give the watchdog time to drain WATCHED and park.
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(WATCHED.lock().unwrap().is_empty());
+
+        // A subsequent command with a short wall deadline must wake the parked watchdog and trip on time.
+        let budget = Budget::new(10 * MIB);
+        let cmd = Command::new(Duration::from_secs(10), Duration::from_millis(30));
+        let guard = watch(handle.clone(), cmd, budget, Scope::Command);
+        let started = Instant::now();
+        tokio::time::timeout(Duration::from_secs(2), guard.watched().tripped())
+            .await
+            .expect("watchdog did not wake to stop command at deadline");
+        assert_eq!(guard.watched().term(), Some(Term::Wall));
+        assert!(started.elapsed() < Duration::from_millis(500));
+        drop(guard);
+        rt.v8_isolate().cancel_terminate_execution();
+        drop(rt);
     }
 }

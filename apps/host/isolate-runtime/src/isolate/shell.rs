@@ -129,6 +129,15 @@ impl ShellHandle {
 }
 
 pub fn spawn_shell(sandbox_id: Arc<str>, mem_mib: usize, warmup: bool) -> ShellHandle {
+    try_spawn_shell(sandbox_id, mem_mib, warmup).expect("spawn shell thread")
+}
+
+/// Start a sandbox's shell isolate on its own thread, returning the OS error if the thread cannot be created.
+pub fn try_spawn_shell(
+    sandbox_id: Arc<str>,
+    mem_mib: usize,
+    warmup: bool,
+) -> std::io::Result<ShellHandle> {
     let (tx, mut rx) = mpsc::unbounded_channel::<ShellCmd>();
     let id = sandbox_id.clone();
     let ready = Arc::new(AtomicBool::new(false));
@@ -137,10 +146,16 @@ pub fn spawn_shell(sandbox_id: Arc<str>, mem_mib: usize, warmup: bool) -> ShellH
         .name("kt-shell".into())
         .stack_size(8 * MIB)
         .spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
+            let rt = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .expect("shell tokio");
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    tracing::warn!(error = %e, "shell thread failed to build tokio runtime");
+                    return;
+                }
+            };
             let _entered = rt.enter();
             let mut live = new_live(Kind::Shell, mem_mib);
             if warmup {
@@ -321,14 +336,13 @@ pub fn spawn_shell(sandbox_id: Arc<str>, mem_mib: usize, warmup: bool) -> ShellH
                     }
                 }
             }
-        })
-        .expect("spawn shell thread");
-    ShellHandle {
+        })?;
+    Ok(ShellHandle {
         tx,
         mem_mib,
         sandbox_id,
         ready,
-    }
+    })
 }
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ mod snapshot;
 pub use context::{ChildControl, CommitSlot, Ctx, FileRef, Overlay, RunResult, RunState};
 pub use pool::{PY_READY, node_refill, python_refill, renew_ready_pools};
 pub use runs::{Job, run_child};
-pub use shell::{ShellCmd, ShellHandle, ShellReply, spawn_shell};
+pub use shell::{ShellCmd, ShellHandle, ShellReply, spawn_shell, try_spawn_shell};
 pub use snapshot::make_python_snapshot;
 
 use loaders::{AssetModuleLoader, NodeModuleLoader};
@@ -110,6 +110,10 @@ static WASM: Mutex<Option<(v8::CompiledWasmModule, String)>> = Mutex::new(None);
 
 pub fn engine() -> &'static Engine {
     ENGINE.get().expect("engine not started")
+}
+
+pub(super) fn try_engine() -> Option<&'static Engine> {
+    ENGINE.get()
 }
 
 impl Engine {

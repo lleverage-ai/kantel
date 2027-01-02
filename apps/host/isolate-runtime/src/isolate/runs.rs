@@ -32,7 +32,7 @@ pub struct Job {
     pub permit: tokio::sync::OwnedSemaphorePermit,
 }
 
-fn pack_error(code: i64, stderr: &str) -> Vec<u8> {
+pub(super) fn pack_error(code: i64, stderr: &str) -> Vec<u8> {
     crate::bridges::pack(
         &json!({ "exitCode": code, "stdout": "", "stderr": stderr, "writes": [], "removes": [], "mkdirs": [], "symlinks": [] }),
         &[],
@@ -146,10 +146,27 @@ fn parse_index(parsed: &Value) -> HashMap<String, FileRef> {
 /// Shared body for a node/python worker thread: make an isolate, prepare it (python boots Pyodide), then run one job
 /// (from the pool or the one passed), and reply. The isolate is dropped at the end: one run per isolate.
 pub(super) fn run_thread(kind: Kind, mut job: Option<Job>, ticket: Option<BootTicket<'static>>) {
-    let rt = tokio::runtime::Builder::new_current_thread()
+    let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .expect("run tokio");
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            if let Some(job) = job {
+                let _ = job.reply.send(pack_error(
+                    1,
+                    &format!("{}: failed to start runtime: {e}\n", kind.init_arg()),
+                ));
+            } else {
+                drop(ticket);
+                tracing::warn!(
+                    "{} pool worker failed to start runtime: {e}",
+                    kind.init_arg()
+                );
+            }
+            return;
+        }
+    };
     let _entered = rt.enter();
     let mem = job
         .as_ref()

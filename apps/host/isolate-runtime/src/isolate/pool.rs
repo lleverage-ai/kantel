@@ -1,11 +1,17 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::time::Duration;
 
-use super::runs::{Job, run_thread};
-use super::{Kind, engine};
+use super::runs::{Job, pack_error, run_thread};
+use super::{Kind, engine, try_engine};
 use crate::config::DEFAULT_MEMORY_MIB;
 use crate::limits::MIB;
+
+/// Backoff for retrying a warm-pool refill after an OS thread-spawn failure (`pids.max`, `RLIMIT_NPROC`, memory
+/// pressure). Only scheduled after a failure, so a healthy or idle host has no timer running.
+const REFILL_RETRY_BASE: Duration = Duration::from_millis(500);
+const REFILL_RETRY_MAX: Duration = Duration::from_secs(10);
 
 // node/python warm pools ------------------------------------------------------------------------------------------
 
@@ -25,6 +31,8 @@ struct PoolState {
 struct WarmPool {
     state: Mutex<PoolState>,
     ready_count: Option<&'static AtomicUsize>,
+    retry_scheduled: AtomicBool,
+    retry_failures: AtomicU32,
 }
 
 impl WarmPool {
@@ -36,7 +44,48 @@ impl WarmPool {
                 generation: 0,
             }),
             ready_count,
+            retry_scheduled: AtomicBool::new(false),
+            retry_failures: AtomicU32::new(0),
         }
+    }
+
+    fn next_retry_delay(&self) -> Duration {
+        let failures = self.retry_failures.fetch_add(1, Ordering::Relaxed);
+        REFILL_RETRY_BASE
+            .saturating_mul(1u32 << failures.min(5))
+            .min(REFILL_RETRY_MAX)
+    }
+
+    fn reset_retry_backoff(&self) {
+        self.retry_failures.store(0, Ordering::Relaxed);
+    }
+
+    fn schedule_retry(&'static self, refill: fn()) {
+        let Some(eng) = try_engine() else {
+            return;
+        };
+        let delay = self.next_retry_delay();
+        self.schedule_retry_on(&eng.io, delay, refill);
+    }
+
+    fn schedule_retry_on(
+        &'static self,
+        io: &tokio::runtime::Handle,
+        delay: Duration,
+        refill: fn(),
+    ) {
+        if self
+            .retry_scheduled
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        io.spawn(async move {
+            tokio::time::sleep(delay).await;
+            self.retry_scheduled.store(false, Ordering::Release);
+            refill();
+        });
     }
 
     fn sync_ready(&self, s: &PoolState) {
@@ -139,18 +188,123 @@ impl Drop for BootTicket<'_> {
     }
 }
 
+// node/python thread spawning -------------------------------------------------------------------------------------
+
+fn spawn_worker_thread(name: &str, f: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name(name.into())
+        .stack_size(8 * MIB)
+        .spawn(f)
+        .map(|_| ())
+}
+
+fn thread_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Node => "kt-node",
+        _ => "kt-python",
+    }
+}
+
+/// Spawn warm-pool worker threads for `tickets`. On an OS thread-spawn failure, logs the error, drops the failed and
+/// remaining tickets (releasing their `booting` slots), and schedules a delayed retry rather than panicking.
+fn spawn_warm_with<S>(
+    kind: Kind,
+    pool: &'static WarmPool,
+    tickets: Vec<BootTicket<'static>>,
+    refill: fn(),
+    mut spawn: S,
+) -> bool
+where
+    S: FnMut(&str, Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+{
+    if tickets.is_empty() {
+        return true;
+    }
+    let name = thread_name(kind);
+    for ticket in tickets {
+        if let Err(e) = spawn(name, Box::new(move || run_thread(kind, None, Some(ticket)))) {
+            tracing::warn!(
+                error = %e,
+                kind = kind.init_arg(),
+                "failed to spawn warm pool worker; will retry refill later"
+            );
+            pool.schedule_retry(refill);
+            return false;
+        }
+    }
+    pool.reset_retry_backoff();
+    true
+}
+
+fn dispatch_with<S>(
+    kind: Kind,
+    pool: &'static WarmPool,
+    want: usize,
+    mut job: Job,
+    refill: fn(),
+    mut spawn: S,
+) where
+    S: FnMut(&str, Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+{
+    if job.budget_mem == DEFAULT_MEMORY_MIB {
+        loop {
+            let (ready, tickets) = pool.pop_and_reserve(want);
+            spawn_warm_with(kind, pool, tickets, refill, &mut spawn);
+            match ready {
+                Some(tx) => match tx.send(job) {
+                    Ok(()) => return,
+                    Err(e) => job = e.0,
+                },
+                None => break,
+            }
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    match spawn(
+        thread_name(kind),
+        Box::new(move || {
+            if let Ok(job) = rx.recv() {
+                run_thread(kind, Some(job), None);
+            }
+        }),
+    ) {
+        Ok(()) => {
+            if let Err(e) = tx.send(job) {
+                let _ = e.0.reply.send(pack_error(
+                    1,
+                    &format!(
+                        "{}: worker thread exited before starting\n",
+                        kind.init_arg()
+                    ),
+                ));
+            }
+        }
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                kind = kind.init_arg(),
+                "failed to spawn worker thread"
+            );
+            let _ = job.reply.send(pack_error(
+                1,
+                &format!("{}: could not start worker thread: {e}\n", kind.init_arg()),
+            ));
+        }
+    }
+}
+
 // node pool -------------------------------------------------------------------------------------------------------
 
 static NODE_POOL: WarmPool = WarmPool::new(None);
 
 fn spawn_node_warm(tickets: Vec<BootTicket<'static>>) {
-    for ticket in tickets {
-        std::thread::Builder::new()
-            .name("kt-node".into())
-            .stack_size(8 * MIB)
-            .spawn(move || node_thread(None, Some(ticket)))
-            .expect("node thread");
-    }
+    spawn_warm_with(
+        Kind::Node,
+        &NODE_POOL,
+        tickets,
+        node_refill,
+        spawn_worker_thread,
+    );
 }
 
 pub fn node_refill() {
@@ -168,25 +322,14 @@ pub fn renew_ready_pools() {
 }
 
 pub(super) fn node_dispatch(job: Job) {
-    if job.budget_mem == DEFAULT_MEMORY_MIB {
-        let (ready, tickets) = NODE_POOL.pop_and_reserve(engine().cfg.node_pool);
-        spawn_node_warm(tickets);
-        if let Some(tx) = ready {
-            if let Err(e) = tx.send(job) {
-                return node_dispatch(e.0);
-            }
-            return;
-        }
-    }
-    std::thread::Builder::new()
-        .name("kt-node".into())
-        .stack_size(8 * MIB)
-        .spawn(move || node_thread(Some(job), None))
-        .expect("node thread");
-}
-
-fn node_thread(job: Option<Job>, ticket: Option<BootTicket<'static>>) {
-    run_thread(Kind::Node, job, ticket);
+    dispatch_with(
+        Kind::Node,
+        &NODE_POOL,
+        engine().cfg.node_pool,
+        job,
+        node_refill,
+        spawn_worker_thread,
+    );
 }
 
 // python pool -----------------------------------------------------------------------------------------------------
@@ -195,13 +338,13 @@ static PY_POOL: WarmPool = WarmPool::new(Some(&PY_READY));
 pub static PY_READY: AtomicUsize = AtomicUsize::new(0);
 
 fn spawn_python_warm(tickets: Vec<BootTicket<'static>>) {
-    for ticket in tickets {
-        std::thread::Builder::new()
-            .name("kt-python".into())
-            .stack_size(8 * MIB)
-            .spawn(move || python_thread(None, Some(ticket)))
-            .expect("python thread");
-    }
+    spawn_warm_with(
+        Kind::Python,
+        &PY_POOL,
+        tickets,
+        python_refill,
+        spawn_worker_thread,
+    );
 }
 
 pub fn python_refill() {
@@ -209,25 +352,14 @@ pub fn python_refill() {
 }
 
 pub(super) fn python_dispatch(job: Job) {
-    if job.budget_mem == DEFAULT_MEMORY_MIB {
-        let (ready, tickets) = PY_POOL.pop_and_reserve(engine().cfg.python_pool);
-        spawn_python_warm(tickets);
-        if let Some(tx) = ready {
-            if let Err(e) = tx.send(job) {
-                return python_dispatch(e.0);
-            }
-            return;
-        }
-    }
-    std::thread::Builder::new()
-        .name("kt-python".into())
-        .stack_size(8 * MIB)
-        .spawn(move || python_thread(Some(job), None))
-        .expect("python thread");
-}
-
-fn python_thread(job: Option<Job>, ticket: Option<BootTicket<'static>>) {
-    run_thread(Kind::Python, job, ticket);
+    dispatch_with(
+        Kind::Python,
+        &PY_POOL,
+        engine().cfg.python_pool,
+        job,
+        python_refill,
+        spawn_worker_thread,
+    );
 }
 
 #[cfg(test)]
@@ -308,5 +440,138 @@ mod tests {
         assert_eq!(READY.load(Ordering::Relaxed), 0);
         drop(rxs);
         drop(fresh_rxs);
+    }
+
+    fn dummy_job(kind: Kind, budget_mem: usize) -> (Job, tokio::sync::oneshot::Receiver<Vec<u8>>) {
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = sem.try_acquire_owned().unwrap();
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        let job = Job {
+            ctx_kind: kind,
+            sandbox_id: std::sync::Arc::from("sbx"),
+            command: crate::limits::Command::new(Duration::from_secs(10), Duration::from_secs(10)),
+            budget_mem,
+            run: super::super::RunState {
+                index: std::collections::HashMap::new(),
+                payload: std::sync::Arc::new(Vec::new()),
+                stdin: Vec::new(),
+                overlay: std::sync::Arc::default(),
+                builtins: std::sync::Arc::default(),
+                workspace: None,
+            },
+            meta: "{}".into(),
+            control: std::sync::Arc::default(),
+            reply,
+            permit,
+        };
+        (job, rx)
+    }
+
+    fn unpack_meta(packed: &[u8]) -> serde_json::Value {
+        let len = u32::from_be_bytes(packed[..4].try_into().unwrap()) as usize;
+        serde_json::from_slice(&packed[4..4 + len]).unwrap()
+    }
+
+    #[test]
+    fn thread_spawn_failure_fails_only_the_command_and_releases_pool_slots() {
+        static READY: AtomicUsize = AtomicUsize::new(0);
+        static POOL: WarmPool = WarmPool::new(Some(&READY));
+        fn noop_refill() {}
+
+        // 1. Pool refill spawn failure does not panic and releases booting slots so a later refill succeeds.
+        let tickets = POOL.reserve(2);
+        assert_eq!(tickets.len(), 2);
+        let ok = spawn_warm_with(Kind::Python, &POOL, tickets, noop_refill, |_, _| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "Resource temporarily unavailable",
+            ))
+        });
+        assert!(!ok);
+        // Both slots were released back to 0 booting, so a retry reserves both again.
+        let retry_tickets = POOL.reserve(2);
+        assert_eq!(retry_tickets.len(), 2);
+        let mut rxs = Vec::new();
+        for t in retry_tickets {
+            let (tx, rx) = std::sync::mpsc::channel();
+            assert!(t.publish(tx));
+            rxs.push(rx);
+        }
+        assert_eq!(READY.load(Ordering::Relaxed), 2);
+        let _ = POOL.renew(0);
+        drop(rxs);
+
+        // 2. Dispatch spawn failure (both default-memory pool miss and non-default cold run) sends a packed error
+        // with the OS reason instead of panicking.
+        for (kind, mem) in [
+            (Kind::Node, DEFAULT_MEMORY_MIB),
+            (Kind::Node, 128),
+            (Kind::Python, DEFAULT_MEMORY_MIB),
+            (Kind::Python, 512),
+        ] {
+            let (job, mut rx) = dummy_job(kind, mem);
+            dispatch_with(kind, &POOL, 1, job, noop_refill, |_, _| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    "pids.max reached",
+                ))
+            });
+            let packed = rx
+                .try_recv()
+                .expect("expected error reply from failed spawn");
+            let meta = unpack_meta(&packed);
+            assert_eq!(meta["exitCode"], 1, "{meta}");
+            let stderr = meta["stderr"].as_str().unwrap_or("");
+            assert!(
+                stderr.contains("pids.max reached"),
+                "expected OS reason in stderr, got: {stderr:?}"
+            );
+            // Pool booting slot from the failed refill attempt was also released.
+            assert_eq!(POOL.reserve(1).len(), 1);
+        }
+
+        // 3. Dead pooled worker + failing replacement spawn returns the OS error cleanly without panicking.
+        let t = POOL.reserve(1).into_iter().next().unwrap();
+        let (dead_tx, dead_rx) = std::sync::mpsc::channel();
+        drop(dead_rx);
+        assert!(t.publish(dead_tx));
+        let (job, mut rx) = dummy_job(Kind::Node, DEFAULT_MEMORY_MIB);
+        dispatch_with(Kind::Node, &POOL, 1, job, noop_refill, |_, _| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::OutOfMemory,
+                "cannot allocate thread stack",
+            ))
+        });
+        let packed = rx.try_recv().expect("expected error reply");
+        let meta = unpack_meta(&packed);
+        assert_eq!(meta["exitCode"], 1, "{meta}");
+        assert!(
+            meta["stderr"]
+                .as_str()
+                .unwrap_or("")
+                .contains("cannot allocate thread stack")
+        );
+        let _ = POOL.renew(0);
+    }
+
+    #[tokio::test]
+    async fn scheduled_refill_retry_coalesces_and_fires_once() {
+        static POOL: WarmPool = WarmPool::new(None);
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn count_refill() {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let handle = tokio::runtime::Handle::current();
+        POOL.schedule_retry_on(&handle, Duration::from_millis(20), count_refill);
+        POOL.schedule_retry_on(&handle, Duration::from_millis(20), count_refill);
+        POOL.schedule_retry_on(&handle, Duration::from_millis(20), count_refill);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+
+        // After firing, another failure can schedule a subsequent retry.
+        POOL.schedule_retry_on(&handle, Duration::from_millis(20), count_refill);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2);
     }
 }
