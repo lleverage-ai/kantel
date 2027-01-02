@@ -38,7 +38,6 @@ import {
 	inJsonList,
 	newId,
 	notFound,
-	ORGANISATION_SCOPE,
 	requireRoleValue,
 	SELECT_KEYS,
 } from "./sql-rows.ts";
@@ -50,7 +49,7 @@ export interface SqlApiKeysOptions {
 	readonly workerOptions: RequireSystemOptions;
 	readonly access: Pick<
 		SqlAccess,
-		"keyById" | "keyIsLive" | "requireMember" | "requireRole" | "resolveRole" | "serviceIn"
+		"keyById" | "keyIsLive" | "requireMember" | "requireRole" | "requireRoles" | "rolesIn" | "serviceIn"
 	>;
 	readonly emit: EmitAudit;
 }
@@ -62,7 +61,7 @@ export type SqlApiKeys = Pick<
 
 export function createSqlApiKeys(options: SqlApiKeysOptions): SqlApiKeys {
 	const { driver, clock, workerOptions, emit } = options;
-	const { keyById, keyIsLive, requireMember, requireRole, resolveRole, serviceIn } = options.access;
+	const { keyById, keyIsLive, requireMember, requireRole, requireRoles, rolesIn, serviceIn } = options.access;
 
 	/** When this instance last recorded each key's use, so a busy key skips the write it would not change. */
 	const usesRecorded = new Map<ApiKeyId, number>();
@@ -106,7 +105,7 @@ export function createSqlApiKeys(options: SqlApiKeysOptions): SqlApiKeys {
 					[ctx.organisationId, JSON.stringify(projectIds)],
 				);
 				if (found.length !== projectIds.length) throw notFound("project");
-				for (const projectId of projectIds) await requireRole(ctx.actor, ctx.organisationId, projectId, "admin");
+				await requireRoles(ctx.actor, ctx.organisationId, projectIds, "admin");
 			}
 			await serviceIn(ctx.organisationId, input.serviceId);
 			const name = apiKeyName(input.name);
@@ -188,8 +187,8 @@ export function createSqlApiKeys(options: SqlApiKeysOptions): SqlApiKeys {
 		async revokeApiKey(ctx, keyId) {
 			const key = await keyById(keyId);
 			if (key === undefined || key.organisationId !== ctx.organisationId) throw notFound("API key");
-			if (scopeOfKey(key) === "organisation") await requireRole(ctx.actor, ctx.organisationId, undefined, "admin");
-			for (const projectId of key.projectIds) await requireRole(ctx.actor, ctx.organisationId, projectId, "admin");
+			const on = [...(scopeOfKey(key) === "organisation" ? [undefined] : []), ...key.projectIds];
+			await requireRoles(ctx.actor, ctx.organisationId, on, "admin");
 			if (key.revokedAt !== undefined) return;
 			// Only the call that sets `revoked_at` audits; a concurrent second revocation is the same no-op as a late one.
 			const revoked = await driver.query<{ id: unknown }>(
@@ -218,35 +217,22 @@ export function createSqlApiKeys(options: SqlApiKeysOptions): SqlApiKeys {
 							`${SELECT_KEYS} WHERE k.organisation_id = ? AND k.service_id = ? ORDER BY k.seq`,
 							[ctx.organisationId, String(serviceId)],
 						);
-			/** By project ID, and `*` for the organisation. */
-			const administers = new Map<string, Promise<boolean>>();
-			const isAdminOn = (projectId: ProjectId | undefined): Promise<boolean> => {
-				const cacheKey = projectId ?? ORGANISATION_SCOPE;
-				let answer = administers.get(cacheKey);
-				if (answer === undefined) {
-					answer = resolveRole(ctx.actor, ctx.organisationId, projectId).then(
-						(held) => held !== undefined && roleSatisfies(held, "admin"),
-					);
-					administers.set(cacheKey, answer);
-				}
-				return answer;
+			if (rows.length === 0) return [];
+			const keys = rows.map(apiKeyOf);
+			const projectIds = keys.flatMap((key) => (scopeOfKey(key) === "organisation" ? [] : key.projectIds));
+			const roleOn = await rolesIn(ctx.actor, ctx.organisationId, projectIds);
+			const isAdminOn = (projectId: ProjectId | undefined): boolean => {
+				const held = roleOn(projectId);
+				return held !== undefined && roleSatisfies(held, "admin");
 			};
 			const listed: ApiKey[] = [];
-			for (const row of rows) {
-				const key = apiKeyOf(row);
+			for (const key of keys) {
 				// An organisation key is shown to an organisation-wide admin only.
 				if (scopeOfKey(key) === "organisation") {
-					if (await isAdminOn(undefined)) listed.push(key);
+					if (isAdminOn(undefined)) listed.push(key);
 					continue;
 				}
-				let every = true;
-				for (const projectId of key.projectIds) {
-					if (!(await isAdminOn(projectId))) {
-						every = false;
-						break;
-					}
-				}
-				if (every) listed.push(key);
+				if (key.projectIds.every((projectId) => isAdminOn(projectId))) listed.push(key);
 			}
 			return listed;
 		},
