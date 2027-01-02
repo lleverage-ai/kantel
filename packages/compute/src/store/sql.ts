@@ -78,6 +78,18 @@ export const nextSeq = (postgres: boolean, kind?: string): string =>
 	postgres
 		? "nextval('compute_api_records_seq')"
 		: `(SELECT COALESCE(MAX(seq), 0) + 1 FROM compute_api_records WHERE kind = ${kind === undefined ? "?" : `'${kind}'`})`;
+/**
+ * A SQLite `WITH base AS (...)` CTE giving a kind's highest `seq` (or `0`) for a multi-row insert
+ * (`base.seq + each.key + 1`). Uses `ORDER BY seq DESC LIMIT 1` inside a scalar subquery so SQLite seeks
+ * `compute_api_records_order` in O(log N) instead of scanning the kind (or a partial index) as `COALESCE(MAX(seq), 0)`
+ * inside a CTE co-routine does.
+ */
+export function sqliteBaseSeqCte(kind: string): string {
+	if (!FIELD_NAME.test(kind)) throw new Error(`A compute record kind is a plain name, not ${JSON.stringify(kind)}`);
+	return `WITH base AS (
+				SELECT COALESCE((SELECT seq FROM compute_api_records WHERE kind = '${kind}' ORDER BY seq DESC LIMIT 1), 0) AS seq
+			)`;
+}
 /** When a sandbox's last run ended, in SQL: NULL while it is open, or when it never ran. A deleted one's have all ended. */
 export const lastRunEnd = (postgres: boolean): string =>
 	postgres

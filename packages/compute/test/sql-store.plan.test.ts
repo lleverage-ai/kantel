@@ -1067,6 +1067,144 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 		expect(prunePlan[0]).toContain("compute_api_records_order");
 	});
 
+	it("seeks compute_api_records_order without an aggregate scan for multi-row seq inserts (egress, usageClaims, diskHolders)", async () => {
+		const database = await nodeSqliteDatabase.open();
+		cleanups.push(() => database.close());
+		await migrateComputeStore(database.driver);
+		const inserts: { sql: string; params: readonly SqlValue[] }[] = [];
+		const record = (sql: string, params: readonly SqlValue[] = []) => {
+			if (sql.includes("WITH base AS") && sql.includes("INSERT INTO compute_api_records")) {
+				inserts.push({ sql, params });
+			}
+		};
+		const driver: SqlDriver = {
+			dialect: database.driver.dialect,
+			query(sql, params = []) {
+				record(sql, params);
+				return database.driver.query(sql, params);
+			},
+			batch(statements) {
+				for (const stmt of statements) record(stmt.sql, stmt.params);
+				return database.driver.batch(statements);
+			},
+		};
+		const store = createSqlComputeStore(driver);
+		await openAccounts(store, "acc_a");
+		await store.diskHolderWrites.claim("host_1", 100);
+
+		const expectDescendingSeqSeek = async (label: string, stmt: { sql: string; params: readonly SqlValue[] }) => {
+			const planRows = await database.driver.query(`EXPLAIN QUERY PLAN ${stmt.sql}`, stmt.params);
+			const plan = planRows.map((row) => String(row.detail)).join("\n");
+			expect(plan, `${label} query plan`).toContain("SCALAR SUBQUERY");
+			expect(plan, `${label} query plan`).toContain("USING COVERING INDEX compute_api_records_order");
+			expect(plan, `${label} query plan`).not.toContain("compute_api_records_egress_by_account");
+			expect(plan, `${label} query plan`).not.toContain("compute_api_records_disk_holders_by_object");
+			expect(plan, `${label} query plan`).not.toContain("compute_api_records_usage_claims_keep_until");
+			const ops = await database.driver.query<{ opcode: string }>(`EXPLAIN ${stmt.sql}`, stmt.params);
+			const opcodes = ops.map((row) => String(row.opcode));
+			expect(opcodes, `${label} bytecode`).toContain("SeekLE");
+			expect(opcodes, `${label} bytecode`).not.toContain("AggStep");
+		};
+
+		// 1. Egress batch append
+		inserts.splice(0);
+		expect(
+			await store.egressWrites.append([
+				{
+					id: "egr_1",
+					sandboxId: "sbx_1",
+					accountId: "acc_a",
+					at: 100,
+					method: "GET",
+					host: "example.com",
+					port: 443,
+					path: "/",
+					decision: "allowed",
+					swapped: [],
+					inspected: true,
+					bytesUp: 0,
+					bytesDown: 0,
+				},
+				{
+					id: "egr_2",
+					sandboxId: "sbx_1",
+					accountId: "acc_a",
+					at: 101,
+					method: "GET",
+					host: "example.com",
+					port: 443,
+					path: "/b",
+					decision: "allowed",
+					swapped: [],
+					inspected: true,
+					bytesUp: 0,
+					bytesDown: 0,
+				},
+			]),
+		).toBe(true);
+		expect(inserts).toHaveLength(1);
+		await expectDescendingSeqSeek("egress", inserts[0]!);
+
+		// 2. Usage claims batch insert
+		inserts.splice(0);
+		expect(
+			await store.claimUsageTicks([
+				{ id: "claim_1", hostId: "host_1", owner: "gw_1", keepUntil: 500 },
+				{ id: "claim_2", hostId: "host_1", owner: "gw_1", keepUntil: 600 },
+			]),
+		).toEqual(new Set(["claim_1", "claim_2"]));
+		expect(inserts).toHaveLength(1);
+		await expectDescendingSeqSeek("usageClaims", inserts[0]!);
+
+		// 3. Disk holders batch reconcile
+		inserts.splice(0);
+		await store.diskHolderWrites.reconcile("host_1", 100, {
+			release: [],
+			hold: [
+				{
+					id: "host_1:snapshot:ref_1",
+					hostId: "host_1",
+					kind: "snapshot",
+					objectId: "ref_1",
+					version: "v1",
+					state: "held",
+					since: 100,
+				},
+				{
+					id: "host_1:snapshot:ref_2",
+					hostId: "host_1",
+					kind: "snapshot",
+					objectId: "ref_2",
+					version: "v1",
+					state: "held",
+					since: 100,
+				},
+			],
+		});
+		expect(inserts).toHaveLength(1);
+		await expectDescendingSeqSeek("diskHolders", inserts[0]!);
+
+		// Verify sequences started at 1, 2 for each kind and advance strictly on a second batch.
+		expect(await store.claimUsageTicks([{ id: "claim_3", hostId: "host_1", owner: "gw_1", keepUntil: 700 }])).toEqual(
+			new Set(["claim_3"]),
+		);
+		const claimSeqs = await database.driver.query<{ id: string; seq: number }>(
+			"SELECT id, seq FROM compute_api_records WHERE kind = 'usageClaims' ORDER BY seq",
+		);
+		expect(claimSeqs).toEqual([
+			{ id: "claim_1", seq: 1 },
+			{ id: "claim_2", seq: 2 },
+			{ id: "claim_3", seq: 3 },
+		]);
+		const holderSeqs = await database.driver.query<{ id: string; seq: number }>(
+			"SELECT id, seq FROM compute_api_records WHERE kind = 'diskHolders' ORDER BY seq",
+		);
+		expect(holderSeqs).toEqual([
+			{ id: "host_1:snapshot:ref_1", seq: 1 },
+			{ id: "host_1:snapshot:ref_2", seq: 2 },
+		]);
+	});
+
 	it("projects sweep sandbox summaries from a covering partial index without sorting or reading full records", async () => {
 		const database = await nodeSqliteDatabase.open();
 		cleanups.push(() => database.close());
