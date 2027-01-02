@@ -36,7 +36,11 @@ export interface CommandKills {
 	sendPendingKills(sandbox: StoredSandbox, placement: Placement): Promise<void>;
 	killCommandsOf(
 		sandboxId: string,
-		how?: { readonly listed?: readonly CommandHead[]; readonly note?: string; readonly reconcile?: boolean },
+		how?: {
+			readonly listed?: readonly CommandHead[];
+			readonly note?: string;
+			readonly reconcile?: boolean;
+		},
 	): Promise<void>;
 	killDroppedOf(sandbox: StoredSandbox): Promise<void>;
 }
@@ -192,11 +196,15 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 	 */
 	async function killCommandsOf(
 		sandboxId: string,
-		how: { readonly listed?: readonly CommandHead[]; readonly note?: string; readonly reconcile?: boolean } = {},
+		how: {
+			readonly listed?: readonly CommandHead[];
+			readonly note?: string;
+			readonly reconcile?: boolean;
+		} = {},
 	): Promise<void> {
 		const { note } = how;
 		const listed = how.listed ?? (await store.unendedCommands(sandboxId));
-		const reconciled = how.reconcile === false ? listed : await reconciledCommands(listed);
+		const reconciled = how.reconcile === false ? listed : await reconciledCommands(listed, { settles: true });
 		for (const command of reconciled) {
 			if (command.state !== "running") {
 				if (command.killPending === true) await letGoOfKill(command);
@@ -229,7 +237,8 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 	/**
 	 * Has nothing left to tell each of a sandbox's commands whose memory went (`ranInGoneMemory`): one running is killed
 	 * (`endedWithMemory`), and one killed already needs its kill sent no more. Straight after the boot that let that memory
-	 * go, and by the sweep after, in case that failed. One that fails is left for the next.
+	 * go, and by the sweep after, in case that failed. One that fails is left for the next, as are those whose host may
+	 * still say how they ended (`settlesAt`).
 	 */
 	async function killDroppedOf(sandbox: StoredSandbox): Promise<void> {
 		const dropped = sandbox.memoryDropped;
@@ -239,6 +248,7 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 			cleared.delete(id);
 		}
 		if (dropped === undefined || cleared.get(sandbox.id)?.generation === dropped.generation) return;
+		if (now() < (dropped.settlesAt ?? 0)) return;
 		let all = true;
 		for (const command of await store.unendedCommands(sandbox.id)) {
 			if (!ranInGoneMemory(command, sandbox)) continue;

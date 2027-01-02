@@ -86,7 +86,11 @@ export interface SandboxRecords {
 	): Promise<StoredSandbox | undefined>;
 	withState(sandbox: StoredSandbox, state: SandboxState, extra?: Partial<StoredSandbox>): StoredSandbox;
 	/** What a record says once the memory its commands ran in is let go, `why` being what each killed so says. */
-	droppedMemory(sandbox: StoredSandbox, why: string): Pick<StoredSandbox, "memoryDropped" | "pausedSnapshotId">;
+	droppedMemory(
+		sandbox: StoredSandbox,
+		why: string,
+		settlesAt?: number,
+	): Pick<StoredSandbox, "memoryDropped" | "pausedSnapshotId">;
 	requireCapacity(accountId: string, adding: number): Promise<void>;
 	/** Stores new sandboxes, all or none of them, refusing with `exhausted` past what the account may run. */
 	insertWithinCapacity(sandboxes: readonly StoredSandbox[], accountId: string): Promise<void>;
@@ -224,9 +228,16 @@ export function createSandboxRecords({ store, now, activeLimit }: SandboxRecords
 	const droppedMemory = (
 		sandbox: StoredSandbox,
 		why: string,
+		// Booted again straight after its machine ended, what that one's host may still say of its commands is waited for too.
+		settlesAt = sandbox.memoryDropped?.settlesAt,
 	): Pick<StoredSandbox, "memoryDropped" | "pausedSnapshotId"> => ({
 		pausedSnapshotId: undefined,
-		memoryDropped: { at: now(), generation: (sandbox.memoryDropped?.generation ?? 0) + 1, why },
+		memoryDropped: {
+			at: now(),
+			generation: (sandbox.memoryDropped?.generation ?? 0) + 1,
+			why,
+			...(settlesAt === undefined ? {} : { settlesAt }),
+		},
 	});
 
 	/**
