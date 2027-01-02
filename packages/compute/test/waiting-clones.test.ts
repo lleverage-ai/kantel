@@ -334,12 +334,12 @@ describe.each(STORES)("a clone that waits for its sandbox's rules, %s", timeout,
 		const { store, first, attach, gateway, id } = await setup(open);
 		const box = { type: "microvm", environment: "code", autoStopMinutes: null, wait: true } as const;
 		const { id: made } = await first.tom.createSandbox(box);
+		const looks = vi.spyOn(store, "sandboxesSetUp");
 		const other = gateway({ egress: async () => Promise.reject(AWAY) });
-		const list = vi.spyOn(store.sandboxes, "list");
 		const read = async () => {
-			list.mockClear();
+			looks.mockClear();
 			await other.sweep();
-			return (await Promise.all(list.mock.results.map(({ value }) => value))).flat().map((sandbox) => sandbox.id);
+			return looks.mock.calls.flatMap(([ids]) => ids);
 		};
 		expect([await read(), await read()]).toEqual([[made], []]);
 		await attach();
@@ -380,20 +380,19 @@ describe.each(STORES)("files given to a running sandbox, %s", timeout, (_name, o
 
 	it("are still found where a sweep read their sandbox as a stop that was undone was under way", async () => {
 		const { clock, store, gateway, said, id } = await abandoned();
-		const other = gateway();
-		const list = store.sandboxes.list.bind(store.sandboxes);
+		const look = store.sandboxesSetUp.bind(store);
 		const state = (to: "running" | "stopping") =>
 			store.sandboxes.update(id, (current) => ({ ...current, state: to, stopClaimedAt: clock.at }));
-		const between = vi.spyOn(store.sandboxes, "list").mockImplementation(async (where, anyOf) => {
-			if (anyOf?.id === undefined) return list(where, anyOf);
+		const between = vi.spyOn(store, "sandboxesSetUp").mockImplementation(async (ids) => {
 			await state("stopping");
-			const read = await list(where, anyOf);
+			const read = await look(ids);
 			await state("running");
 			return read;
 		});
+		const other = gateway();
 		await other.sweep();
-		expect(between.mock.calls.some(([, anyOf]) => anyOf?.id !== undefined)).toBe(true);
-		between.mockRestore();
+		expect(between).toHaveBeenCalled();
+		between.mockImplementation(look);
 		clock.at += SET_UP_LEASE_MS;
 		await other.sweep();
 		expect(await said()).toBe("done");

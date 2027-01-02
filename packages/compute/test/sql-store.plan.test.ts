@@ -791,6 +791,13 @@ describe("hot compute store reads on SQLite (node:sqlite)", { timeout: 30_000 },
 			const plan = await database.driver.query(`EXPLAIN QUERY PLAN ${read.sql}`, read.params);
 			expect(plan.map((row) => String(row.detail))).toEqual([`SEARCH compute_api_records USING INDEX ${seek}`]);
 		}
+		// Those a sweep asks after, by their key too, however many are named.
+		await store.sandboxesSetUp(["sbx_1", "sbx_2"]);
+		const asked = reads.at(-1);
+		const plan = await database.driver.query(`EXPLAIN QUERY PLAN ${asked?.sql}`, asked?.params);
+		expect(String(plan[0]?.detail)).toBe(
+			"SEARCH compute_api_records USING INDEX sqlite_autoindex_compute_api_records_1 (kind=? AND id=?)",
+		);
 	});
 
 	it("pages events newest-first and prunes expired usage claims through their partial indexes", async () => {

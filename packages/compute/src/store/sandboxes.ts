@@ -531,6 +531,12 @@ export type SeenSandbox = Omit<
 	"resources" | "type" | "losing" | "deleteOwed" | "recreating" | "servedBefore"
 >;
 
+/** What of a sandbox with set-up still to do says when that may be taken up (`ComputeStore.sandboxesSetUp`). */
+export type SetUpSandbox = Pick<
+	StoredSandbox,
+	"id" | "state" | "startedAt" | "egressRevision" | "egressApplied" | "pendingProvision"
+>;
+
 /** What a host view's `allocated` counts need of each placed sandbox (`ComputeStore.listHostAllocatedSandboxes`). */
 export type HostAllocatedSandbox = Pick<StoredSandbox, "hostId" | "state" | "type" | "resources"> & {
 	readonly hasDeleteOwed?: boolean;
@@ -588,6 +594,11 @@ export interface SandboxesStore {
 	): Promise<{ readonly items: SandboxRuns[]; readonly next?: SandboxRunsCursor }>;
 	/** The sandboxes with these IDs, deleted ones too, in no order. SQL stores read only `ReadSandbox`'s fields. */
 	sandboxesRead(ids: readonly string[]): Promise<ReadSandbox[]>;
+	/**
+	 * Those of the sandboxes with these IDs that have environment set-up still to do, in no order. SQL stores find them
+	 * without parsing the others, and read only `SetUpSandbox`'s fields.
+	 */
+	sandboxesSetUp(ids: readonly string[]): Promise<SetUpSandbox[]>;
 	/** An account's sandboxes but deleted ones, in no order. SQL stores read only `SeenSandbox`'s fields. */
 	sandboxesSeen(accountId: string): Promise<SeenSandbox[]>;
 	/**
@@ -672,6 +683,16 @@ const readSandboxOf = (sandbox: StoredSandbox): ReadSandbox => ({
 	...(sandbox.servedBefore === undefined ? {} : { servedBefore: structuredClone(sandbox.servedBefore) }),
 });
 
+/** Projects a `StoredSandbox` down to its `SetUpSandbox` fields, matching the SQL projection. */
+const setUpSandboxOf = (sandbox: StoredSandbox): SetUpSandbox => ({
+	id: sandbox.id,
+	state: sandbox.state,
+	...(sandbox.startedAt === undefined ? {} : { startedAt: sandbox.startedAt }),
+	...(sandbox.egressRevision === undefined ? {} : { egressRevision: sandbox.egressRevision }),
+	...(sandbox.egressApplied === undefined ? {} : { egressApplied: sandbox.egressApplied }),
+	pendingProvision: structuredClone(sandbox.pendingProvision),
+});
+
 /** Recursively freezes `value` so `sandboxes.update` tests fail loudly if a `change` callback mutates its argument. */
 function deepFreeze<T>(value: T): T {
 	if (value === null || typeof value !== "object") return value;
@@ -725,6 +746,12 @@ export function memorySandboxes(
 			return [...new Set(ids)].flatMap((id) => {
 				const sandbox = sandboxes.records.get(id);
 				return sandbox === undefined ? [] : [readSandboxOf(sandbox)];
+			});
+		},
+		async sandboxesSetUp(ids) {
+			return [...new Set(ids)].flatMap((id) => {
+				const sandbox = sandboxes.records.get(id);
+				return sandbox?.pendingProvision === undefined ? [] : [setUpSandboxOf(sandbox)];
 			});
 		},
 		sandboxesSeen: async (accountId) =>

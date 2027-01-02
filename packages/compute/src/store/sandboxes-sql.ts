@@ -16,6 +16,7 @@ import {
 	type SandboxRuns,
 	type Says,
 	type SeenSandbox,
+	type SetUpSandbox,
 	type StoredSandbox,
 	UNDELETED_SANDBOX_STATES,
 } from "./sandboxes.ts";
@@ -57,6 +58,14 @@ const READ_SANDBOX_FIELDS = [
 	"recreating",
 	"servedBefore",
 ] as const satisfies readonly (keyof ReadSandbox)[];
+const SET_UP_SANDBOX_FIELDS = [
+	"id",
+	"state",
+	"startedAt",
+	"egressRevision",
+	"egressApplied",
+	"pendingProvision",
+] as const satisfies readonly (keyof SetUpSandbox)[];
 const sandboxRunsObject = (postgres: boolean): string => fieldsObject(postgres, SANDBOX_RUNS_FIELDS);
 
 /** Tells `says` of each of `events` once they have landed. */
@@ -150,6 +159,15 @@ export function sqlSandboxes(driver: SqlDriver): SandboxesStore {
 			SELECT ${fieldsObject(true, fields)} AS data FROM matched`
 			: `SELECT ${fieldsObject(false, fields)} AS data FROM compute_api_records WHERE ${undeleted}`;
 	};
+	// Found in the record's text, which only a field's own name can match (a quote in a value is escaped), so of the many
+	// with none nothing is parsed.
+	const toSetUp = `kind = 'sandboxes' AND id ${inJson(postgres)} AND ${postgres ? "strpos" : "instr"}(data, '"pendingProvision":[') > 0`;
+	const sandboxesSetUpSql = postgres
+		? `WITH matched AS MATERIALIZED (
+				SELECT compute_api_jsonb(data) AS doc FROM compute_api_records WHERE ${toSetUp}
+			)
+			SELECT ${fieldsObject(true, SET_UP_SANDBOX_FIELDS)} AS data FROM matched`
+		: `SELECT ${fieldsObject(false, SET_UP_SANDBOX_FIELDS)} AS data FROM compute_api_records WHERE ${toSetUp}`;
 	const undeletedRunsSql = undeletedSql(SANDBOX_RUNS_FIELDS);
 	const seenSandboxesSql = undeletedSql(SEEN_SANDBOX_FIELDS);
 	const usingSql = { template: undeletedSql(["template"]), mounts: undeletedSql(["mounts"]) };
@@ -262,6 +280,10 @@ export function sqlSandboxes(driver: SqlDriver): SandboxesStore {
 				}),
 			);
 			return parts.flat().map((row) => withoutNulls(parse<ReadSandbox>(row)));
+		},
+		async sandboxesSetUp(ids) {
+			const rows = await driver.query(sandboxesSetUpSql, [JSON.stringify(ids)]);
+			return rows.map((row) => withoutNulls(parse<SetUpSandbox>(row)));
 		},
 		async sandboxesSeen(accountId) {
 			return (await driver.query(seenSandboxesSql, [accountId])).map((row) => withoutNulls(parse<SeenSandbox>(row)));

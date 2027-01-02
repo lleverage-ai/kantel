@@ -632,6 +632,15 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 			expect.objectContaining({ losing, deleteOwed, servedBefore }),
 		]);
 		await store.sandboxes.put(sRun);
+		// What its set-up is taken up by, and nothing else of it.
+		const pendingProvision = [{ id: "pw_1", kind: "paths" as const, paths: ["/a"], lateAt: 5 }];
+		await store.sandboxes.put({ ...sRun, startedAt: 3, egressRevision: 4, pendingProvision });
+		await store.sandboxes.put({ ...sOther, name: '"pendingProvision":[' });
+		expect(await store.sandboxesSetUp([sRun.id, sRun.id, sOther.id, "sbx_none"])).toEqual([
+			{ id: sRun.id, state: "running", startedAt: 3, egressRevision: 4, pendingProvision },
+		]);
+		await store.sandboxes.put(sRun);
+		await store.sandboxes.put(sOther);
 
 		// environmentSandboxCounts: exact undeleted counts across environmentIds, legacy environmentId, and empty lists.
 		const envBoxes = [

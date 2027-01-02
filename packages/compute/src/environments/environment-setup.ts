@@ -18,6 +18,7 @@ import type {
 	FilesWork,
 	PathsWork,
 	ReposWork,
+	SetUpSandbox,
 	StoredEnvironment,
 	StoredEnvironmentFile,
 	StoredSandbox,
@@ -50,12 +51,6 @@ type MemberRole = computeSchema.MemberRole;
 export interface Provisioning {
 	readonly environments: readonly StoredEnvironment[];
 }
-/** What of a sandbox says whether its set-up is due, and is taken up by (`ComputeStore.sandboxesSetUp`). */
-export type SetUpSandbox = Pick<
-	StoredSandbox,
-	"id" | "state" | "startedAt" | "egressRevision" | "egressApplied" | "pendingProvision"
->;
-
 export interface EnvironmentSetupOptions {
 	readonly store: Pick<ComputeStore, "sandboxes">;
 	readonly backend: SandboxBackend;

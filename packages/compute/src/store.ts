@@ -139,6 +139,7 @@ export {
 	type SandboxRunsCursor,
 	type Says,
 	type SeenSandbox,
+	type SetUpSandbox,
 	type StoredSandbox,
 	UNDELETED_SANDBOX_STATES,
 	UNLISTED_SANDBOX_FIELDS,
