@@ -706,6 +706,7 @@ func TestMCPDetachedCommand(t *testing.T) {
 		described[d.Name] = d.Description
 	}
 	contains(t, "exec", described["sandbox_exec"], "no time limit unless you give it a timeoutMs")
+	contains(t, "exec", described["sandbox_exec"], "ends when its sandbox stops")
 	contains(t, "exec", described["sandbox_exec"], "predates exec-control still ends it after about 2 minutes")
 	contains(t, "kill", described["command_kill"], "Kill a running command and the processes it started")
 	contains(t, "kill", described["command_kill"], "it is only marked killed: the answer says it may still be running")
@@ -1084,12 +1085,14 @@ func TestMCPLeavesCostOut(t *testing.T) {
 
 func TestMCPExtendsAndRecovers(t *testing.T) {
 	rs := mcpRoutes(&atomic.Int64{})
-	rs["PATCH /v1/sandboxes/sbx_mcp1"] = func(call) any { return mcpSandbox(nil) }
+	rs["PATCH /v1/sandboxes/sbx_mcp1"] = func(call) any {
+		return mcpSandbox(map[string]any{"stopsAt": time.Now().Add(2 * time.Hour).UnixMilli()})
+	}
 	rs["POST /v1/sandboxes/sbx_mcp1/recover"] = func(call) any { return mcpSandbox(map[string]any{"state": "error", "reason": "No room"}) }
 	f := newFake(t, rs)
 	fixture := &mcpFixture{server: newMCPServer(&api.Client{BaseURL: f.server.URL + "/v1", Token: "ksk_test"}, "", "", nil), fake: f}
 	extended := resultOf(t, fixture.handle(t, toolCall(1, "sandbox_extend", map[string]any{"sandboxId": "sbx_mcp1", "minutes": 120}), nil))
-	contains(t, "extended", extended.text, "Sandbox sbx_mcp1 is running, and stops in 120 minutes.")
+	contains(t, "extended", extended.text, "Sandbox sbx_mcp1 is running, and stops by itself in 2h, ending what runs in it (sandbox_extend moves that).")
 	eq(t, "extend body", string(f.Calls()[0].Raw), `{"extendMinutes":120}`)
 	recovered := resultOf(t, fixture.handle(t, toolCall(2, "sandbox_resume", map[string]any{"sandboxId": "sbx_mcp1", "recover": true}), nil))
 	contains(t, "recovered", recovered.text, "Sandbox sbx_mcp1 is error: No room")

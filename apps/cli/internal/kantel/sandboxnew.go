@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
@@ -437,6 +438,14 @@ func newText(c *cli.Context, sandbox api.Sandbox, ref string, ports []api.Expose
 	line("Open a shell:", "kantel ssh "+ref)
 	if sandbox.Type == api.SandboxTypeIsolate {
 		line("Need more?", "An isolate has no Docker, git or package manager: kantel upgrade "+ref+" makes it a microVM")
+	}
+	if left := stopsIn(sandbox, now(c)); left > 0 {
+		when := stopsText(sandbox, now(c))
+		// One that has longer was given it by whoever made it, and 4h would be less.
+		if left < 4*time.Hour {
+			when += "; to keep it on: kantel extend " + ref + " 4h, or never"
+		}
+		line("Auto-stop:", when)
 	}
 	line("Stop it:", "kantel stop "+ref)
 	return strings.Join(lines, "\n")

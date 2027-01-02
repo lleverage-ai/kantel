@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
 	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
@@ -40,10 +41,19 @@ func Settings(c *cli.Context) (cli.Settings, error) {
 	return s, nil
 }
 
-// ClientFor is a client for settings.
+// ClientFor is a client for settings. The first time it has to send a call again it says so, as that may take a while, but
+// not with --json.
 func ClientFor(c *cli.Context, s cli.Settings) *api.Client {
-	return &api.Client{BaseURL: s.URL, Token: s.APIKey, UserAgent: UserAgent(), HTTP: c.IO.HTTP, Sleep: c.IO.Sleep}
+	client := &api.Client{BaseURL: s.URL, Token: s.APIKey, UserAgent: UserAgent(), HTTP: c.IO.HTTP, Sleep: c.IO.Sleep}
+	if !c.JSON {
+		var once sync.Once
+		client.Retrying = func(why error) { once.Do(func() { noteRetry(c, transient(why)) }) }
+	}
+	return client
 }
+
+// noteRetry says that Kantel is asked again, and why.
+func noteRetry(c *cli.Context, why string) { c.Note("kantel: " + why + "; trying again") }
 
 // Client is the command's client, and where its calls begin: signed out, it says so rather than ask, and the sandboxes the
 // command was given by name are their IDs from here on (sandboxname.go). So a command checks what it was given before it

@@ -108,6 +108,9 @@ func Pad(text string, width int) string {
 
 var frames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
+// clearLine empties the terminal's line, to write it again.
+const clearLine = "\r\x1b[2K"
+
 // Spin shows a spinner on w while work runs (`⠹ Starting a microVM… 4s`) and clears it when it ends, when on; else
 // it runs work and draws nothing.
 func Spin[T any](w io.Writer, on bool, text string, work func() (T, error)) (T, error) {
@@ -125,7 +128,7 @@ func Spin[T any](w io.Writer, on bool, text string, work func() (T, error)) (T, 
 		if s := int(time.Since(started).Seconds()); s >= 1 {
 			elapsed = fmt.Sprintf(" %ds", s)
 		}
-		fmt.Fprintf(w, "\r\x1b[2K%s %s%s", style.Paint(Cyan, frames[frame%len(frames)]), text, style.Paint(Dim, elapsed))
+		fmt.Fprintf(w, clearLine+"%s %s%s", style.Paint(Cyan, frames[frame%len(frames)]), text, style.Paint(Dim, elapsed))
 		frame++
 	}
 	draw()
@@ -147,6 +150,6 @@ func Spin[T any](w io.Writer, on bool, text string, work func() (T, error)) (T, 
 	value, err := work()
 	close(stop)
 	<-done
-	fmt.Fprint(w, "\r\x1b[2K")
+	fmt.Fprint(w, clearLine)
 	return value, err
 }

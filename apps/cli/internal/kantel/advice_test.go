@@ -278,6 +278,11 @@ func TestCommandsKantelNamesWork(t *testing.T) {
 					continue
 				}
 				checked[m.String()] = true
+				for _, word := range m.given {
+					if flag := flagOf(programs[m.program], m.command(), word); flag != nil && flag.Hidden {
+						t.Errorf("%s says %q, whose %s is hidden from help", s.at, m, word)
+					}
+				}
 				words := slices.Concat(m.name, m.given)
 				// One with nothing made in it is only named, and kantel-admin's act on a machine: their help takes the
 				// same flags.

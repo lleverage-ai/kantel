@@ -33,7 +33,7 @@ const mcpInstructions = "Kantel gives you sandboxes: machines of your own to run
 	"start new sandboxes from. Stop it with sandbox_stop when you are done: a stopped sandbox keeps its disk, " +
 	"and sandbox_resume brings it back; sandbox_extend keeps one that stops by itself running longer. If a command may take longer than your MCP client waits " +
 	"for a call, run sandbox_exec with detached, then wait for it with command_get; it runs with no time limit unless you " +
-	"give it a timeoutMs (a host whose kantel-host predates exec-control still ends it after about 2 minutes on a microVM). " +
+	"give it a timeoutMs, until its sandbox stops (a host whose kantel-host predates exec-control still ends it after about 2 minutes on a microVM). " +
 	"If an isolate's command needs a microVM (its answer says so), upgrade it with sandbox_upgrade, which keeps its id, " +
 	"files (in /home/user/workspace, with /workspace linked there), env and grants, and run the command again; create " +
 	"an isolate with autoUpgrade to have that done for you."

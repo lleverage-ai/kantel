@@ -108,6 +108,7 @@ kantel new --type microvm --name first
 Created sbx_4kq9x2mt (first): microvm, 4 vCPU, 2 GB memory, 20 GB disk, running.
   Run a command:  kantel exec first -- echo hello
   Open a shell:   kantel ssh first
+  Auto-stop:      in 1h; to keep it on: kantel extend first 4h, or never
   Stop it:        kantel stop first
 ```
 
@@ -121,7 +122,11 @@ kantel desktop first
 
 `kantel ssh` makes a key pair, lets it in and connects through the control plane's relay. `kantel desktop` opens the sandbox's desktop in your browser. Neither needs an open port on the host or the sandbox. See [SSH](/sandboxes/ssh/) and [Desktop and browser](/sandboxes/desktop-and-browser/).
 
-The sandbox reaches the internet through its host's [egress proxy](/sandboxes/egress-proxy/), which you can limit to named sites. When you're done:
+The sandbox reaches the internet through its host's [egress proxy](/sandboxes/egress-proxy/), which you can limit to named sites.
+
+It stops by itself after an hour, which ends whatever runs in it but keeps its disk. `kantel extend first 4h` gives it four hours from now, `kantel extend first never` turns that off, and `kantel resume first` starts it again.
+
+When you're done:
 
 ```sh
 kantel stop first            # keep its disk

@@ -259,6 +259,18 @@ kantel start <sandbox…> [flags]
 
 Also: `kantel sandbox start`.
 
+Which one to use:
+
+```sh
+kantel resume   a paused or stopped sandbox, and the first to try for one in error: it keeps what memory
+there is
+kantel recover  one that runs and isn't answering, or that resume couldn't start: its memory goes
+kantel start    a stopped one, or with --drop-memory a paused one without its memory
+kantel restart  a running one: its programs end, and --latest moves it to the latest base image
+```
+
+All four keep its ID and its files.
+
 | Flag | What it does |
 | --- | --- |
 | `--drop-memory` | Start a paused sandbox too, booting it on its disk (its memory is lost) |
@@ -302,13 +314,25 @@ kantel stop sbx_4kq9x2mt --pause
 
 ### kantel resume
 
-Carry on a paused or stopped sandbox, with the same ID.
+Carry on a paused or stopped sandbox, or try one in error again.
 
 ```sh
 kantel resume <sandbox…> [flags]
 ```
 
 Also: `kantel sandbox resume`.
+
+Which one to use:
+
+```sh
+kantel resume   a paused or stopped sandbox, and the first to try for one in error: it keeps what memory
+there is
+kantel recover  one that runs and isn't answering, or that resume couldn't start: its memory goes
+kantel start    a stopped one, or with --drop-memory a paused one without its memory
+kantel restart  a running one: its programs end, and --latest moves it to the latest base image
+```
+
+All four keep its ID and its files.
 
 | Flag | What it does |
 | --- | --- |
@@ -324,6 +348,18 @@ kantel recover <sandbox…> [flags]
 ```
 
 Also: `kantel sandbox recover`.
+
+Which one to use:
+
+```sh
+kantel resume   a paused or stopped sandbox, and the first to try for one in error: it keeps what memory
+there is
+kantel recover  one that runs and isn't answering, or that resume couldn't start: its memory goes
+kantel start    a stopped one, or with --drop-memory a paused one without its memory
+kantel restart  a running one: its programs end, and --latest moves it to the latest base image
+```
+
+All four keep its ID and its files.
 
 | Flag | What it does |
 | --- | --- |
@@ -344,9 +380,21 @@ kantel restart <sandbox…> [flags]
 
 Also: `kantel sandbox restart`.
 
-It stops a sandbox and boots it again on its disk: its files and exposed ports stay, and its running programs end. A stopped one is started. A paused one is refused, as it would lose its memory: kantel resume carries it on. One that isn't answering is for kantel recover.
+It stops a sandbox and boots it again on its disk: its files and exposed ports stay, and its running programs end. A stopped one is started. A paused one is refused, as it would lose its memory: kantel resume carries it on.
 
 A running sandbox's base image is never changed under it: kantel info says when it is outdated, and --latest --yes moves it on. It saves the sandbox's disk, stops it and boots it on that disk with the latest base image. Its files and exposed ports stay; its running programs end, and its memory is lost, a paused one's too. It is refused, and the sandbox left as it was, where its host doesn't have the latest base image yet.
+
+Which one to use:
+
+```sh
+kantel resume   a paused or stopped sandbox, and the first to try for one in error: it keeps what memory
+there is
+kantel recover  one that runs and isn't answering, or that resume couldn't start: its memory goes
+kantel start    a stopped one, or with --drop-memory a paused one without its memory
+kantel restart  a running one: its programs end, and --latest moves it to the latest base image
+```
+
+All four keep its ID and its files.
 
 | Flag | What it does |
 | --- | --- |
@@ -525,14 +573,14 @@ Run a command in a sandbox, with its output and exit code.
 kantel exec <sandbox> [flags] -- <command…>
 ```
 
-One word is a shell command line: kantel exec &lt;sandbox&gt; 'make &amp;&amp; make test'. Several are a command and its arguments, quoted for the shell; put them after -- when they have flags of their own: kantel exec &lt;sandbox&gt; -- ls -la. Its stdout and stderr come out on ours, and kantel exits with its exit code (124 when it timed out), or 125 for a failure of kantel's own: a stopped sandbox, an unknown name, no connection. Its output comes as it is written, and kantel follows it on through a reconnect; if it can't reach Kantel for two minutes it prints the command's ID and how to attach. Ctrl+C ends the command in the sandbox too, as does closing the terminal. If kantel can't say so (this computer sleeps or loses its connection), the command runs on until it ends or its sandbox stops: kantel ps &lt;sandbox&gt; lists it, and kantel kill ends it. A server or a job to leave running: --detach, then kantel attach &lt;sandbox&gt; &lt;command&gt;.
+One word is a shell command line: kantel exec &lt;sandbox&gt; 'make &amp;&amp; make test'. Several are a command and its arguments, quoted for the shell; put them after -- when they have flags of their own: kantel exec &lt;sandbox&gt; -- ls -la. Its stdout and stderr come out on ours, and kantel exits with its exit code (124 when it timed out), or 125 for a failure of kantel's own: a stopped sandbox, an unknown name, no connection. Its output comes as it is written, and kantel follows it on through a reconnect; if it can't reach Kantel for two minutes it prints the command's ID and how to attach. Ctrl+C ends the command in the sandbox too, as does closing the terminal. If kantel can't say so (this computer sleeps or loses its connection), the command runs on until it ends or its sandbox stops: kantel ps &lt;sandbox&gt; lists it, and kantel kill ends it. A server or a job to leave running: --detach, then kantel attach &lt;sandbox&gt; &lt;command&gt;. It ends when its sandbox stops: kantel info says when that is, and kantel extend moves it.
 
 | Flag | What it does |
 | --- | --- |
 | `--cwd <dir>` | Run it here (default the sandbox user's home) |
-| `--env <K=V>` | An environment variable; repeat it |
+| `-e, --env <K=V>` | An environment variable; repeat it |
 | `--timeout <time>` | Kill it after this long, in seconds, or as 90s or 5m, at most 24h; default no limit (an isolate stops one after 30 s unless this says longer, up to 10m) |
-| `-d, --detach` | Start it and print its ID at once, with no time limit unless --timeout gives one |
+| `-d, --detach` | Start it and print its ID at once; it runs until it ends, its sandbox stops or --timeout |
 | `--attach <command>` | Follow a detached command's output to its end |
 | `--status <command>` | Show a command: its state and output so far |
 | `--kill <command>` | Stop a detached command |

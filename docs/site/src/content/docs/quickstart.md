@@ -57,6 +57,7 @@ kantel new --name first
 Created sbx_4kq9x2mt (first): microvm, 4 vCPU, 2 GB memory, 20 GB disk, running.
   Run a command:  kantel exec first -- echo hello
   Open a shell:   kantel ssh first
+  Auto-stop:      in 1h; to keep it on: kantel extend first 4h, or never
   Stop it:        kantel stop first
 ```
 
@@ -67,6 +68,8 @@ kantel exec first -- uname -a
 kantel ssh first
 kantel desktop first
 ```
+
+It stops by itself after an hour, which ends whatever runs in it but keeps its disk. `kantel extend first 4h` gives it four hours from now, `kantel extend first never` turns that off, and `kantel resume first` starts it again.
 
 When you're done:
 

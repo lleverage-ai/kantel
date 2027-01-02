@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -38,6 +39,7 @@ func TestParse(t *testing.T) {
 		"--name":      "--name needs a value",
 		"--all=maybe": `--all takes no value (or true or false), not "maybe"`,
 		"-q":          "unknown flag -q",
+		"-n x":        "unknown flag -n. Did you mean --name?",
 	} {
 		_, err := Parse(strings.Fields(argv), specs)
 		var e *Error
@@ -185,6 +187,20 @@ func TestCompletionScripts(t *testing.T) {
 		}
 	}
 	if got := CandidateLines([]Candidate{{"save", "Keep  it"}, {"take", ""}, {"save", "again"}}, "s"); got != "save\tKeep it\n" {
+		t.Errorf("%q", got)
+	}
+}
+
+// A note while a spinner turns has a line of its own.
+func TestANoteGoesOverASpinner(t *testing.T) {
+	var said bytes.Buffer
+	c := &Context{IO: &IO{Stderr: &said}, ErrStyle: Styler{On: true}}
+	_ = c.Spin("Starting…", func() error {
+		c.Note("trying again")
+		return nil
+	})
+	c.Note("done")
+	if got := said.String(); !strings.Contains(got, clearLine+"trying again\n") || !strings.HasSuffix(got, clearLine+"done\n") {
 		t.Errorf("%q", got)
 	}
 }

@@ -32,7 +32,7 @@ func Program() *cli.Program {
 		Version:     Version,
 		Tagline:     "Kantel's sandboxes from a terminal or a coding agent.",
 		GlobalFlags: GlobalFlags,
-		Everyday: []string{"login", "new", "list", "info", "exec", "logs", "ssh", "push", "scp", "sync", "port expose", "egress", "desktop", "stop", "resume",
+		Everyday: []string{"login", "new", "list", "info", "exec", "logs", "ssh", "push", "scp", "sync", "port expose", "egress", "desktop", "extend", "stop", "resume",
 			"recover", "fork", "delete", "update"},
 		Groups: []cli.Group{
 			{Name: "sandbox", Summary: "Create, inspect, stop and delete sandboxes (the same as kantel new, list, info, stop…)"},

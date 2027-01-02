@@ -16,11 +16,20 @@ import (
 
 var lifecycleDoing = map[string]string{"start": "Starting", "stop": "Stopping", "resume": "Resuming", "recover": "Recovering", "upgrade": "Upgrading"}
 
+// whichToRun is the end of the help of each command that gets a sandbox running again: which of them is for what.
+const whichToRun = "Which one to use:\n" +
+	"  kantel resume   a paused or stopped sandbox, and the first to try for one in error: it keeps what memory\n" +
+	"                  there is\n" +
+	"  kantel recover  one that runs and isn't answering, or that resume couldn't start: its memory goes\n" +
+	"  kantel start    a stopped one, or with --drop-memory a paused one without its memory\n" +
+	"  kantel restart  a running one: its programs end, and --latest moves it to the latest base image\n" +
+	"All four keep its ID and its files."
+
 // lifecycle is the start, stop, resume and recover commands, alike but for the call.
-func lifecycle(verb, summary string, flags []cli.Flag, examples []cli.Example,
+func lifecycle(verb, summary, details string, flags []cli.Flag, examples []cli.Example,
 	call func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error)) *cli.Command {
 	return &cli.Command{
-		Name: verb, Summary: summary, Args: SandboxArgs, Flags: flags, Examples: examples,
+		Name: verb, Summary: summary, Args: SandboxArgs, Flags: flags, Details: details, Examples: examples,
 		Run: func(c *cli.Context) error {
 			if _, err := waits(c); err != nil {
 				return err
@@ -34,7 +43,7 @@ func lifecycle(verb, summary string, flags []cli.Flag, examples []cli.Example,
 }
 
 func startCommand() *cli.Command {
-	return lifecycle("start", "Boot a stopped sandbox fresh from its newest snapshot",
+	return lifecycle("start", "Boot a stopped sandbox fresh from its newest snapshot", whichToRun,
 		[]cli.Flag{
 			{Name: "drop-memory", Type: cli.Bool, Description: "Start a paused sandbox too, booting it on its disk (its memory is lost)"},
 			noWaitFlag, sizeFlag,
@@ -68,7 +77,7 @@ func pausedHint(id string) string {
 }
 
 func stopCommand() *cli.Command {
-	return lifecycle("stop", "Stop sandboxes, keeping their disks; they then cost nothing to run",
+	return lifecycle("stop", "Stop sandboxes, keeping their disks; they then cost nothing to run", "",
 		[]cli.Flag{
 			{Name: "pause", Type: cli.Bool, Description: "Pause instead, keeping its memory too (microVMs only)"},
 			{Name: "wait", Type: cli.Bool, Description: "Answer once it has stopped (the default)"},
@@ -92,7 +101,7 @@ func stopCommand() *cli.Command {
 }
 
 func resumeCommand() *cli.Command {
-	return lifecycle("resume", "Carry on a paused or stopped sandbox, with the same ID", []cli.Flag{noWaitFlag, sizeFlag}, nil,
+	return lifecycle("resume", "Carry on a paused or stopped sandbox, or try one in error again", whichToRun, []cli.Flag{noWaitFlag, sizeFlag}, nil,
 		func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
 			body, err := resumeBody(c)
 			if err != nil {
@@ -106,7 +115,7 @@ func resumeCommand() *cli.Command {
 }
 
 func recoverCommand() *cli.Command {
-	return lifecycle("recover", "Restart a sandbox that isn't answering or that resume couldn't start: its files stay, its memory goes", []cli.Flag{noWaitFlag},
+	return lifecycle("recover", "Restart a sandbox that isn't answering or that resume couldn't start: its files stay, its memory goes", whichToRun, []cli.Flag{noWaitFlag},
 		[]cli.Example{{What: "Restart one that stopped answering (one in error: try kantel resume first, which keeps its memory)", Line: "kantel recover sbx_4kq9x2mt"}},
 		func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
 			if c.Bool("no-wait") {

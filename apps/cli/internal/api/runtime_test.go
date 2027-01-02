@@ -6,9 +6,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -268,3 +270,102 @@ func BenchmarkConcurrentCallsReusePool(b *testing.B) {
 }
 
 var _ net.Conn
+
+// refusing answers every call as a dial to at that is refused.
+type refusing struct {
+	at    string
+	calls atomic.Int32
+}
+
+func (r *refusing) RoundTrip(*http.Request) (*http.Response, error) {
+	r.calls.Add(1)
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP(r.at), Port: 8080}, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+}
+
+// A connection this machine refuses is given up on within two seconds; one another refuses may be a gateway's restart.
+func TestGivesUpSoonWhereNothingListensHere(t *testing.T) {
+	for at, want := range map[string]time.Duration{"127.0.0.1": 1500 * time.Millisecond, "::1": 1500 * time.Millisecond, "192.0.2.1": 7500 * time.Millisecond} {
+		var waited time.Duration
+		refused := &refusing{at: at}
+		c := &Client{BaseURL: "http://kantel.test/v1", HTTP: &http.Client{Transport: refused}, Sleep: func(_ context.Context, d time.Duration) error {
+			waited += d
+			return nil
+		}}
+		var unreachable *UnreachableError
+		if err := c.Do(context.Background(), Call{Method: "GET", Path: "/whoami"}); !errors.As(err, &unreachable) {
+			t.Errorf("%s: %v", at, err)
+		}
+		if waited != want {
+			t.Errorf("%s: waited %s over %d calls, want %s", at, waited, refused.calls.Load(), want)
+		}
+	}
+}
+
+// A gateway on this machine that answered before, or dropped the call, is restarting: it has every retry.
+func TestWaitsForAGatewayHereThatRestarts(t *testing.T) {
+	for name, drops := range map[string]bool{"after an answer": false, "after a dropped call": true} {
+		var down atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if drops {
+				down.Store(true)
+				conn, _, _ := w.(http.Hijacker).Hijack()
+				_ = conn.Close()
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		refused := &refusing{at: "127.0.0.1"}
+		var waited time.Duration
+		c := &Client{BaseURL: srv.URL + "/v1", HTTP: &http.Client{Transport: either{&down, refused, srv.Client().Transport}},
+			Sleep: func(_ context.Context, d time.Duration) error {
+				waited += d
+				return nil
+			}}
+		if !drops {
+			if err := c.Do(context.Background(), Call{Method: "GET", Path: "/whoami"}); err != nil {
+				t.Fatal(err)
+			}
+			down.Store(true)
+		}
+		if err := c.Do(context.Background(), Call{Method: "GET", Path: "/whoami"}); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+		if waited != 7500*time.Millisecond {
+			t.Errorf("%s: waited %s", name, waited)
+		}
+		srv.Close()
+	}
+}
+
+// either sends a call to down's transport while it is set, else to up's.
+type either struct {
+	isDown   *atomic.Bool
+	down, up http.RoundTripper
+}
+
+func (e either) RoundTrip(r *http.Request) (*http.Response, error) {
+	if e.isDown.Load() {
+		return e.down.RoundTrip(r)
+	}
+	return e.up.RoundTrip(r)
+}
+
+// Why a call is sent again is told as it first is, but not to a caller that waits for itself, nor where it isn't sent again.
+func TestTellsOfItsFirstRetry(t *testing.T) {
+	told := 0
+	c := &Client{BaseURL: "http://kantel.test/v1", HTTP: &http.Client{Transport: &refusing{at: "192.0.2.1"}},
+		Sleep: func(context.Context, time.Duration) error { return nil }, Retrying: func(error) { told++ }}
+	for _, call := range []struct {
+		method string
+		opts   []CallOption
+		told   int
+	}{{"GET", nil, 1}, {"GET", []CallOption{OwnWait()}, 0}, {"GET", []CallOption{NoRetry()}, 0}, {"POST", nil, 0}} {
+		told = 0
+		if err := c.Do(context.Background(), Call{Method: call.method, Path: "/whoami"}, call.opts...); err == nil {
+			t.Error("no error")
+		}
+		if told != call.told {
+			t.Errorf("%s with %d options: told %d times, want %d", call.method, len(call.opts), told, call.told)
+		}
+	}
+}

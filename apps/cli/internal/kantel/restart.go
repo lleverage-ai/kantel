@@ -99,12 +99,12 @@ func restartCommand() *cli.Command {
 		},
 		Details: "It stops a sandbox and boots it again on its disk: its files and exposed ports stay, and its running\n" +
 			"programs end. A stopped one is started. A paused one is refused, as it would lose its memory: kantel resume\n" +
-			"carries it on. One that isn't answering is for kantel recover.\n\n" +
+			"carries it on.\n\n" +
 			"A running sandbox's base image is never changed under it: kantel info says when it is outdated, and\n" +
 			"--latest --yes moves it on. It saves the sandbox's disk, stops it and boots it on that disk with the latest\n" +
 			"base image. Its files and exposed ports stay; its running programs end, and its memory is lost, a paused\n" +
 			"one's too. It is refused, and the sandbox left as it was, where its host doesn't have the latest base image\n" +
-			"yet.",
+			"yet.\n\n" + whichToRun,
 		Examples: []cli.Example{
 			{What: "Restart a sandbox", Line: "kantel restart sbx_4kq9x2mt"},
 			{What: "Move a sandbox to the latest base image", Line: "kantel restart sbx_4kq9x2mt --latest --yes"},
