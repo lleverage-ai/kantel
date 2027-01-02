@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -553,14 +552,14 @@ func TestEncodedManifestCacheInvalidation(t *testing.T) {
 	}
 }
 
-// Cold manifest reads retain the disk bytes as s.manRaw when they are byte-for-byte identical to json.Marshal(man),
-// avoiding a re-marshal on the first Exec after a restart or resume, and fall back to json.Marshal for older hosts'
-// indented files or any non-canonical JSON.
-func TestColdManifestRetainsCanonicalBytesOnly(t *testing.T) {
+// A manifest read from the disk keeps its bytes for the first Exec after a restart or resume, unless an older host
+// indented them.
+func TestAManifestReadKeepsItsBytes(t *testing.T) {
 	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{
 		"a.txt":        "a",
 		"my dir/b.txt": "hello",
 		"café.txt":     "coffee",
+		"a<b\nc.txt":   "escaped",
 	}, nil, map[string]string{"link": "a.txt"})
 	s := m.sandboxes["iso_1"]
 	manPath := filepath.Join(s.dir, "manifest.json")
@@ -614,31 +613,12 @@ func TestColdManifestRetainsCanonicalBytesOnly(t *testing.T) {
 		t.Fatalf("empty manifest: man=%v raw=%q err=%v", gotMan, gotRaw, err)
 	}
 
-	// Non-canonical files (older hosts' indented JSON, null, whitespace, zero omitempty fields, unknown or reordered
-	// fields, unsorted/duplicate keys, null entries, escaped strings) must NOT retain raw bytes, and must marshal
-	// canonically instead.
-	sha := man["a.txt"].SHA
+	// An older host's indented file, and one that says null, are encoded again.
 	indented, err := json.MarshalIndent(man, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	nonCanonical := map[string]string{
-		"indented":        string(indented),
-		"null":            "null",
-		"trailing_nl":     "{}\n",
-		"spaces":          `{"a": {"kind":"dir"}}`,
-		"zero_mode":       fmt.Sprintf(`{"a.txt":{"kind":"file","sha":"%s","size":1,"mode":0}}`, sha),
-		"zero_size":       fmt.Sprintf(`{"a.txt":{"kind":"file","sha":"%s","size":0}}`, sha),
-		"empty_sha":       `{"a.txt":{"kind":"file","sha":""}}`,
-		"empty_target":    `{"l":{"kind":"symlink","target":""}}`,
-		"extra_field":     `{"a":{"kind":"dir","extra":1}}`,
-		"reordered_field": fmt.Sprintf(`{"a.txt":{"sha":"%s","kind":"file"}}`, sha),
-		"unsorted_keys":   `{"b":{"kind":"dir"},"a":{"kind":"dir"}}`,
-		"duplicate_keys":  `{"a":{"kind":"dir"},"a":{"kind":"file"}}`,
-		"null_entry":      `{"a":null}`,
-		"html_escape":     `{"a\u003cb":{"kind":"dir"}}`,
-	}
-	for name, body := range nonCanonical {
+	for name, body := range map[string]string{"indented": string(indented), "null": "null"} {
 		t.Run(name, func(t *testing.T) {
 			p := filepath.Join(t.TempDir(), "manifest.json")
 			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {

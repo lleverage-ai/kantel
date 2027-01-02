@@ -12,7 +12,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fsutil"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -109,9 +108,9 @@ func readManifest(path string) (Manifest, error) {
 	return man, err
 }
 
-// readManifestWithRaw reads a manifest and retains the bytes read from disk when they are guaranteed byte-for-byte
-// identical to json.Marshal(man). Indented files from older hosts, null, zero omitempty fields, extra fields or
-// non-canonical encodings return a nil raw slice so manifestRaw marshals them instead.
+// readManifestWithRaw reads a manifest and answers with its bytes too, when they are as writeManifestFile writes them, so
+// that the next /exec needn't encode it again. Only this host writes the file, so all there is to tell apart is one from
+// an older host, which indented them.
 func readManifestWithRaw(path string) (Manifest, json.RawMessage, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -124,135 +123,11 @@ func readManifestWithRaw(path string) (Manifest, json.RawMessage, error) {
 	if m == nil {
 		return Manifest{}, nil, nil
 	}
-	if isCanonicalManifest(raw, m) {
-		return m, json.RawMessage(raw), nil
+	// A new line within a name is escaped, so one as it is can only be indentation.
+	if bytes.IndexByte(raw, '\n') >= 0 {
+		return m, nil, nil
 	}
-	return m, nil, nil
-}
-
-// isCanonicalManifest reports whether raw (already unmarshalled into man) is guaranteed byte-for-byte identical to
-// json.Marshal(man): sorted keys, Entry's exact field order with zero omitempty fields omitted, no whitespace outside
-// strings, and only unescaped UTF-8 strings that Go's json.Marshal emits verbatim.
-func isCanonicalManifest(raw []byte, man Manifest) bool {
-	if len(raw) < 2 || raw[0] != '{' || raw[len(raw)-1] != '}' {
-		return false
-	}
-	if len(raw) == 2 {
-		return len(man) == 0
-	}
-	i, count := 1, 0
-	var prevKey []byte
-	for {
-		keyEnd, ok := scanCanonicalString(raw, i)
-		if !ok {
-			return false
-		}
-		key := raw[i+1 : keyEnd-1]
-		if count > 0 && bytes.Compare(key, prevKey) <= 0 {
-			return false
-		}
-		prevKey = key
-		count++
-		i, ok = consumeLiteral(raw, keyEnd, `:{"kind":`)
-		if !ok {
-			return false
-		}
-		if i, ok = scanCanonicalString(raw, i); !ok {
-			return false
-		}
-		if next, matched := consumeLiteral(raw, i, `,"sha":`); matched {
-			end, ok := scanCanonicalString(raw, next)
-			if !ok || end == next+2 {
-				return false
-			}
-			i = end
-		}
-		if next, matched := consumeLiteral(raw, i, `,"size":`); matched {
-			end, ok := scanCanonicalInt(raw, next, true)
-			if !ok {
-				return false
-			}
-			i = end
-		}
-		if next, matched := consumeLiteral(raw, i, `,"mode":`); matched {
-			end, ok := scanCanonicalInt(raw, next, false)
-			if !ok {
-				return false
-			}
-			i = end
-		}
-		if next, matched := consumeLiteral(raw, i, `,"target":`); matched {
-			end, ok := scanCanonicalString(raw, next)
-			if !ok || end == next+2 {
-				return false
-			}
-			i = end
-		}
-		if i >= len(raw) || raw[i] != '}' {
-			return false
-		}
-		i++
-		if i == len(raw)-1 {
-			return count == len(man)
-		}
-		if i >= len(raw) || raw[i] != ',' {
-			return false
-		}
-		i++
-	}
-}
-
-// scanCanonicalString scans a JSON string literal starting at raw[i] that Go's json.Marshal would emit byte-for-byte
-// without escapes (no backslashes, control characters, HTML-escaped <, >, &, invalid UTF-8, or U+2028/U+2029).
-func scanCanonicalString(raw []byte, i int) (int, bool) {
-	if i >= len(raw) || raw[i] != '"' {
-		return 0, false
-	}
-	for j := i + 1; j < len(raw); {
-		b := raw[j]
-		if b == '"' {
-			return j + 1, true
-		}
-		if b < 0x20 || b == '\\' || b == '<' || b == '>' || b == '&' {
-			return 0, false
-		}
-		if b < utf8.RuneSelf {
-			j++
-			continue
-		}
-		r, size := utf8.DecodeRune(raw[j:])
-		if (r == utf8.RuneError && size == 1) || r == '\u2028' || r == '\u2029' {
-			return 0, false
-		}
-		j += size
-	}
-	return 0, false
-}
-
-// scanCanonicalInt scans a non-zero decimal integer at raw[i] (negative allowed only for signed fields).
-func scanCanonicalInt(raw []byte, i int, allowNeg bool) (int, bool) {
-	if i >= len(raw) {
-		return 0, false
-	}
-	if allowNeg && raw[i] == '-' {
-		i++
-		if i >= len(raw) {
-			return 0, false
-		}
-	}
-	if raw[i] < '1' || raw[i] > '9' {
-		return 0, false
-	}
-	for i++; i < len(raw) && raw[i] >= '0' && raw[i] <= '9'; i++ {
-	}
-	return i, true
-}
-
-func consumeLiteral(raw []byte, i int, lit string) (int, bool) {
-	if len(raw)-i < len(lit) || string(raw[i:i+len(lit)]) != lit {
-		return 0, false
-	}
-	return i + len(lit), true
+	return m, raw, nil
 }
 
 // readManifestOf is a sandbox's manifest to read, with its account, and while an upgrade holds it still its names by
