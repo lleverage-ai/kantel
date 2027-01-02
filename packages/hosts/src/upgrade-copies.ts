@@ -137,10 +137,13 @@ export function createUpgradeCopies(
 		const { sandboxId, input, source } = upgrading;
 		const target = chosen.host;
 		const { operationId } = input;
-		// Each only while this copy is under way: one settled by another gateway meanwhile is sent nothing more.
+		// Each only while this copy is under way: one settled by another gateway meanwhile is sent nothing more. All but the
+		// first have waited for the ones before.
 		const since = moment();
 		const send: OnHost = (hostId, method, params, how, known) => {
-			const onSend = sendsBy({ sandboxId, hostId, since }, (latest) => requireUpgrading(latest, operationId));
+			const onSend = sendsBy({ sandboxId, hostId, since, waited: true }, (latest) =>
+				requireUpgrading(latest, operationId),
+			);
 			return onHost(hostId, method, params, { ...how, onSend }, known);
 		};
 		const { listWorkspace, moveFiles } = createWorkspaceFiles({ onHost: send, moveLimits, place: options.filePlace });

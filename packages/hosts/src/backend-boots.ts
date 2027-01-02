@@ -66,7 +66,7 @@ export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 		how: BootOptions,
 		reset = false,
 	): Promise<Placement> {
-		const { hostId, tier } = await tierOf(sandboxId);
+		const { hostId, tier, placed: found } = await tierOf(sandboxId);
 		mayUse(hostId, how.eligibleHosts);
 		// Its ports' exposures outlast its stop, so a request to one is told it is stopped (`PortRouter.fetch`). Those the
 		// compute API still lists (`how.ports`) reach the new machine as they were, the same URL and token; the rest end as
@@ -80,7 +80,7 @@ export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 		// before this boot, with an older revision, is refused after it.
 		let sandbox: HostSandbox;
 		try {
-			sandbox = await call<HostSandbox>(sandboxId, method, {
+			const params = {
 				...egressOf(how.egress),
 				// The whole of it, an empty one too: what changed while it was stopped, or never reached its running machine.
 				env: how.env,
@@ -101,7 +101,8 @@ export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 				// (`HOST_FEATURES.guestHealth`; a host without it ignores the field).
 				...(reset ? { reset: true } : {}),
 				...(mounts.send.length === 0 ? {} : { mounts: mounts.send }),
-			});
+			};
+			sandbox = await call<HostSandbox>(sandboxId, method, params, { placed: found });
 		} catch (error) {
 			// Any boot that failed after its host let go of the sandbox's memory, as a host with the feature says: its
 			// commands end with it. A host without the feature never says, and its failed boot kept the memory. Where its
@@ -265,7 +266,7 @@ export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 		resume: (sandboxId, how) => boot(sandboxId, "sandbox.resume", how),
 		recover: (sandboxId, how) => boot(sandboxId, "sandbox.start", how, true),
 		async stop(sandboxId, { keepMemory, waitForHost, egressRevision }): Promise<TakenSnapshot> {
-			const { tier, hostId } = await tierOf(sandboxId);
+			const { tier, hostId, placed: found } = await tierOf(sandboxId);
 			if (keepMemory && tier !== "microvm") throw new KantelError("not_supported", "An isolate can't pause");
 			// A stopped sandbox's ports stay exposed while it is stopped, so a request to one is told so and why (its idle
 			// stop, say) rather than that nothing is there; nothing reaches a stopped machine.
@@ -280,7 +281,8 @@ export function createBackendBoots(options: BackendBootsOptions): BackendBoots {
 						memory: keepMemory,
 						...(egressRevision === undefined ? {} : { revision: egressRevision }),
 					},
-					{ timeoutMs: DISK_COPY_TIMEOUT_MS },
+					// Sent again, it is for the one it was to stop, never another made there since.
+					{ timeoutMs: DISK_COPY_TIMEOUT_MS, placed: found },
 				);
 			const snap = await (waitForHost === true ? whileHostAway(hostId, send) : send()).catch((error: unknown) => {
 				const left = leftOnHost(error);

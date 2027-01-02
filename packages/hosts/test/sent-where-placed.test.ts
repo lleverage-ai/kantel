@@ -1,7 +1,9 @@
 // Nothing of a sandbox is sent to a host unless its placement, as it is right then, is the one it was to be sent for: there,
 // by that admission, neither lost nor fenced. Whatever carries it, and however what sends it came to wait.
+import type { BootOptions } from "@kantel/compute";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend, hostOfPlacement } from "../src/backend.ts";
+import type { PortRouter } from "../src/ports.ts";
 import { FILE_STREAM_WINDOW_BYTES, HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
@@ -36,6 +38,7 @@ async function setup() {
 			HOST_FEATURES.fileParts,
 			HOST_FEATURES.sandboxEnv,
 			HOST_FEATURES.execControl,
+			HOST_FEATURES.stickyDisks,
 		]);
 		host.connect();
 		await vi.waitFor(() => expect(service.hub.connected(hostId)).toBe(true));
@@ -76,6 +79,13 @@ async function setup() {
 		"a command's result": () => keptCommands.result(ID, "cmd_1"),
 		"its environment": () => backend.updateEnv(ID, { TOKEN: PRIVATE }),
 		"a start": () => service.sandboxes.call(ID, "sandbox.start", { env: { TOKEN: PRIVATE } }),
+		"a boot": () =>
+			backend.start(ID, { env: { TOKEN: PRIVATE }, eligibleHosts: [host.hostId] } as unknown as BootOptions),
+		"a stop": () => backend.stop(ID, { keepMemory: false }),
+		"a snapshot": () => backend.takeSnapshot(ID),
+		"a disk's commit": () => backend.commitStickyDisk(ID, "dsk_1", "v1"),
+		"an SSH key": () => backend.openSsh(ID, { ttlMinutes: 5 }),
+		"a browser": () => backend.openBrowser(ID, { ttlMinutes: 5, viewOnly: false }),
 		"a file whole": () => backend.writeFile(ID, "/f", bytes),
 		"a file streamed in": () => fileStreams.write(ID, "/f", body()),
 		"a file streamed out": () => fileStreams.read(ID, "/f"),
@@ -93,6 +103,12 @@ const KINDS: readonly (keyof Sends)[] = [
 	"a command's result",
 	"its environment",
 	"a start",
+	"a boot",
+	"a stop",
+	"a snapshot",
+	"a disk's commit",
+	"an SSH key",
+	"a browser",
 	"a file whole",
 	"a file streamed in",
 	"a file streamed out",
@@ -148,6 +164,75 @@ describe.each(KINDS)("%s", (kind) => {
 		expect(await sending).toContain(why);
 		// The fence's own delete, which is what a fence is for, aside.
 		expect(sent().filter((method) => method !== "sandbox.delete")).toEqual([]);
+	});
+});
+
+describe("what a wait of its own holds up", () => {
+	const again = { admission: "adm_next", createdAt: 5 };
+	/** The host connects with another made under the sandbox's ID. */
+	const madeAgain = async ({ change, connects, drop, held }: Awaited<ReturnType<typeof setup>>) => {
+		drop();
+		await change(again);
+		await connects({ ...held, admission: again.admission });
+	};
+
+	it("is a snapshot of the sandbox it was asked of, never of one made there as its bytes were reserved", async () => {
+		for (const replaced of [true, false]) {
+			const made = await setup();
+			const sent = made.since();
+			const saving = outcome(
+				made.backend.takeSnapshot(ID, {
+					reserve: async () => {
+						if (replaced) return madeAgain(made);
+						made.drop();
+						await made.connects(made.held);
+					},
+				}),
+			);
+			expect((await saving).includes("was made again")).toBe(replaced);
+			expect(sent().includes("snapshot.save")).toBe(!replaced);
+		}
+	});
+
+	it("is a boot of the sandbox it was asked of, never of one made there as it was prepared", async () => {
+		for (const replaced of [true, false]) {
+			const made = await setup();
+			const ports = {
+				forget: async () => {
+					if (replaced) return madeAgain(made);
+					made.drop();
+					await made.connects(made.held);
+				},
+			} as unknown as PortRouter;
+			const backend = createHostBackend({
+				hosts: made.service,
+				publicUrl: "https://kantel.test",
+				tickets: createTunnelTickets(createMemoryRelayStore()),
+				ports,
+			});
+			const sent = made.since();
+			const how = { env: { TOKEN: PRIVATE }, eligibleHosts: [made.host.hostId] } as unknown as BootOptions;
+			expect((await outcome(backend.start(ID, how))).includes("was made again")).toBe(replaced);
+			expect(sent().includes("sandbox.start")).toBe(!replaced);
+		}
+	});
+
+	it("is a stop of the sandbox it was asked of, never of one made there as it was to be sent again", async () => {
+		const made = await setup();
+		const { backend, host, drop } = made;
+		let stops = 0;
+		host.hold = (method) => {
+			if (method !== "sandbox.stop") return undefined;
+			stops += 1;
+			queueMicrotask(drop);
+			return new Promise(() => undefined);
+		};
+		const stopping = outcome(backend.stop(ID, { keepMemory: false, waitForHost: true }));
+		await vi.waitFor(() => expect(stops).toBe(1));
+		await made.change(again);
+		await made.connects({ ...made.held, admission: again.admission });
+		expect(await stopping).not.toBe("sent");
+		expect(stops).toBe(1);
 	});
 });
 

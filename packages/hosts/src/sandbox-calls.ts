@@ -10,7 +10,7 @@ import { shortId } from "./ids.ts";
 import { type PlacementRecords, requirePlaced, type SandboxAt, type SpokenOn } from "./placement-records.ts";
 import { HostMethods } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
-import type { HostStore, SaidOn } from "./store.ts";
+import type { HostStore, PlacementRecord, SaidOn } from "./store.ts";
 
 /** The calls a host answers with the sandbox as it is then, or (a stop) that it is stopped. */
 const STATED: ReadonlySet<string> = new Set([HostMethods.get, HostMethods.start, HostMethods.resume, HostMethods.stop]);
@@ -33,15 +33,20 @@ export function createSandboxCalls({
 	/**
 	 * Where a sandbox is, for a call or a stream: as its caller has read it (`at`), or as read now, and what refuses each
 	 * send once it is no longer that. Refused at once where it isn't there already, but to what only `asks` whether it is.
+	 * With `stated`, it is read now whatever the caller has read, for the answer to be applied to, and must still be that.
 	 */
-	const sending = async (sandboxId: string, { hostId, placed, waited }: SandboxAt = {}, asks = false) => {
-		const placement = placed === undefined && hostId === undefined ? await placementOf(sandboxId) : undefined;
-		if (placement !== undefined) requirePlaced(placement, placement, asks);
-		const read = placed ?? placement;
-		const at = read ?? { hostId: hostId as string };
+	const sending = async (
+		sandboxId: string,
+		{ hostId, placed, waited }: SandboxAt = {},
+		{ asks = false, stated = false } = {},
+	) => {
+		const named = placed ?? (hostId === undefined ? undefined : { hostId });
+		const placement = named === undefined || stated ? await placementOf(sandboxId) : undefined;
+		const at = named ?? (placement as PlacementRecord);
+		if (placement !== undefined) requirePlaced(placement, at, asks);
 		// Whoever names the host alone, or what it read elsewhere, has done so just now.
-		const since = (read === undefined ? undefined : readAt(read)) ?? Infinity;
-		const sent = { sandboxId, hostId: at.hostId, since, waited };
+		const since = readAt(placement ?? at) ?? Infinity;
+		const sent = { sandboxId, hostId: at.hostId, since, waited: waited === true && placement === undefined };
 		const onSend = sendsBy(sent, (latest) => requirePlaced(latest, at, asks));
 		return { hostId: at.hostId, placement, onSend };
 	};
@@ -58,9 +63,11 @@ export function createSandboxCalls({
 			}
 			if (method.startsWith("host.")) throw new KantelError("forbidden", "Host methods aren't a sandbox's");
 			const { hostId: knownHostId, placed: known, waited, ...hubOptions } = callOptions ?? {};
-			// A host that said it has nothing of it is sent nothing of it until it says otherwise, and is only asked whether it
-			// has.
-			const sent = await sending(sandboxId, { hostId: knownHostId, placed: known, waited }, method === HostMethods.get);
+			const sent = await sending(
+				sandboxId,
+				{ hostId: knownHostId, placed: known, waited },
+				{ asks: method === HostMethods.get, stated: STATED.has(method) },
+			);
 			const { hostId, placement } = sent;
 			/** What its host was on as it was last sent the call, which its answer comes on. */
 			let on: SaidOn | undefined;
@@ -75,11 +82,10 @@ export function createSandboxCalls({
 				state: string,
 				{ size, tier }: { readonly size?: unknown; readonly tier?: unknown } = {},
 			) => {
-				if (on === undefined) return;
-				const placed = placement ?? (await placementOf(sandboxId));
+				if (on === undefined || placement === undefined) return;
 				// Its host is read, as it is after the call, only for a size other than the one placed: the host's own sizes name it.
-				const host = size === undefined || size === placed.size ? undefined : await store.getHost(placed.hostId);
-				await applyReport(placed, tier ?? placed.tier, { state, size }, host, on, false);
+				const host = size === undefined || size === placement.size ? undefined : await store.getHost(hostId);
+				await applyReport(placement, tier ?? placement.tier, { state, size }, host, on, false);
 			};
 			// What a host says is the answer whether or not its placement could be written too: the host's event writes it as
 			// well, or its next hello.
