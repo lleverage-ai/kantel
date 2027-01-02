@@ -156,7 +156,7 @@ func StrayIs(flag string) func(*Context) []Guess {
 		if len(c.Parsed.ArgAt) != stray+1 || c.Parsed.HasRest || len(c.Parsed.untaken) > 0 || c.Parsed.Explicit[flag] {
 			return nil
 		}
-		if HasKey(c.Args[stray]) || assignment.MatchString(c.Args[stray]) {
+		if HasKey(c.Args[stray]) || IsAssignment(c.Args[stray]) {
 			return nil
 		}
 		at := c.Parsed.ArgAt[stray]
@@ -209,14 +209,30 @@ func (p *Program) triedFlags(c *Context) []Guess {
 		return nil
 	}
 	line := Line{words: slices.Clone(c.line.words)}
+	// with is what one of them goes with, which is added where the line doesn't have it.
+	var with Line
 	for _, u := range c.Parsed.untaken {
 		flag := triedFor(p.flagsOf(c.Command), u.name)
 		if flag == nil {
 			return nil
 		}
 		line.words[u.at] = word{"--" + flag.Name, true}
-		if _, value, inline := strings.Cut(u.typed, "="); inline {
+		_, value, inline := strings.Cut(u.typed, "=")
+		if inline {
 			line.words[u.at] = word{"--" + flag.Name + "=" + value, false}
+		}
+		if flag.TriedWith != "" && value != "false" {
+			with = Ours(flag.TriedWith)
+		}
+	}
+	if len(with.words) > 0 && !slices.ContainsFunc(line.Words(), func(typed string) bool {
+		name, _, _ := strings.Cut(typed, "=")
+		return name == with.words[0].text
+	}) {
+		if c.Parsed.HasRest {
+			line = with.Then(line)
+		} else {
+			line = line.Then(with)
 		}
 	}
 	_, guesses := p.try(c, Ours(c.Command.Name).Then(line))
@@ -252,7 +268,7 @@ func (p *Program) try(c *Context, line Line) (taken bool, guesses []Guess) {
 func (c *Context) misplacesValue() bool {
 	for i, given := range c.Parsed.Args {
 		arg := c.Command.argAt(i)
-		if assignment.MatchString(given) && !c.Command.toRun(arg) && !strings.Contains(arg.Name, "=") {
+		if IsAssignment(given) && !c.Command.toRun(arg) && !strings.Contains(arg.Name, "=") {
 			return true
 		}
 	}

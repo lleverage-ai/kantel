@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -762,6 +763,10 @@ func decoded(w written) []byte {
 	return []byte(w.Content)
 }
 
+// joinsParts is whether a command is the one that puts a file sent in base64 parts in place. What it does to the files is in
+// placing_test.go.
+func joinsParts(line string) bool { return strings.Contains(line, " && mv -f ") }
+
 func TestScpSendsAFileOverOneMiBInParts(t *testing.T) {
 	dir := t.TempDir()
 	big := bytes.Repeat([]byte{7}, 1024*1024+10)
@@ -787,14 +792,11 @@ func TestScpSendsAFileOverOneMiBInParts(t *testing.T) {
 	}
 	p0, p1 := parts[0].Path, parts[1].Path
 	eq(t, "joined", bytes.Equal(append(decoded(parts[0]), decoded(parts[1])...), big), true)
-	var joining string
-	for _, c := range r.Calls {
-		if strings.HasSuffix(c.Path, "/commands") {
-			joining, _ = c.Body["command"].(string)
-		}
-	}
-	whole := strings.TrimSuffix(p0, "-0")
-	eq(t, "join", joining, "cat "+p0+" "+p1+" > "+whole+" && rm -f "+p0+" "+p1+" && cat "+whole+" > /srv/big.bin; s=$?; rm -f "+whole+" "+p0+" "+p1+"; exit $s")
+	joined := slices.ContainsFunc(r.Calls, func(c call) bool {
+		line, _ := c.Body["command"].(string)
+		return joinsParts(line) && strings.Contains(line, p0+" "+p1)
+	})
+	eq(t, "the command that joins them", joined, true)
 	contains(t, "stdout", r.Stdout, "Copied big.bin (1.0 MiB) to /srv/big.bin.")
 }
 
@@ -863,7 +865,7 @@ func TestScpTakesItsPartsAwayWhenStoppedOrNotJoined(t *testing.T) {
 					mu.Lock()
 					defer mu.Unlock()
 					ran = append(ran, line)
-					if strings.HasPrefix(line, "cat ") {
+					if joinsParts(line) {
 						return test.joined()
 					}
 					return command(nil)
@@ -906,7 +908,7 @@ func TestScpTakesNothingFromAJoinThatMayStillRun(t *testing.T) {
 			}})
 			eq(t, "exit", r.Code, c.exit)
 			for _, line := range ran {
-				if !strings.HasPrefix(line, "cat ") {
+				if !joinsParts(line) {
 					t.Errorf("ran %q", line)
 				}
 			}
@@ -1009,7 +1011,7 @@ func TestScpSendsALargeFileInRawParts(t *testing.T) {
 		},
 		"PUT /v1/sandboxes/sbx_test1/files": func(call) any { return map[string]any{"path": "x", "size": 1} },
 		commands: func(c call) any {
-			joined = strings.HasPrefix(c.Body["command"].(string), "cat ")
+			joined = joinsParts(c.Body["command"].(string))
 			return command(nil)
 		},
 	}})
@@ -1028,7 +1030,7 @@ func TestScpSendsALargeFileInRawParts(t *testing.T) {
 		},
 		"PUT /v1/sandboxes/sbx_test1/files": func(call) any { return map[string]any{"path": "x", "size": 1} },
 		commands: func(c call) any {
-			joined = strings.HasPrefix(c.Body["command"].(string), "cat ")
+			joined = joinsParts(c.Body["command"].(string))
 			return command(nil)
 		},
 	}})

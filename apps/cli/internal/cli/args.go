@@ -38,6 +38,9 @@ type Flag struct {
 	Own bool
 	// Tried are names people give it that it doesn't have, without their dashes: force and f for --yes.
 	Tried []string
+	// TriedWith is an option that whoever gave it one of those names needs too, such as --bind <domain> beside --protected:
+	// it is in the line that is suggested.
+	TriedWith string
 }
 
 // Parsed is a command line read against its flags.

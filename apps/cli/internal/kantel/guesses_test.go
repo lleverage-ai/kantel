@@ -44,6 +44,42 @@ func TestFirstGuessesAreAnsweredWithTheLine(t *testing.T) {
 		"new -- web":            nil,
 		"fork web copy":         {"kantel fork web --name copy"},
 
+		// A kind or a size of sandbox is no name, beside a name or without one.
+		"new isolate":                   {"kantel new --type isolate"},
+		"new microvm --idle-stop 30m":   {"kantel new --type microvm --idle-stop 30m"},
+		"create MicroVM":                {"kantel new --type microvm"},
+		"new vm":                        {"kantel new --type microvm"},
+		"new large":                     {"kantel new --size large"},
+		"new isolate web":               {"kantel new --type isolate --name web"},
+		"new web isolate":               {"kantel new --name web --type isolate"},
+		"new isolate --name web":        {"kantel new --type isolate --name web"},
+		"new large microvm web":         {"kantel new --size large --type microvm --name web"},
+		"new --isolate":                 {"kantel new --type isolate"},
+		"new --microvm web --no-wait":   {"kantel new --type microvm --name web --no-wait"},
+		"new --kind isolate --mem 4":    {"kantel new --type isolate --memory 4"},
+		"new isolate microvm":           nil,
+		"new isolate --type microvm":    nil,
+		"new large --size small":        nil,
+		"new isolate web api":           nil,
+		"new isolate -- web":            nil,
+		"new --isolate --frobnicate":    nil,
+		"new isolate sbx_1":             nil,
+		"new isolates-of-web --size xs": {"kantel new --name isolates-of-web --size xs"},
+
+		// A value that was to be secret is never one flag away from being a plain variable.
+		"env set dev K=v --secret":                       {"kantel env set dev 'K=<value>' --protected --bind <domain>"},
+		"env set dev --private K=v":                      {"kantel env set dev --protected 'K=<value>' --bind <domain>"},
+		"env set dev K --sensitive --stdin":              {"kantel env set dev K --protected --value-stdin --bind <domain>"},
+		"env set dev K=v --secret --bind api.test":       {"kantel env set dev 'K=<value>' --protected --bind api.test"},
+		"env set dev K=v --secret --bind=api.test":       {"kantel env set dev 'K=<value>' --protected --bind=api.test"},
+		"env set dev K=v --secret --domain api.test":     {"kantel env set dev 'K=<value>' --protected --bind api.test"},
+		"env set dev K=v --secret=false":                 {"kantel env set dev 'K=<value>' --protected=false"},
+		"env set dev K=v --protected --host api.test":    {"kantel env set dev 'K=<value>' --protected --bind api.test"},
+		"env set --env dev --secret -- K=v":              {"kantel env set --bind <domain> --env dev --protected -- 'K=<value>'"},
+		"env set dev K=v --public":                       {"kantel env set dev 'K=<value>' --plain"},
+		"env set dev K=v --secret --plain":               nil,
+		"env set dev K=v --secret --frobnicate api.test": nil,
+
 		"exec -it web bash":                           {"kantel ssh web"},
 		"exec -ti web -- /bin/sh":                     {"kantel ssh web"},
 		"exec -it --account work web bash":            {"kantel ssh web --account work"},
@@ -170,7 +206,8 @@ func TestARefusalRepeatsNothingSecret(t *testing.T) {
 		"env sett --env web A=hunter2", "secrets set A=hunter2", "secret put web A=hunter2", "new A=hunter2", "ksk_hunter2",
 		"telemetry add https://x.test --header authorization=hunter2", "telemetry sett https://x.test --header=authorization=hunter2",
 		"org jion hunter2", "org jion -- hunter2", "org join a -- hunter2 b", "env delete -- --key hunter2", "port open -- --key hunter2", "help deny A=hunter2",
-		"org join hunter2 more", "invite accept hunter2", "port add web ksk_hunter2", "help ksk_hunter2",
+		"new isolate ksk_hunter2", "new isolate A=hunter2", "new --isolate A=hunter2", "env set web A=hunter2 --secret", "env set web --secret A=hunter2 --domain x.test",
+		"env set web A=hunter2 --protected --plain", "org join hunter2 more", "invite accept hunter2", "port add web ksk_hunter2", "help ksk_hunter2",
 		"new web --env A=hunter2", "new web --env=A=hunter2", "new web -e A=hunter2", "new --mem 8 --env A=hunter2", "new --mem 8 -e A=ksk_hunter2",
 		"fork web copy --label A=hunter2", "exec -it -e A=hunter2 web ls", "exec --env=A=hunter2 web ls -la", "exec -it web -- kantel --key=ksk_hunter2 list",
 		"exec web sh -c TOKEN=ksk_hunter2", "exec web curl -H x:ksk_hunter2", "run web -- env A=kpt_hunter2", "ssh web env A=ksk_hunter2",
@@ -217,6 +254,9 @@ func TestTheGuessesAreOfCommandsAndFlagsThereAre(t *testing.T) {
 	for _, c := range p.Commands() {
 		flags := slices.Concat(p.GlobalFlags, c.Flags)
 		for _, f := range flags {
+			if with := strings.Fields(f.TriedWith); len(with) > 0 && flagOf(p, c, with[0]) == nil {
+				t.Errorf("%s: --%s goes with %s, which is no flag of it", c.Name, f.Name, with[0])
+			}
 			for _, name := range f.Tried {
 				if slices.ContainsFunc(flags, func(o cli.Flag) bool { return o.Name == name || o.Short == name }) {
 					t.Errorf("%s: --%s has the other name %s, which is a flag of its own", c.Name, f.Name, name)
@@ -331,7 +371,7 @@ func TestEveryEntryKeepsTheOptionsItsCommandTakes(t *testing.T) {
 func TestEveryRefusalKeepsTheOptionsGiven(t *testing.T) {
 	t.Parallel()
 	refused := map[string][]string{
-		"new": {"new web", "new snap_1"}, "fork": {"fork web copy"}, "list": {"list web"}, "sizes": {"sizes big"},
+		"new": {"new web", "new snap_1", "new isolate web", "new --microvm"}, "fork": {"fork web copy"}, "list": {"list web"}, "sizes": {"sizes big"},
 		"ps": {"ps", "ps -a", "ps -a web"}, "kill": {"kill web"}, "scp": {"scp web:/srv"}, "push": {"push web . /srv"}, "sync": {"sync web . /srv"},
 		"egress": {"egress web allow github.com"}, "snapshot take": {"snapshot take web base"}, "upgrade": {"upgrade"}, "update": {"update 1.2.3"},
 		"invite create": {"invite create a@b.test"}, "login": {"login --token x", "login ksk_x"}, "completion": {"completion"},

@@ -279,7 +279,7 @@ func ownHosts() cli.Section {
 
 func hostsAddCommand() *cli.Command {
 	return &cli.Command{
-		Name: "hosts add", Summary: "Add a Linux machine of your own: only your account's sandboxes will run on it",
+		Name: "hosts add", Summary: "Add a Linux machine to run your sandboxes on",
 		Args: []cli.Arg{{Name: "name", Optional: true}},
 		Flags: []cli.Flag{
 			{Name: "label", Type: cli.String, Multiple: true, Value: "<K=V>", Description: "A label for the host; repeat it"},
