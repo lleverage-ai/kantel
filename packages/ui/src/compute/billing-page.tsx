@@ -57,9 +57,11 @@ type NoticeState = { level: "info" | "error"; text: string };
 
 export function BillingPage({ source, shapes: loadShapes, account, now: fixedNow, narrow = false }: BillingPageProps) {
 	const { state, reload } = useLoad(
-		() => Promise.all([source.summary(account.id), source.plans(), loadShapes?.(account.id)] as const),
-		[source, account.id, loadShapes],
+		() => Promise.all([source.summary(account.id), source.plans()] as const),
+		[source, account.id],
 	);
+	// Apart from the plan and its usage: a page whose rates can't be read shows the rest.
+	const rates = useLoad(async () => loadShapes?.(account.id), [loadShapes, account.id]);
 	// The summary after a plan change, ahead of the next read.
 	const [changed, setChanged] = useState<BillingSummary>();
 	const [switching, setSwitching] = useState<string>();
@@ -69,7 +71,7 @@ export function BillingPage({ source, shapes: loadShapes, account, now: fixedNow
 	const loaded = state.status === "ready" ? state.value : undefined;
 	const summary = changed?.accountId === account.id ? changed : loaded?.[0];
 	const plans = loaded?.[1];
-	const shapes = loaded?.[2];
+	const shapes = rates.state.status === "ready" ? rates.state.value : undefined;
 
 	const switchTo = async (plan: Plan) => {
 		setSwitching(plan.id);
