@@ -281,7 +281,7 @@ func (p *Program) flag(name string) *Flag { return findFlag(p.GlobalFlags, name)
 type resolution struct {
 	kind    string // command, group, moved, unknown
 	command *Command
-	// argv is what its command is given: for a group its flags, and for what isn't a command the flags before it.
+	// argv is what its command is given, or the flags before a word that isn't a command, all there are where there is none.
 	argv       []string
 	deprecated string
 	group      string
@@ -381,7 +381,7 @@ func (p *Program) resolve(argv []string) resolution {
 	if c := sub(first, second); c != nil {
 		return resolution{kind: "command", command: c, argv: without(words[0], words[1])}
 	}
-	return resolution{kind: "group", group: first, unknown: second}
+	return resolution{kind: "group", argv: without(words[0])[:words[1]-1], group: first, unknown: second}
 }
 
 // Run runs the program with argv (the words after its name) and answers its exit code.
@@ -494,22 +494,21 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 			}
 		}
 		// What follows a mistyped flag is its value, not a command: --ulr http://127.0.0.1:58090 list.
-		if len(near) == 0 && mistake != nil && strings.Contains(mistake.Error(), didYouMean) {
+		if len(near) == 0 && mistake != nil {
 			return 0, UsageHint(mistake.Error(), p.helpHint())
 		}
 		return 0, UsageHint(`there is no command "`+r.word+`".`+DidYouMean(near), p.helpHint())
 	case "group":
-		var mistake error
-		if r.unknown == "" {
-			if _, mistake = Parse(r.argv, p.GlobalFlags); mistake == nil {
-				c.Out(p.groupHelp(r.group, c.Style, c.IO.Columns))
-				return ExitOK, nil
-			}
-		} else {
-			var near []string
-			for _, w := range Nearest(r.unknown, p.subcommands(r.group), 3) {
-				near = append(near, p.Name+" "+r.group+" "+w)
-			}
+		_, mistake := Parse(r.argv, p.GlobalFlags)
+		if r.unknown == "" && mistake == nil {
+			c.Out(p.groupHelp(r.group, c.Style, c.IO.Columns))
+			return ExitOK, nil
+		}
+		var near []string
+		for _, w := range Nearest(r.unknown, p.subcommands(r.group), 3) {
+			near = append(near, p.Name+" "+r.group+" "+w)
+		}
+		if mistake == nil || len(near) > 0 {
 			mistake = Usage(`there is no command "` + r.group + " " + r.unknown + `".` + DidYouMean(near))
 		}
 		code := p.report(c, mistake, "")

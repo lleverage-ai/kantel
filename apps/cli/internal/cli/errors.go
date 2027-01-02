@@ -211,16 +211,13 @@ func editDistance(a, b string) int {
 	return d[len(x)][len(y)]
 }
 
-// didYouMean starts what DidYouMean answers.
-const didYouMean = " Did you mean "
-
 // DidYouMean is ` Did you mean x?` or ` Did you mean x, y or z?`, or nothing.
 func DidYouMean(options []string) string {
 	switch len(options) {
 	case 0:
 		return ""
 	case 1:
-		return didYouMean + options[0] + "?"
+		return " Did you mean " + options[0] + "?"
 	}
-	return didYouMean + strings.Join(options[:len(options)-1], ", ") + " or " + options[len(options)-1] + "?"
+	return " Did you mean " + strings.Join(options[:len(options)-1], ", ") + " or " + options[len(options)-1] + "?"
 }

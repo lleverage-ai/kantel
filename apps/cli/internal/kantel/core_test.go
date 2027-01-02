@@ -635,6 +635,10 @@ func TestNamesAnUnknownFlagWithNoCommand(t *testing.T) {
 		{"-v", "kantel: unknown flag -v. Did you mean --version?\n", 2},
 		{"--url", "kantel: --url needs a value\n", 2},
 		{"--ulr http://127.0.0.1:1 list", "kantel: unknown flag --ulr. Did you mean --url?\n", 2},
+		{"--frobnicate http://127.0.0.1:1 list", "kantel: unknown flag --frobnicate\n", 2},
+		{"port --ulr http://127.0.0.1:1 list", "kantel: unknown flag --ulr. Did you mean --url?\n", 2},
+		{"port --url http://127.0.0.1:1 frobnicate", `kantel: there is no command "port frobnicate".`, 2},
+		{"port --all lst", `kantel: there is no command "port lst". Did you mean kantel port list?`, 2},
 		{"port --jsn", "kantel: unknown flag --jsn. Did you mean --json?\n", 2},
 		// A word near a command's is the likelier slip.
 		{"--all lst", `kantel: there is no command "lst". Did you mean kantel list?`, 2},
