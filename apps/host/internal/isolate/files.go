@@ -49,6 +49,40 @@ func (m *Manager) ReadFile(_ context.Context, p proto.FileParams) (proto.FileRea
 	return out, err
 }
 
+// canWriteFile checks whether key may be written to man under p (no conflicting directory or file/link ancestor, and no
+// existing entry when p.IfAbsent is set).
+func canWriteFile(man Manifest, key string, p proto.FileParams) error {
+	if err := man.takesFile(key); err != nil {
+		return err
+	}
+	if _, there := man[key]; there && p.IfAbsent {
+		return &proto.Error{Code: proto.ErrExists, Message: "there is already a file at " + p.Path}
+	}
+	return nil
+}
+
+// preflightWrite checks refusal conditions under s.mu before putBlob hashes, writes and fsyncs the payload, so a
+// refused write (frozen, ended run, unreadable manifest, path conflict or IfAbsent) writes nothing to disk. Caller
+// holds s.exec.
+func (m *Manager) preflightWrite(s *sandbox, run context.Context, key string, p proto.FileParams) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.meta.Frozen != "" {
+		return "", beingUpgraded(s.meta.ID)
+	}
+	if run.Err() != nil {
+		return "", conflict("%v", context.Cause(run))
+	}
+	man, err := s.manifest()
+	if err != nil {
+		return "", err
+	}
+	if err := canWriteFile(man, key, p); err != nil {
+		return "", err
+	}
+	return s.meta.Owner, nil
+}
+
 func (m *Manager) WriteFile(_ context.Context, p proto.FileParams, data []byte) error {
 	s, err := m.get(p.SandboxID)
 	if err != nil {
@@ -60,13 +94,17 @@ func (m *Manager) WriteFile(_ context.Context, p proto.FileParams, data []byte) 
 	}
 	run := s.currentRun()
 	// Its turn is taken first, so no later change is made before it and then written over. The sandbox itself is held only
-	// once the bytes are on the disk, as whoever just looks at it waits for that.
+	// briefly to reject refused writes before hashing and syncing the blob, and again once the bytes are on the disk.
 	s.exec.Lock()
 	defer s.exec.Unlock()
+	owner, err := m.preflightWrite(s, run, key, p)
+	if err != nil {
+		return err
+	}
 	defer m.uses.begin()()
-	sha, err := m.putBlob(s.meta.Owner, data)
+	sha, err := m.putBlob(owner, data)
 	if err == nil {
-		err = m.syncBlobs(s.meta.Owner, []string{sha})
+		err = m.syncBlobs(owner, []string{sha})
 	}
 	if err != nil {
 		return err
@@ -76,11 +114,8 @@ func (m *Manager) WriteFile(_ context.Context, p proto.FileParams, data []byte) 
 		if mode == 0 {
 			mode = 0o644
 		}
-		if err := man.takesFile(key); err != nil {
+		if err := canWriteFile(man, key, p); err != nil {
 			return err
-		}
-		if _, there := man[key]; there && p.IfAbsent {
-			return &proto.Error{Code: proto.ErrExists, Message: "there is already a file at " + p.Path}
 		}
 		man[key] = Entry{Kind: "file", SHA: sha, Size: int64(len(data)), Mode: mode}
 		for dir := parentOf(key); dir != ""; dir = parentOf(dir) {
