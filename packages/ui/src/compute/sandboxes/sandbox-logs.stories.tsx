@@ -63,6 +63,107 @@ function Scenario({
 /** Every outcome, closed: running, passed, failed, killed, and one from before Kantel kept who ran it. */
 export const Default: Story = () => <Scenario />;
 
+/** Every outcome on a phone, with Run a command over them. */
+export const RunMobile: Story = () => <Scenario narrow />;
+RunMobile.meta = { width: 390 };
+
+/** One that has just been made: what is run waits for it to be up, and is its first. */
+export const RunFirst: Story = () => (
+	<Scenario
+		sandbox={{ ...API_SERVER, state: "starting" }}
+		change={(source) => ({
+			...source,
+			history: async (id, newer) => {
+				const read = await source.history(id, newer);
+				return {
+					items: read.items.filter((command) => command.by === "Tom Davies" && command.startedAt === FIXTURE_NOW),
+				};
+			},
+			events: async () => ({ items: [] }),
+		})}
+		snapshots={async () => ({ items: [] })}
+	/>
+);
+
+/** Kantel takes its time to start it: Run is busy, and takes no second press. */
+export const RunSlow: Story = () => (
+	<Scenario change={(source) => ({ ...source, runCommand: () => new Promise<never>(() => {}) })} />
+);
+
+/** Its first run is refused: why is said, and what was typed is kept. */
+export const RunRefused: Story = () => (
+	<Scenario
+		change={(source) => {
+			let asked = 0;
+			return {
+				...source,
+				runCommand: (id, command) => {
+					asked += 1;
+					if (asked === 1) return Promise.reject(new Error("The sandbox is running as many commands as it may."));
+					return source.runCommand?.(id, command) as Promise<SandboxCommand>;
+				},
+			};
+		}}
+	/>
+);
+
+/** Its first run gets no answer: it may have started, and the page says so. */
+export const RunUnanswered: Story = () => (
+	<Scenario change={(source) => ({ ...source, runCommand: () => Promise.reject(new TypeError("Failed to fetch")) })} />
+);
+
+/** Someone else's starts just before one run from here does, and is there with the next read of what is new. */
+export const RunBetween: Story = () => (
+	<Scenario
+		change={(source) => {
+			let ran = false;
+			const theirs: SandboxCommand = {
+				...{ id: "cmd_theirs", command: "theirs", startedAt: FIXTURE_NOW - 1_000, state: "exited", exitCode: 0 },
+				...{ durationMs: 10, by: "ci-runner", stdout: "", stderr: "", outputCut: false },
+			};
+			return {
+				...source,
+				runCommand: (id, command) => {
+					ran = true;
+					return source.runCommand?.(id, command) as Promise<SandboxCommand>;
+				},
+				history: async (id, newer) => {
+					const read = await source.history(id, newer);
+					const has = ran && (newer === undefined || theirs.startedAt >= newer.since);
+					return has ? { ...read, items: [...read.items, theirs] } : read;
+				},
+			};
+		}}
+	/>
+);
+
+/** Its host goes and comes back as someone types, or as one is on its way: what was typed stays, and isn't sent twice. */
+export const RunHostAway: Story = () => {
+	const [away, setAway] = useState(false);
+	const [asked, setAsked] = useState(0);
+	return (
+		<div className="flex flex-col items-start gap-3">
+			<Button onClick={() => setAway((was) => !was)}>{away ? "Host back" : "Host away"}</Button>
+			<p className="m-0 text-sm text-muted">Runs asked for: {asked}</p>
+			<div className="w-full">
+				<Scenario
+					sandbox={away ? { ...API_SERVER, hostUnreachable: true } : API_SERVER}
+					change={(source) => ({
+						...source,
+						runCommand: () => {
+							setAsked((count) => count + 1);
+							return new Promise<never>(() => {});
+						},
+					})}
+				/>
+			</div>
+		</div>
+	);
+};
+
+/** One that runs no commands, or whose host is away: nothing is offered. */
+export const RunsNone: Story = () => <Scenario sandbox={{ ...API_SERVER, noCommands: true }} />;
+
 /** A running one, open: its output as it comes. */
 export const Running: Story = () => <Scenario open={["cmd_6"]} />;
 

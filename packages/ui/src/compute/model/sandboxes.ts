@@ -290,6 +290,12 @@ export interface SandboxesSource {
 	events(id: string, accountId: string): Promise<HistoryPage<SandboxEvent>>;
 	readonly commandOutput: CommandOutputSource;
 	/**
+	 * Starts a command line in its shell, in its home folder, and answers it as it starts: it runs on whoever looks. One
+	 * starting runs it once it is up. Asked again for the same after no answer (`gotNoAnswer`), it is answered the one that
+	 * started, if it did. Absent: the console runs none.
+	 */
+	runCommand?(id: string, command: string): Promise<SandboxCommand>;
+	/**
 	 * Ends a running command and what it started, or tells its host again (`mayBeRunning`); one that has ended answers how
 	 * it did. Absent: the console offers no Stop.
 	 */

@@ -284,7 +284,8 @@ or a time, `mono` for a path or a command. 16px under a coarse pointer, so iOS d
 ### TextAreaField
 
 **For** a labelled multi-line input for text a person writes out, such as a scheduled task's prompt. Same frame,
-hint and error as `TextField`; its height follows `rows` and the person can drag it taller.
+hint and error as `TextField`; its height follows `rows` and the person can drag it taller. `compact`: as tall as a
+`TextField` at one row, for one whose rows follow what is typed (Run a command).
 
 **Not for** the composer, which sends on Enter and has attachments.
 
@@ -666,11 +667,15 @@ says Running, how long for, and shows its output as it comes. Follow is on from 
 starts elsewhere arrives at the top, and a row someone opened or scrolled to stays where it is (`useKeepPlace`,
 `src/compute/keep-place.ts`). By says nothing where Kantel doesn't say who ran it.
 
+Over them, `RunCommand` (`src/compute/sandboxes/run-command.tsx`) runs one in a sandbox that is up, or is starting: Enter
+or Run sends it, Shift and Enter starts another line, and it is then a row like any other, opened. It runs on once the
+page is closed. There is no terminal: each command has a shell of its own, and nothing is typed into one as it runs.
+
 **Don't use it for** a file or a script, which has all of its text already: `CodeWell`.
 
 **States:** closed, running, passed, failed with both streams, long, the rest on its way, the rest that can't be read,
 an end that came without its output, a slow earlier page, snapshots all newer than its commands, no output, loading, a
-failed read, commands arriving, nothing running and a phone. All in its stories.
+failed read, commands arriving, a run on its way, refused, unanswered and the first of a new sandbox, nothing running and a phone. All in its stories.
 
 **Cost:** one read each of the commands, the snapshots and the events as it opens, and of the events each minute.
 Nothing more to open a command whose output the list has whole, and one read of each stream, both at once, of one it

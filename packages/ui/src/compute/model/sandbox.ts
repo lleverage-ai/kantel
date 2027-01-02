@@ -108,6 +108,8 @@ export interface Sandbox {
 	readonly nextStep?: "resume" | "recover" | "delete";
 	/** How many processes its kernel has killed for memory since it booted, where its host says. */
 	readonly oomKills?: number;
+	/** It runs no commands, whoever asks. Absent: it does, or Kantel doesn't say. */
+	readonly noCommands?: boolean;
 	/** It can be paused, its memory kept, while it runs. */
 	readonly pausable?: boolean;
 	/**

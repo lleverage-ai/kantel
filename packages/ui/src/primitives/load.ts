@@ -32,6 +32,16 @@ export function gotNoAnswer(error: unknown): boolean {
 	return error instanceof TypeError || name === "TimeoutError";
 }
 
+/**
+ * Whether a change that failed may have been made all the same: its answer was lost, can't be read, or is a failure on the
+ * way or in the server, which may come after it. Any other answer is a refusal, and nothing was done.
+ */
+export function mayBeDone(error: unknown): boolean {
+	const { status } = (error ?? {}) as { status?: unknown };
+	if (typeof status === "number") return status === 408 || (status >= 500 && status !== 501);
+	return gotNoAnswer(error) || error instanceof SyntaxError;
+}
+
 /** What shows once a read failed: a whole value already on screen stays when the read got no answer. */
 export function afterFailure<T>(shown: Loaded<T>, error: unknown): Loaded<T> {
 	return shown.status === "ready" && shown.partial !== true && gotNoAnswer(error)

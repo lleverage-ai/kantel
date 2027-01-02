@@ -260,6 +260,8 @@ export function sandboxesSource(context: Context): SandboxesSource {
 				};
 			},
 		},
+		// Detached: it is no call of this page's, so it runs on once the page is closed.
+		runCommand: async (id, command) => commandOf(await api.runCommand(id, { command, detached: true })),
 		stopCommand: async (id, commandId) => endOf(await api.killCommand(id, commandId)),
 		environments: {
 			list: async (sandboxId) => sandboxEnvironmentsOf(await api.listSandboxEnvironments(sandboxId), context),
