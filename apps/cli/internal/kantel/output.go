@@ -262,8 +262,16 @@ func (t *outputTail) failed(c *cli.Context, sandboxID, commandID string, err err
 	switch {
 	case isAPI && apiErr.Code == "conflict":
 		if t.away == nil || !*t.away {
-			c.Note("kantel: the rest of its output is kept in the sandbox, which isn't running: resume it, then " +
-				attachTo(sandboxID, commandID))
+			why := "isn't running"
+			switch refusalStep(apiErr.Details) {
+			case api.SandboxNextStepWait:
+				why = "can't start until its host has it again"
+			case api.SandboxNextStepDelete:
+				why = "can't be started again"
+			case api.SandboxNextStepResume, api.SandboxNextStepRecover, "":
+				why += ": resume it, then " + attachTo(sandboxID, commandID)
+			}
+			c.Note("kantel: the rest of its output is kept in the sandbox, which " + why)
 		}
 		if t.away != nil {
 			*t.away = true

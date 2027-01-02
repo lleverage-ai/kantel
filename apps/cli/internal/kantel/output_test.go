@@ -72,6 +72,22 @@ func TestAttachSaysWhereTheRestOfItsOutputIs(t *testing.T) {
 	if strings.Count(stopped.Stderr, "kept in the sandbox") != 1 {
 		t.Errorf("said more than once: %q", stopped.Stderr)
 	}
+	// Or nothing resumes it, by the step its refusal names.
+	for step, want := range map[string]string{
+		"resume": "which isn't running: resume it, then kantel attach sbx_test1 cmd_1\n",
+		"wait":   "which can't start until its host has it again\n",
+		"delete": "which can't be started again\n",
+		"later":  "which isn't running\n",
+	} {
+		r := run(t, []string{"attach", "sbx_test1", "cmd_1"}, opts{routes: routes{
+			commandOne: func(call) any { return ended },
+			commandOutput: func(call) any {
+				return reply{Status: 409, Body: map[string]any{"error": map[string]any{"code": "conflict", "message": "It is in error",
+					"details": map[string]any{"code": "sandbox_error", "sandboxId": "sbx_test1", "state": "error", "nextStep": step}}}}
+			},
+		}})
+		contains(t, step, r.Stderr, want)
+	}
 	// A gateway from before readCommandOutput: its record is all there is.
 	old := run(t, []string{"attach", "sbx_test1", "cmd_1"}, opts{routes: routes{commandOne: func(call) any { return ended }}})
 	eq(t, "exit", old.Code, 0)
