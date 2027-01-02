@@ -2,7 +2,9 @@ package isolate
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -125,6 +127,19 @@ func (s *sandbox) saveMeta() error {
 	return err
 }
 
+// Unread is why what the host has of sandbox id isn't known, where it has a record of one that isn't among the tier's: it
+// couldn't be read as the host started, and is taken on only as it starts again, put right since or not. Nil where the tier
+// has the sandbox, and where there is nothing of it.
+func (m *Manager) Unread(id string) error {
+	if !validID(id) || m.Has(id) {
+		return nil
+	}
+	if _, err := os.Lstat(filepath.Join(m.cfg.Root, "sandboxes", id, "meta.json")); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return conflict("this host has a sandbox %s whose record can't be read, or couldn't as the host started: it is kept for an operator, and kantel-host's log says why", id)
+}
+
 func validID(id string) bool {
 	if id == "" || len(id) > 100 {
 		return false
@@ -200,6 +215,10 @@ func (m *Manager) Create(ctx context.Context, p proto.CreateParams) (proto.Sandb
 	dir := filepath.Join(m.cfg.Root, "sandboxes", p.SandboxID)
 	s := &sandbox{dir: dir, meta: meta{ID: p.SandboxID, Owner: p.Owner, Admission: p.Admission, State: proto.StateStarting, CreatedAt: time.Now().UnixMilli(), Env: p.Env, Egress: p.Egress, MemoryMiB: memoryMiB}}
 	m.info(s)
+	// It would be made over that one's files.
+	if err := m.Unread(p.SandboxID); err != nil {
+		return proto.SandboxInfo{}, err
+	}
 	m.mu.Lock()
 	if _, ok := m.sandboxes[p.SandboxID]; ok {
 		m.mu.Unlock()

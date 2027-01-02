@@ -2,7 +2,9 @@ package microvm
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -185,6 +187,19 @@ func readRecord(dir string) (meta, error) {
 		return meta{}, fmt.Errorf("it is the record of %q", rec.ID)
 	}
 	return rec, nil
+}
+
+// Unread is why what the host has of sandbox id isn't known, where it has a record of one that isn't among the tier's: it
+// couldn't be read as the host started, and is taken on only as it starts again, put right since or not. Nil where the tier
+// has the sandbox, and where there is nothing of it.
+func (m *Manager) Unread(id string) error {
+	if !validID(id) || m.Has(id) {
+		return nil
+	}
+	if _, err := os.Lstat(filepath.Join(m.cfg.Root, "sandboxes", id, "meta.json")); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return conflict("this host has a sandbox %s whose record can't be read, or couldn't as the host started: it is kept for an operator, and kantel-host's log says why", id)
 }
 
 func (m *Manager) writeMeta(s *sandbox) error {
