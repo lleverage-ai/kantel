@@ -754,8 +754,8 @@ describe("the backend's file streams", () => {
 		await connect();
 		await backend.create(spec("sbx_one", hostId));
 		const put = (on: SandboxBackend) => on.writeFile("sbx_one", "/a", encode("x"), undefined, { ifAbsent: true });
-		const stream = (on: SandboxBackend, body = streamOf("x")) =>
-			on.fileStreams?.write("sbx_one", "/a", body, undefined, undefined, true) as Promise<unknown>;
+		const stream = (on: typeof backend, body = streamOf("x")) =>
+			on.fileStreams.write("sbx_one", "/a", body, undefined, undefined, true);
 		const asked = (of: typeof host) =>
 			of.calls
 				.filter(({ method }) => method === "sandbox.files.write" || method === "sandbox.files.open")
@@ -773,8 +773,8 @@ describe("the backend's file streams", () => {
 		const held = new ReadableStream<Uint8Array>({ pull: () => new Promise(() => undefined) });
 		const streamed = failure(stream(backend, held));
 		await vi.waitFor(() => expect(asked(host)).toHaveLength(4));
-		const { stream: number } = host.calls.at(-1)?.params as unknown as HostFileOpen;
-		host.send({ type: "stream.close", stream: number, reason: "error exists: there is already a file at /a" });
+		const opened = host.calls.at(-1)?.params as unknown as HostFileOpen;
+		host.send({ type: "stream.close", stream: opened.stream, reason: "error exists: there is already a file at /a" });
 		expect(await streamed).toMatchObject(there);
 
 		const older = await setup([HOST_FEATURES.fileStreams]);
