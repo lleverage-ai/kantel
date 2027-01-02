@@ -4,12 +4,11 @@
 import { KantelError } from "@kantel/contracts";
 import { loggedAs } from "@kantel/contracts/failure-log";
 import type { SandboxBackend } from "../backend.ts";
-import { NOT_DELETED } from "../sandbox-records.ts";
 import type { ComputeStore, StoredHost, StoredPool } from "../store.ts";
 import type { TemplateChanges } from "../templates/template-changes.ts";
 
 export interface HostPoolMovesOptions {
-	readonly store: Pick<ComputeStore, "hosts" | "sandboxes">;
+	readonly store: Pick<ComputeStore, "hosts" | "sandboxes" | "listUnattributedSandboxes">;
 	readonly backend: SandboxBackend;
 	readonly now: () => number;
 	/** Told as hosts change: templates' snapshots are reconciled against them. */
@@ -34,18 +33,18 @@ export function createHostPoolMoves(options: HostPoolMovesOptions): HostPoolMove
 		const { scheduler } = backend;
 		if (scheduler !== undefined) {
 			if (await scheduler.holds(hostId)) return true;
-			const unnamed = (
-				await Promise.all([store.sandboxes.list({ state: "starting" }), store.sandboxes.list({ state: "error" })])
-			)
-				.flat()
-				.filter((sandbox) => sandbox.hostId === undefined);
-			for (const sandbox of unnamed) {
-				if ((await scheduler.placedOn(sandbox.id)) === hostId) return true;
+			// A scheduler exposing `placedIdsOn` already checked every active placement, move, upgrade and cleanup on
+			// `hostId` inside `holds(hostId)`; only one without it (a test fake) falls back to checking unattributed
+			// `starting` and `error` IDs via `placedOn`.
+			if (!("placedIdsOn" in scheduler && scheduler.placedIdsOn !== undefined)) {
+				const unnamed = await store.listUnattributedSandboxes({ states: ["starting", "error"] });
+				for (const sandbox of unnamed) {
+					if ((await scheduler.placedOn(sandbox.id)) === hostId) return true;
+				}
 			}
 		}
-		// Only the states it asks about, so a host's deleted sandboxes (a runner pool's host has thousands) aren't read.
-		const named = await store.sandboxes.list({ hostId }, { state: NOT_DELETED });
-		return named.some((sandbox) => NOT_DELETED.includes(sandbox.state));
+		// Only check whether any non-deleted sandbox names the host (`SELECT 1 ... LIMIT 1`), skipping payloads.
+		return store.sandboxes.hasAny({ hostId }, { exclude: { state: ["deleted", "moving"] } });
 	}
 
 	/**

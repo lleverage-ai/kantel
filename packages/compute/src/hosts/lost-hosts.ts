@@ -267,14 +267,24 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 			else if (sandbox.moving !== undefined || sandbox.upgrading !== undefined || sandbox.state === "deleting")
 				deferred = true;
 		}
-		for (const placed of (await backend.scheduler?.sandboxesOn(hostId)) ?? []) {
-			if (candidates.has(placed.sandboxId)) continue;
-			const sandbox = await store.sandboxes.get(placed.sandboxId);
-			if (sandbox === undefined || sandbox.hostId !== undefined) continue;
-			const attempt = attemptOf(sandbox, placed.attempt);
-			if (attempt === undefined) continue;
-			if (losableOn(hostId, sandbox, attempt)) candidates.set(sandbox.id, attempt);
-			else if (sandbox.state === "deleting") deferred = true;
+		const placedOn = ((await backend.scheduler?.sandboxesOn(hostId)) ?? []).filter(
+			(placed) => !candidates.has(placed.sandboxId),
+		);
+		if (placedOn.length > 0) {
+			const loaded = new Map(
+				(await store.sandboxes.list(undefined, { id: placedOn.map((placed) => placed.sandboxId) })).map((sandbox) => [
+					sandbox.id,
+					sandbox,
+				]),
+			);
+			for (const placed of placedOn) {
+				const sandbox = loaded.get(placed.sandboxId);
+				if (sandbox === undefined || sandbox.hostId !== undefined) continue;
+				const attempt = attemptOf(sandbox, placed.attempt);
+				if (attempt === undefined) continue;
+				if (losableOn(hostId, sandbox, attempt)) candidates.set(sandbox.id, attempt);
+				else if (sandbox.state === "deleting") deferred = true;
+			}
 		}
 		let ok = !deferred;
 		const intended: StoredSandbox[] = [];

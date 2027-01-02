@@ -553,6 +553,12 @@ export type HostConnectionSandbox = SeenSandbox & {
 	readonly hasDeleteOwed?: boolean;
 };
 
+/** What `holdsSandboxes` and `strandOn` need of an unattributed `starting` or `error` sandbox. */
+export interface UnattributedSandbox {
+	readonly id: string;
+	readonly movingTo?: string;
+}
+
 /** Where a page of `ComputeStore.sandboxRuns` ended: the last sandbox's last run's end, and its place in the store. */
 export interface SandboxRunsCursor {
 	readonly endedAt: number;
@@ -643,6 +649,16 @@ export interface SandboxesStore {
 	 * connect/disconnect bursts never load full sandbox payloads (`templateBoot`, `env`).
 	 */
 	listHostConnectionSandboxes(hostId: string): Promise<HostConnectionSandbox[]>;
+	/**
+	 * Sandboxes in `states` whose `hostId` is absent (or, with `includeMoving`, whose `moving` is set; with `movingTo`,
+	 * only those whose `moving.to` equals `movingTo`), projecting only `id` and `moving.to` so host moves and
+	 * revocations never load full sandbox JSON across all accounts.
+	 */
+	listUnattributedSandboxes(options: {
+		readonly states: readonly ("starting" | "error")[];
+		readonly includeMoving?: boolean;
+		readonly movingTo?: string;
+	}): Promise<UnattributedSandbox[]>;
 }
 
 /**
@@ -837,6 +853,24 @@ export function memorySandboxes(
 					visibility: record.visibility,
 					createdBy: structuredClone(record.createdBy),
 					...(record.deleteOwed === undefined ? {} : { hasDeleteOwed: true }),
+				});
+			}
+			return found;
+		},
+		async listUnattributedSandboxes({ states, includeMoving = false, movingTo }) {
+			if (states.length === 0) return [];
+			const wanted = new Set<string>(states);
+			const found: UnattributedSandbox[] = [];
+			for (const { record } of sandboxes.entries()) {
+				if (!wanted.has(record.state)) continue;
+				if (movingTo !== undefined) {
+					if (record.moving?.to === movingTo) found.push({ id: record.id, movingTo });
+					continue;
+				}
+				if (record.hostId !== undefined && !(includeMoving && record.moving !== undefined)) continue;
+				found.push({
+					id: record.id,
+					...(record.moving?.to === undefined ? {} : { movingTo: record.moving.to }),
 				});
 			}
 			return found;

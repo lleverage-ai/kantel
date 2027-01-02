@@ -16,7 +16,7 @@ import { errorCauseOf, inErrorFor } from "../error-causes.ts";
 import type { Events } from "../events.ts";
 import type { Idempotency } from "../idempotency.ts";
 import { portsAfter } from "../ports-kept.ts";
-import { LISTED_STATES, type SandboxRecords } from "../sandbox-records.ts";
+import type { SandboxRecords } from "../sandbox-records.ts";
 import type { SnapshotBytes } from "../snapshots/snapshot-bytes.ts";
 import {
 	type ComputeStore,
@@ -505,28 +505,38 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 	 * A lookup or write that fails fails the revocation, its host revoked already, and leaves the rest to the sweep.
 	 */
 	async function strandOn(hostId: string): Promise<void> {
-		const unattributed =
-			backend.scheduler === undefined
-				? []
-				: (await store.sandboxes.list({ state: "starting" })).filter(
-						(sandbox) => sandbox.hostId === undefined || sandbox.moving !== undefined,
-					);
-		const placedHere: StoredSandbox[] = [];
-		for (const sandbox of unattributed) {
-			if (sandbox.moving?.to === hostId || (await backend.scheduler?.placedOn(sandbox.id)) === hostId)
-				placedHere.push(sandbox);
+		const placedHere = new Set<string>();
+		const { scheduler } = backend;
+		if (scheduler !== undefined) {
+			if ("placedIdsOn" in scheduler && scheduler.placedIdsOn !== undefined) {
+				const [occupied, moving] = await Promise.all([
+					scheduler.placedIdsOn(hostId),
+					store.listUnattributedSandboxes({ states: ["starting"], movingTo: hostId }),
+				]);
+				for (const id of occupied) placedHere.add(id);
+				for (const { id } of moving) placedHere.add(id);
+			} else {
+				const unattributed = await store.listUnattributedSandboxes({
+					states: ["starting"],
+					includeMoving: true,
+				});
+				for (const sandbox of unattributed) {
+					if (sandbox.movingTo === hostId || (await scheduler.placedOn(sandbox.id)) === hostId) {
+						placedHere.add(sandbox.id);
+					}
+				}
+			}
 		}
-		for (const sandbox of [...(await store.sandboxes.list({ hostId }, { state: LISTED_STATES })), ...placedHere]) {
+		const onHost = await store.listHostConnectionSandboxes(hostId);
+		const ids = [...new Set([...onHost.map((sandbox) => sandbox.id), ...placedHere])];
+		for (const id of ids) {
 			// From whatever it is when written, not as listed: a boot or stop that lands in between is still caught.
 			const strand = (current: StoredSandbox): StoredSandbox | undefined => {
 				// A move under way stays as it is, for its gateway or the sweep to settle: its outcome (a copy running on
 				// another host, perhaps) is known only from its hosts, and settlement allows for its source being revoked.
 				if (current.moving !== undefined && (current.state === "starting" || current.state === "running")) {
 					// Either of its hosts revoked: kept, so whichever it ends up on, that is published (`restoreMove`, `boot`).
-					if (
-						(current.hostId !== hostId && !placedHere.includes(sandbox)) ||
-						current.strandedOn?.includes(hostId) === true
-					)
+					if ((current.hostId !== hostId && !placedHere.has(id)) || current.strandedOn?.includes(hostId) === true)
 						return undefined;
 					return { ...current, strandedOn: [...(current.strandedOn ?? []), hostId] };
 				}
@@ -558,7 +568,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 					? []
 					: [{ type: "sandbox.error", data: { previousState: was.state, reason: written.reason } }],
 			);
-			await store.sandboxes.update(sandbox.id, strand, undefined, says);
+			await store.sandboxes.update(id, strand, undefined, says);
 		}
 	}
 

@@ -19,6 +19,7 @@ import {
 	type SetUpSandbox,
 	type StoredSandbox,
 	UNDELETED_SANDBOX_STATES,
+	type UnattributedSandbox,
 } from "./sandboxes.ts";
 import {
 	type Bound,
@@ -360,6 +361,38 @@ export function sqlSandboxes(driver: SqlDriver): SandboxesStore {
 				const parsed = withoutNulls(parse<SeenSandbox>(row));
 				const hasDeleteOwed = row.has_delete_owed === true || row.has_delete_owed === 1 || row.has_delete_owed === "1";
 				found.push(hasDeleteOwed ? { ...parsed, hasDeleteOwed: true } : parsed);
+			}
+			return found;
+		},
+		async listUnattributedSandboxes({ states, includeMoving = false, movingTo }) {
+			if (states.length === 0) return [];
+			const distinct = [...new Set(states)];
+			const stateList = distinct.map((state) => `'${state}'`).join(", ");
+			const hostField = textField(postgres, "hostId");
+			const movingExpr = postgres ? "(compute_api_jsonb(data) -> 'moving')" : "json_extract(data, '$.moving')";
+			const movingToExpr = postgres
+				? "(compute_api_jsonb(data) -> 'moving' ->> 'to')"
+				: "json_extract(data, '$.moving.to')";
+			const params: SqlValue[] = [];
+			let extra: string;
+			if (movingTo !== undefined) {
+				extra = `${movingToExpr} = ?`;
+				params.push(movingTo);
+			} else if (includeMoving) {
+				extra = `(${hostField} IS NULL OR ${movingExpr} IS NOT NULL)`;
+			} else {
+				extra = `${hostField} IS NULL`;
+			}
+			const selectCols = includeMoving || movingTo !== undefined ? `id, ${movingToExpr} AS moving_to` : "id";
+			const rows = await driver.query(
+				`SELECT ${selectCols} FROM compute_api_records WHERE kind = 'sandboxes' AND ${stateIs} IN (${stateList}) AND ${extra}`,
+				params,
+			);
+			const found: UnattributedSandbox[] = [];
+			for (const row of rows) {
+				const id = String(row.id);
+				const target = typeof row.moving_to === "string" ? row.moving_to : undefined;
+				found.push(target === undefined ? { id } : { id, movingTo: target });
 			}
 			return found;
 		},
