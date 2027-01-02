@@ -6,8 +6,9 @@
  *
  * - **Uploads.** The router's proxy reads a request's whole body before sending it on (`proxyHttp`), so a body is at
  *   most `PORT_BODY_LIMIT` (413 past it, declared or counted), and at most `PORT_UPLOADS` are read at once (503, with
- *   `Retry-After`, past that or past its account's part of them). A body is read only once the router has let the request in, and its place is held until
- *   its reading has ended and the proxy has sent it or given up (a timed-out proxy cancels it and sends nothing).
+ *   `Retry-After`, past that or past its account's part of them). A body is read only once the router has let the
+ *   request in, and its place is held until its reading has ended and the proxy has sent it or given up (a timed-out
+ *   proxy cancels it and sends nothing).
  * - **Answers.** Host frames arrive as fast as the sandbox sends them, with no backpressure to the host, and the proxy
  *   queues them for the client. They are taken off that queue as they come and held here, counted: once a client has
  *   fallen `PORT_ANSWER_QUEUE_LIMIT` bytes behind, or there is no more room in what all answers may hold together
@@ -112,9 +113,9 @@ export function createPortServing<Way = void>(
 /**
  * The request with a body read only as the router's proxy asks for it, so nothing is read for a request the router
  * refuses first (a name nobody exposed, a wrong token). Its first read takes a place from its account's `places`
- * (refused, with a 503, when there is none for it), every read is counted against `limit` (past it, a 413), and the place is held until both the body's
- * reading has ended (read to the end, failed, or cancelled) and the request is `settled`: the proxy holds what it
- * read until it has sent it or given up. `settled` cancels a body still unread.
+ * (refused, with a 503, when there is none for it), every read is counted against `limit` (past it, a 413), and the
+ * place is held until both the body's reading has ended (read to the end, failed, or cancelled) and the request is
+ * `settled`: the proxy holds what it read until it has sent it or given up. `settled` cancels a body still unread.
  */
 function gatedBody(
 	request: Request,

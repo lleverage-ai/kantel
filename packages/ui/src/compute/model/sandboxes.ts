@@ -384,7 +384,8 @@ export const movingPollMs = (source: Pick<SandboxesSource, "watch">): number =>
 /**
  * How long a page showing `sandboxes` waits before it reads them again: `movingMs` while any is between states, else
  * `HOST_CHECK_POLL_MS` while any runs or has its host away, else `FOLLOWED_POLL_MS`, as one may have been made or
- * resumed with nothing here told of it. A page frozen at one time (`frozen`, a story's) waits for the first alone. While the live feed is alive, `readOnTimer` leaves most of these out.
+ * resumed with nothing here told of it. A page frozen at one time (`frozen`, a story's) waits for the first alone.
+ * While the live feed is alive, `readOnTimer` leaves most of these out.
  */
 export function sandboxesPollMs(
 	sandboxes: readonly Pick<Sandbox, "state" | "hostUnreachable">[],

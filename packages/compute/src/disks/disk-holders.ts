@@ -22,11 +22,11 @@
  *   the asker (`memoryRestoresOn`), of a snapshot still in use, in the asker's pool, with the digest most of them have.
  * - `snapshot`: a saved snapshot (`snapshots/<id>/` on a host), its ID the host's snapshot ID (a ref's, `{hostId}/{id}`,
  *   or the whole of one naming no host), a version for each of its block-mapped files: `disk` and `memory`, and the
- *   files on its machine's drives (`sticky<k>`, `bundle<i>`), which a copy fetches before its memory. Its record is the snapshot's (`StoredSnapshot`, by its ID alone or a ref naming one of its holders and the ID): a
- *   host holds a version only of a saved snapshot
- *   the catalogue has, of an account whose data it may have, and is offered it only in the snapshot's pool, of its
- *   architecture. Each holder carries the map digest its host reported. Synced wherever there is a grant key (sticky
- *   disks or templates on): its hosts fetch it from each other over the same mesh.
+ *   files on its machine's drives (`sticky<k>`, `bundle<i>`), which a copy fetches before its memory. Its record is the
+ *   snapshot's (`StoredSnapshot`, by its ID alone or a ref naming one of its holders and the ID): a host holds a
+ *   version only of a saved snapshot the catalogue has, of an account whose data it may have, and is offered it only in
+ *   the snapshot's pool, of its architecture. Each holder carries the map digest its host reported. Synced wherever
+ *   there is a grant key (sticky disks or templates on): its hosts fetch it from each other over the same mesh.
  *
  * Put together here from its parts: `disk-grant-keys.ts` (the key grants are signed with), `disk-locate.ts` (`disk.locate`),
  * `disk-holdings.ts` (hosts' reports, `holdings-report.ts`, reconciled by the rules in `holdings-outcomes.ts`) with

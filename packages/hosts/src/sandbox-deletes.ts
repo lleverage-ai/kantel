@@ -151,11 +151,12 @@ export function createSandboxDeletes({
 
 	/**
 	 * Deletes a sandbox on its host, and forgets its placement, only as placed where it was deleted: what a deleted
-	 * event left of it elsewhere meanwhile stays, and so does a placement made on that host since (a late copy, fenced there, `fenceOrphan`). Its host's word that it deleted it
-	 * ends it for that placement. Its word that it had none ends it only while the placement is as it was read: a
-	 * create (or fork) not answered yet may make it on its host after that word, and its answer, recorded on the
-	 * placement meanwhile (`settleAdmitted`), means it is there now, so the host is asked again (LLE-19700). An answer
-	 * that comes after the placement went is fenced on its host instead, so its fence deletes it.
+	 * event left of it elsewhere meanwhile stays, and so does a placement made on that host since (a late copy, fenced
+	 * there, `fenceOrphan`). Its host's word that it deleted it ends it for that placement. Its word that it had none
+	 * ends it only while the placement is as it was read: a create (or fork) not answered yet may make it on its host
+	 * after that word, and its answer, recorded on the placement meanwhile (`settleAdmitted`), means it is there now,
+	 * so the host is asked again (LLE-19700). An answer that comes after the placement went is fenced on its host
+	 * instead, so its fence deletes it.
 	 */
 	async function deletePlaced(asked: AskedOfHost, placed: PlacementRecord, host: HostRecord): Promise<void> {
 		const { sandboxId } = placed;
