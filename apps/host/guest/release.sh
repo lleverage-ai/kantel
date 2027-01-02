@@ -28,6 +28,9 @@
 # redistributed, so such a build is never published: BUILD records the browser, and --publish refuses anything but
 # debian, the default.
 #
+# The isolate runtime has Kantel's build of V8, with its heap sandbox. KANTEL_V8_SANDBOX=0 builds it with rusty_v8's own
+# instead, to try something: BUILD records which, and --publish refuses one without.
+#
 # Needs Docker, Go, bun, gzip, git, curl, jq and debugfs (e2fsprogs), and what guest/isolate-runtime.sh needs. About
 # 15 minutes for amd64 on 48 cores from cold; each architecture's images are about 1 GB gzipped. Each asset has to stay under GitHub's 2 GiB limit per
 # release asset; the script checks.
@@ -38,8 +41,14 @@ TAG=${2:?usage: release.sh <out-dir> <tag> [--publish]}
 PUBLISH=${3:-}
 ARCHES=${ARCHES:-amd64 arm64}
 BROWSER=${KANTEL_BROWSER:-debian}
+export KANTEL_V8_SANDBOX="${KANTEL_V8_SANDBOX:-1}"
 case "$TAG" in host-images-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*) ;; *) echo "tag: host-images-<yyyymmdd>[.<n>]" >&2; exit 2 ;; esac
 case "$BROWSER" in debian | cft) ;; *) echo "KANTEL_BROWSER is debian or cft, not $BROWSER" >&2; exit 2 ;; esac
+case "$KANTEL_V8_SANDBOX" in 0 | 1) ;; *) echo "KANTEL_V8_SANDBOX is 0 or 1, not $KANTEL_V8_SANDBOX" >&2; exit 2 ;; esac
+if [ "$PUBLISH" = --publish ] && [ "$KANTEL_V8_SANDBOX" != 1 ]; then
+	echo "KANTEL_V8_SANDBOX=0: only an isolate runtime with V8's heap sandbox is published" >&2
+	exit 1
+fi
 if [ "$PUBLISH" = --publish ] && [ "$BROWSER" != debian ]; then
 	echo "KANTEL_BROWSER=$BROWSER: only Debian's Chromium is published; Chrome for Testing may not be redistributed" >&2
 	exit 1
@@ -56,7 +65,8 @@ tree=$(git -C "$MODULE" rev-parse HEAD:apps/host)
 build="tag=$TAG
 arches=$ARCHES
 tree=$tree
-browser=$BROWSER"
+browser=$BROWSER
+v8_sandbox=$KANTEL_V8_SANDBOX"
 
 if [ "$PUBLISH" = --publish ] && [ "$tree" != dirty ] && [ -f "$OUT/BUILD" ] && [ "$(cat "$OUT/BUILD")" = "$build" ]; then
 	echo "publishing the build already in $OUT (apps/host tree $tree)"
@@ -74,6 +84,17 @@ else
 		# without KVM runs it natively (isolateRuntime "native").
 		cp "$MODULE/dist/kantel-isolate-$arch" "$OUT/kantel-isolate-$arch"
 		tar -C "$MODULE/dist/isolate-assets-$arch" --owner=0 --group=0 --numeric-owner -cf - . | gzip -n -6 >"$OUT/isolate-assets-$arch.tar.gz"
+	done
+	# Each isolate runtime is the build asked for, by its own word. Only one built here for another architecture than this
+	# machine's may have none, as it may not run here: it is known by how it was built. One given ready made
+	# (KANTEL_ISOLATE_BINARY) is whatever it was, so it has to say.
+	case "$(uname -m)" in x86_64) here=amd64 ;; aarch64 | arm64) here=arm64 ;; *) here= ;; esac
+	for arch in $ARCHES; do
+		says=$("$OUT/kantel-isolate-$arch" version 2>/dev/null | jq -r .v8Sandbox 2>/dev/null) || says=
+		case "$KANTEL_V8_SANDBOX/$says" in 1/true | 0/false) continue ;; esac
+		if [ -z "$says" ] && [ "$arch" != "$here" ] && [ -z "${KANTEL_ISOLATE_BINARY:-}" ]; then continue; fi
+		echo "$OUT/kantel-isolate-$arch says v8Sandbox: ${says:-nothing}, and KANTEL_V8_SANDBOX is $KANTEL_V8_SANDBOX" >&2
+		exit 1
 	done
 	# Each sandbox image holds the browser asked for, read from the image itself: Chrome for Testing is in
 	# /opt/chrome-for-testing, and only a cft build may have it.
@@ -120,6 +141,7 @@ set -- "$@" SHA256SUMS
 [ "$PUBLISH" = --publish ] || { echo "built in $OUT; publish with: $0 $OUT $TAG --publish"; exit 0; }
 # Never a build of another browser, whatever made it (the check above stops one being made here).
 grep -qx "browser=debian" "$OUT/BUILD" || { echo "$OUT/BUILD isn't a build of Debian's Chromium; it can't be published" >&2; exit 1; }
+grep -qx "v8_sandbox=1" "$OUT/BUILD" || { echo "$OUT/BUILD isn't a build with V8's heap sandbox; it can't be published" >&2; exit 1; }
 commit=$(git -C "$MODULE" rev-parse HEAD)
 git -C "$MODULE" branch -r --contains "$commit" | grep -q . || { echo "commit $commit isn't on origin" >&2; exit 1; }
 # arm64 is published only once boot-check-arm64.sh has passed on this very build (a new build removes its log).
