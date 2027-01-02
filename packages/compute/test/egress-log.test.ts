@@ -758,6 +758,35 @@ describe.each([nodeSqliteDatabase, pgliteDatabase])("what a page of the log read
 		}
 		if (driver.dialect === "sqlite")
 			expect(using("compute_api_records_egress_by_sandbox_at")[0]).toContain("USING COVERING INDEX");
+
+		// Account-wide newest-first pages (first page, cursor page, and SQL-filtered page) seek by `egress_by_account_at`.
+		asked.length = 0;
+		const firstAccount = await reads.accountEntries("acc_a", { limit: 50 });
+		expect(firstAccount).toHaveLength(50);
+		const lastAccount = firstAccount.at(-1)!;
+		await reads.accountEntries("acc_a", { after: { at: lastAccount.at, seq: lastAccount.seq }, limit: 50 });
+		await reads.accountEntries("acc_a", {
+			after: { at: lastAccount.at, seq: lastAccount.seq },
+			limit: 50,
+			filter: { decision: "denied", swapped: true },
+		});
+		const accountPlans = await Promise.all(
+			[...new Map(asked.map((each) => [each.sql, each])).values()].map(async ({ sql, params }) => {
+				const rows = await driver.query(
+					driver.dialect === "postgres" ? `EXPLAIN (ANALYZE, FORMAT TEXT) ${sql}` : `EXPLAIN QUERY PLAN ${sql}`,
+					params,
+				);
+				return rows.map((row) => String(row.detail ?? row["QUERY PLAN"])).join("\n");
+			}),
+		);
+		expect(accountPlans).toHaveLength(3);
+		for (const plan of accountPlans) {
+			expect(plan).toContain("compute_api_records_egress_by_account_at");
+			expect(plan).not.toContain("Seq Scan on compute_api_records");
+			expect(plan).not.toContain("SCAN compute_api_records\n");
+			expect(plan).not.toContain("TEMP B-TREE");
+			expect(plan).not.toContain("Sort  ");
+		}
 	});
 });
 
@@ -847,15 +876,10 @@ it("trims the logs of a write that failed too, as it may have landed with its an
 	expect(trimmed).toEqual([sbxAnn.id, sbxBob.id]);
 });
 
-it("captures arrivals before sandbox discovery on initial GET /egress, overlaps cursor lookup on later pages, and checks caller standing once", async () => {
+it("captures arrivals before reading the account page, skips sandboxesSeen when entries are readable, and checks caller standing once", async () => {
 	const { store, asked } = await sqlStore(nodeSqliteDatabase);
 	const order: string[] = [];
-	let releaseSeqOf: (() => void) | undefined;
-	const seqOfWaiting = new Promise<void>((resolve) => {
-		releaseSeqOf = resolve;
-	});
-	let seqOfPending = false;
-	let sandboxesSeenDuringSeqOf = false;
+	let sandboxesSeenCalls = 0;
 	const wrapped: ComputeStore = {
 		...store,
 		egressReads: {
@@ -866,17 +890,13 @@ it("captures arrivals before sandbox discovery on initial GET /egress, overlaps 
 				order.push("arrivals:end");
 				return result;
 			},
-		},
-		async seqOf(kind, id, of) {
-			seqOfPending = true;
-			await seqOfWaiting;
-			seqOfPending = false;
-			return store.seqOf(kind, id, of);
+			async accountEntries(accountId, options) {
+				order.push("accountEntries");
+				return store.egressReads.accountEntries(accountId, options);
+			},
 		},
 		async sandboxesSeen(accountId) {
-			order.push("sandboxesSeen");
-			if (seqOfPending) sandboxesSeenDuringSeqOf = true;
-			releaseSeqOf?.();
+			sandboxesSeenCalls += 1;
 			return store.sandboxesSeen(accountId);
 		},
 	};
@@ -899,13 +919,160 @@ it("captures arrivals before sandbox discovery on initial GET /egress, overlaps 
 	asked.length = 0;
 	order.length = 0;
 	const first = await tom.listEgress({ account: org.id, limit: 1 });
-	// Follow boundary is captured before readable sandboxes are discovered.
-	expect(order).toEqual(["arrivals:start", "arrivals:end", "sandboxesSeen"]);
-	// Caller's own standing is checked once by `actingAccount`, not repeated inside `readableIn`.
+	// Follow boundary is captured before the account page is read, without discovering all account sandboxes.
+	expect(order).toEqual(["arrivals:start", "arrivals:end", "accountEntries"]);
+	expect(sandboxesSeenCalls).toBe(0);
+	// Caller's own standing is checked once by `actingAccount`, not repeated inside `readableOf`.
 	const memberReads = asked.filter(({ params }) => params.includes(`${org.id}:usr_tom`));
 	expect(memberReads).toHaveLength(1);
-	// Cursor-based pages overlap cursor resolution (`seqOf`) with sandbox discovery (`sandboxesSeen`).
+	// Cursor-based pages also avoid `sandboxesSeen`.
 	expect(first.nextCursor).toBeDefined();
-	await tom.listEgress({ account: org.id, limit: 1, cursor: first.nextCursor });
-	expect(sandboxesSeenDuringSeqOf).toBe(true);
+	const second = await tom.listEgress({ account: org.id, limit: 1, cursor: first.nextCursor });
+	expect(second.items).toHaveLength(1);
+	expect(sandboxesSeenCalls).toBe(0);
 });
+
+it("falls back when a member sees few entries, without leaking other members' entries in cursors", async () => {
+	const { store } = await sqlStore(nodeSqliteDatabase);
+	let sandboxesSeenCalls = 0;
+	const readBatches: number[] = [];
+	const wrapped: ComputeStore = {
+		...store,
+		async sandboxesSeen(accountId) {
+			sandboxesSeenCalls += 1;
+			return store.sandboxesSeen(accountId);
+		},
+		async sandboxesRead(ids) {
+			readBatches.push(ids.length);
+			return store.sandboxesRead(ids);
+		},
+	};
+	const api = createComputeApi({
+		store: wrapped,
+		backend: createStubBackend(),
+		authenticatePerson: async (request) => PEOPLE[request.headers.get("authorization")?.slice(7) ?? ""],
+		fetch: async () => new Response(null, { status: 204 }),
+	});
+	closers.push(() => api.close());
+	const client = (token: string) =>
+		createKantelClient({
+			baseUrl: "http://compute.test/v1",
+			token,
+			fetch: async (input, init) => (await api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
+		});
+	const tom = client("tom-token");
+	const bob = client("bob-token");
+	const org = await tom.createOrganisation({ name: "SparseOrg" });
+	await bob.joinOrganisation({ code: (await tom.createInvite(org.id, { role: "member" })).code ?? "" });
+
+	const tomsPrivate = await tom.createSandbox({ account: org.id, name: "tom-priv", visibility: "private", wait: true });
+	const bobsPrivate = await bob.createSandbox({ account: org.id, name: "bob-priv", visibility: "private", wait: true });
+	// Idle org sandboxes that should never be loaded on a normal page.
+	for (let i = 0; i < 15; i++) {
+		await tom.createSandbox({ account: org.id, name: `idle-${i}`, visibility: "organisation", wait: true });
+	}
+	// Bob's entries are older than 150 of Tom's private entries.
+	await api.service.recordEgress(
+		STUB_HOST_ID,
+		Array.from({ length: 12 }, (_, n) => reported(bobsPrivate.id, 100 + n)),
+	);
+	await api.service.recordEgress(
+		STUB_HOST_ID,
+		Array.from({ length: 150 }, (_, n) => reported(tomsPrivate.id, 10_000 + n)),
+	);
+	await api.service.idle();
+
+	// Tom sees all 150 recent entries -> no `sandboxesSeen`, `sandboxesRead` receives only the 1 sandbox on the page.
+	sandboxesSeenCalls = 0;
+	readBatches.length = 0;
+	const tomPage = await tom.listEgress({ account: org.id, limit: 20 });
+	expect(tomPage.items).toHaveLength(20);
+	expect(sandboxesSeenCalls).toBe(0);
+	expect(readBatches).toEqual([1]);
+
+	// Bob sees none of the 150 newest entries -> falls back cleanly, returns Bob's own entries and cursor.
+	sandboxesSeenCalls = 0;
+	const bobFirst = await bob.listEgress({ account: org.id, limit: 5 });
+	expect(sandboxesSeenCalls).toBe(1);
+	expect(bobFirst.items).toHaveLength(5);
+	expect(bobFirst.items.every((item) => item.sandboxId === bobsPrivate.id)).toBe(true);
+	expect(bobFirst.nextCursor).toBeDefined();
+	expect(atob(bobFirst.nextCursor!)).toContain(bobFirst.items.at(-1)!.id);
+	const bobAll = await wholeLog(bob, { account: org.id, limit: 5 });
+	expect(bobAll).toHaveLength(12);
+	expect(bobAll.every((item) => item.sandboxId === bobsPrivate.id)).toBe(true);
+});
+
+describe.each([nodeSqliteDatabase, pgliteDatabase])(
+	"account egress paging stays correct with either or neither index on $name",
+	sqlTimeout,
+	(kind) => {
+		it("returns the same pages with both, either, or neither egress-at index present", async () => {
+			const { store, driver } = await sqlStore(kind);
+			const api = createComputeApi({
+				store,
+				backend: createStubBackend(),
+				authenticatePerson: async (request) => PEOPLE[request.headers.get("authorization")?.slice(7) ?? ""],
+				fetch: async () => new Response(null, { status: 204 }),
+			});
+			closers.push(() => api.close());
+			const client = (token: string) =>
+				createKantelClient({
+					baseUrl: "http://compute.test/v1",
+					token,
+					fetch: async (input, init) =>
+						(await api.fetch(new Request(input, init))) ?? new Response(null, { status: 404 }),
+				});
+			const tom = client("tom-token");
+			const bob = client("bob-token");
+			const org = await tom.createOrganisation({ name: "IndexStates" });
+			await bob.joinOrganisation({ code: (await tom.createInvite(org.id, { role: "member" })).code ?? "" });
+			const shared = await tom.createSandbox({
+				account: org.id,
+				name: "shared",
+				visibility: "organisation",
+				wait: true,
+			});
+			const toms = await tom.createSandbox({ account: org.id, name: "toms", visibility: "private", wait: true });
+			const bobs = await bob.createSandbox({ account: org.id, name: "bobs", visibility: "private", wait: true });
+
+			await api.service.recordEgress(STUB_HOST_ID, [
+				...Array.from({ length: 10 }, (_, n) => reported(bobs.id, 100 + n, { allowed: n % 2 === 0 })),
+				...Array.from({ length: 20 }, (_, n) => reported(toms.id, 500 + n, { allowed: n % 3 !== 0 })),
+				...Array.from({ length: 15 }, (_, n) =>
+					reported(shared.id, 505 + n * 2, { swapped: n % 4 === 0 ? ["K"] : [] }),
+				),
+			]);
+			await api.service.idle();
+
+			const snapshot = async () => ({
+				tomAll: (await wholeLog(tom, { account: org.id, limit: 7 })).map(({ id }) => id),
+				tomDenied: (await wholeLog(tom, { account: org.id, limit: 4, decision: "denied" })).map(({ id }) => id),
+				tomSwapped: (await wholeLog(tom, { account: org.id, limit: 4, swapped: true })).map(({ id }) => id),
+				bobAll: (await wholeLog(bob, { account: org.id, limit: 6 })).map(({ id }) => id),
+			});
+
+			const both = await snapshot();
+			expect(both.tomAll).toHaveLength(35);
+			expect(both.bobAll).toHaveLength(25);
+			expect(both.tomDenied.length).toBeGreaterThan(0);
+			expect(both.tomSwapped.length).toBeGreaterThan(0);
+
+			// Only `egress_by_sandbox_at` present
+			await driver.query("DROP INDEX compute_api_records_egress_by_account_at");
+			expect(await snapshot()).toEqual(both);
+
+			// Neither index present
+			await driver.query("DROP INDEX compute_api_records_egress_by_sandbox_at");
+			expect(await snapshot()).toEqual(both);
+
+			// Only `egress_by_account_at` present
+			const accountIdx =
+				driver.dialect === "postgres"
+					? "CREATE INDEX compute_api_records_egress_by_account_at ON compute_api_records ((compute_api_jsonb(data) ->> 'accountId'), ((compute_api_jsonb(data) ->> 'at')::double precision) DESC, seq DESC) WHERE kind = 'egress'"
+					: "CREATE INDEX compute_api_records_egress_by_account_at ON compute_api_records (kind, json_extract(data, '$.accountId'), json_extract(data, '$.at') DESC, seq DESC) WHERE kind = 'egress'";
+			await driver.query(accountIdx);
+			expect(await snapshot()).toEqual(both);
+		});
+	},
+);

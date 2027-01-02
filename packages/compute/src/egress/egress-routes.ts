@@ -10,7 +10,14 @@ import type { SandboxRecords } from "../sandbox-records.ts";
 import type { ComputeStore, StoredEgressEntry } from "../store.ts";
 import { notFound, unique } from "../util.ts";
 import type { Egress } from "./egress.ts";
-import { EGRESS_LOOKED_THROUGH, egressPage, egressWanted, encodeArrivals, parseArrivals } from "./egress-log.ts";
+import {
+	EGRESS_LOOKED_THROUGH,
+	egressAccountPage,
+	egressPage,
+	egressWanted,
+	encodeArrivals,
+	parseArrivals,
+} from "./egress-log.ts";
 
 type EgressRoutes = "listEgress" | "getSandboxEgress" | "putSandboxGrants";
 
@@ -69,23 +76,35 @@ export function createEgressHandlers(
 				const items = entries.filter((entry) => readable.has(entry.sandboxId)).sort((a, b) => b.at - a.at);
 				return { items: answer(items, readable), followCursor: encodeArrivals(arrived.last) };
 			}
-			// Capture the follow boundary before discovering sandboxes so a sandbox created and logging right after
-			// discovery can't sit outside the page yet behind `followCursor`. Cursor-based pages have no follow
-			// boundary, so cursor lookup and sandbox discovery run concurrently.
+			// Capture the follow boundary before reading the page so a sandbox created and logging right after
+			// can't sit outside the page yet behind `followCursor`.
 			const arrivals = query.cursor === undefined ? await store.egressReads.arrivals(followed) : undefined;
-			const [{ size, after }, readable] = await Promise.all([
-				parseNewestCursor(query.limit, query.cursor, (id) => store.seqOf("egress", id, { accountId })),
-				one === undefined
-					? readableIn(principal, accountId, "account:read", acting)
-					: Promise.resolve(new Map([[one.id, one]])),
-			]);
+			const { size, after } = await parseNewestCursor(query.limit, query.cursor, (id) =>
+				store.seqOf("egress", id, { accountId }),
+			);
 			const filter =
 				query.decision !== undefined || query.swapped !== undefined
 					? { decision: query.decision, swapped: query.swapped }
 					: undefined;
-			const page = await egressPage(store.egressReads, [...readable.keys()], { size, after, wanted, filter });
+			if (one !== undefined) {
+				const readable = new Map([[one.id, one]]);
+				const page = await egressPage(store.egressReads, [one.id], { size, after, wanted, filter });
+				return {
+					items: answer(page.items, readable),
+					...(page.next === undefined ? {} : { nextCursor: encodeNewestCursor(page.next) }),
+					...(arrivals === undefined ? {} : { followCursor: encodeArrivals(arrivals) }),
+				};
+			}
+			const page = await egressAccountPage(store.egressReads, accountId, {
+				size,
+				after,
+				wanted,
+				filter,
+				readableOf: (sandboxIds) => readableOf(principal, sandboxIds, "account:read", acting),
+				fallback: () => readableIn(principal, accountId, "account:read", acting),
+			});
 			return {
-				items: answer(page.items, readable),
+				items: answer(page.items, page.sandboxes),
 				...(page.next === undefined ? {} : { nextCursor: encodeNewestCursor(page.next) }),
 				...(arrivals === undefined ? {} : { followCursor: encodeArrivals(arrivals) }),
 			};

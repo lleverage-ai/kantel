@@ -82,7 +82,13 @@ export {
 	type StoredDiskHolder,
 	type StoredDiskReport,
 } from "./store/disk-holders.ts";
-export type { EgressEntryFilter, EgressReads, EgressWrites, StoredEgressEntry } from "./store/egress.ts";
+export type {
+	AccountEgressRow,
+	EgressEntryFilter,
+	EgressReads,
+	EgressWrites,
+	StoredEgressEntry,
+} from "./store/egress.ts";
 export {
 	type EnvironmentSigning,
 	environmentNameKey,
