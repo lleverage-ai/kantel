@@ -110,7 +110,7 @@ export function StickyDisksPage({
 
 	return (
 		<div className={computePage}>
-			<SettingsPageHeader title="Disks" actions={empty ? undefined : newDisk} narrow={narrow} />
+			<SettingsPageHeader title="Disks" actions={empty ? undefined : newDisk} />
 			{notice === undefined ? null : (
 				<Notice
 					level="info"

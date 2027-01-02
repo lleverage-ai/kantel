@@ -180,7 +180,7 @@ function General({
 
 	return (
 		<div className={computePage}>
-			<SettingsPageHeader title="General" narrow={narrow} />
+			<SettingsPageHeader title="General" />
 			{/* Its own section under a heading, as Members and Leave are, so the page reads as three blocks of one kind. */}
 			<section className="flex min-w-0 flex-col gap-2" aria-labelledby={`${headingId}-organisation`}>
 				<SectionHeading id={`${headingId}-organisation`} title="Organisation" />

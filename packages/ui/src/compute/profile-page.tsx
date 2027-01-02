@@ -65,7 +65,7 @@ export function ProfilePage({
 	const [deleting, setDeleting] = useState(false);
 	return (
 		<div className={computePage}>
-			<SettingsPageHeader title="Profile" narrow={narrow} />
+			<SettingsPageHeader title="Profile" />
 			<dl className="m-0 flex min-w-0 flex-col gap-4">
 				<Fact label="Name">{name}</Fact>
 				{email === undefined || email === "" ? null : <Fact label="Email">{email}</Fact>}

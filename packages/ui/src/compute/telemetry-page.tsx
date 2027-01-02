@@ -29,8 +29,6 @@ import { SettingsPageHeader } from "./settings-nav.tsx";
 export interface TelemetryPageProps {
 	readonly source: TelemetrySource;
 	readonly account: ComputeAccount;
-	/** A phone, inside Settings: the page's name is left to the selected link. */
-	readonly narrow?: boolean;
 	/** A fixed time, for stories. */
 	readonly now?: number;
 }
@@ -183,12 +181,12 @@ function changeOf(saved: TelemetrySettings, draft: Draft): TelemetryChange {
 	};
 }
 
-export function TelemetryPage({ source, account, now: fixedNow, narrow = false }: TelemetryPageProps) {
+export function TelemetryPage({ source, account, now: fixedNow }: TelemetryPageProps) {
 	const { state, reload } = useLoad(() => source.get(account.id), [source, account.id]);
 	const now = fixedNow ?? Date.now();
 	return (
 		<div className={computePage}>
-			<SettingsPageHeader title="OpenTelemetry" narrow={narrow} />
+			<SettingsPageHeader title="OpenTelemetry" />
 			{state.status === "error" ? (
 				<Notice
 					level="error"
