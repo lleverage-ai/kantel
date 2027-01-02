@@ -201,6 +201,9 @@ func (m *Manager) manifestsByAccount() (map[string][]string, error) {
 			return nil, err
 		}
 		for _, d := range dirs {
+			if !d.IsDir() {
+				continue
+			}
 			began := time.Now()
 			dir := filepath.Join(m.cfg.Root, kind, d.Name())
 			account := unknownAccount

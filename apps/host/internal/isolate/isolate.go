@@ -170,6 +170,9 @@ func New(cfg Config) (*Manager, error) {
 		return nil, err
 	}
 	for _, e := range sbs {
+		if !ownEntry(e) {
+			continue
+		}
 		dir := filepath.Join(root, "sandboxes", e.Name())
 		rec, err := readRecord(dir)
 		if err != nil {
@@ -197,13 +200,23 @@ func (m *Manager) making() (string, error) {
 	return dir, os.MkdirAll(dir, 0o700)
 }
 
+// ownEntry is whether e is a directory the host made: a symlink, a non-directory, or a name no valid ID has isn't the
+// host's to load, list or remove (matching microvm's startup ownership check).
+func ownEntry(e os.DirEntry) bool {
+	return e.IsDir() && validID(e.Name())
+}
+
 // removeUnrecorded deletes the sandboxes and snapshots with no record, before any is made: an earlier run ended as it
 // made one, before its record, the last of it written, or as it deleted one. None was ever answered, or is said to be
-// here, so nothing else would delete it, and a collection would keep the files it names for every account.
+// here, so nothing else would delete it, and a collection would keep the files it names for every account. Entries the
+// host didn't make (symlinks, non-directories, or non-ID names) are left alone.
 func removeUnrecorded(root string, log *slog.Logger) {
 	for _, kind := range []string{"sandboxes", "snapshots"} {
 		entries, _ := os.ReadDir(filepath.Join(root, kind))
 		for _, e := range entries {
+			if !ownEntry(e) {
+				continue
+			}
 			dir := filepath.Join(root, kind, e.Name())
 			if _, err := os.Lstat(filepath.Join(dir, "meta.json")); !errors.Is(err, fs.ErrNotExist) {
 				continue

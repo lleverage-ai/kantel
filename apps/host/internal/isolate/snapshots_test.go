@@ -215,3 +215,61 @@ func TestAStartClearsWhatAnEarlierRunLeftUnfinished(t *testing.T) {
 		t.Errorf("%d files are kept, not the whole snapshot's one", got)
 	}
 }
+
+// What the host didn't make in sandboxes/ or snapshots/ (symlinks, regular files, or directories whose names aren't
+// valid IDs) is left alone on startup, ignored when loading or listing, and doesn't break blob collection.
+func TestAStartLeavesWhatTheHostDidntMake(t *testing.T) {
+	c := newCollector(t)
+	c.create("iso_1", "")
+	c.run("iso_1", "write a.txt a")
+	c.save("iso_1", "snap_whole")
+	c.run("iso_1", "write a.txt orphan")
+	c.run("iso_1", "rm a.txt")
+	in := func(path ...string) string { return filepath.Join(append([]string{c.cfg.Root}, path...)...) }
+
+	// Foreign entries with no meta.json in sandboxes/ and snapshots/, plus a symlink to a real snapshot.
+	targetDir := t.TempDir()
+	c.must(os.WriteFile(filepath.Join(targetDir, "keep.txt"), []byte("keep"), 0o600))
+	c.must(os.Symlink(targetDir, in("sandboxes", "iso_link")))
+	c.must(os.Symlink(in("snapshots", "snap_whole"), in("snapshots", "snap_alias")))
+	c.must(os.Symlink(filepath.Join(targetDir, "missing"), in("snapshots", "snap_broken")))
+	c.must(os.WriteFile(in("sandboxes", "README.txt"), []byte("operator notes"), 0o600))
+	c.must(os.WriteFile(in("snapshots", "notes"), []byte("notes"), 0o600))
+	c.must(os.MkdirAll(in("sandboxes", "iso_1.bak"), 0o700))
+	c.must(os.WriteFile(in("sandboxes", "iso_1.bak", "copy.txt"), []byte("backup"), 0o600))
+	c.must(os.MkdirAll(in("snapshots", "snap_whole.bak"), 0o700))
+	// And a genuine unfinished host directory, which must still be removed.
+	c.must(os.MkdirAll(in("sandboxes", "iso_unfinished"), 0o700))
+	c.must(os.MkdirAll(in("snapshots", "snap_unfinished"), 0o700))
+
+	m := nativeManager(t, Config{Root: c.cfg.Root, Binary: os.Args[0], Assets: t.TempDir()})
+	for _, kept := range []string{
+		"sandboxes/iso_1",
+		"sandboxes/iso_link",
+		"sandboxes/README.txt",
+		"sandboxes/iso_1.bak",
+		"snapshots/snap_whole",
+		"snapshots/snap_alias",
+		"snapshots/snap_broken",
+		"snapshots/notes",
+		"snapshots/snap_whole.bak",
+	} {
+		if _, err := os.Lstat(in(kept)); err != nil {
+			t.Errorf("%s was removed or unreadable: %v", kept, err)
+		}
+	}
+	for _, gone := range []string{"sandboxes/iso_unfinished", "snapshots/snap_unfinished"} {
+		if _, err := os.Lstat(in(gone)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s was not removed: %v", gone, err)
+		}
+	}
+	// Listing snapshots does not follow snap_alias to duplicate snap_whole.
+	if snaps := m.snapshotsOf("iso_1"); len(snaps) != 1 {
+		t.Errorf("snapshotsOf = %d, want 1 (%+v)", len(snaps), snaps)
+	}
+	// Blob collection still succeeds and removes the orphaned blob despite regular files and broken symlinks.
+	m.collectBlobs()
+	if got := c.blobs("acct"); got != 1 {
+		t.Errorf("blobs kept = %d, want 1", got)
+	}
+}
