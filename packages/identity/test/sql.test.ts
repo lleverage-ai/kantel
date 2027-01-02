@@ -563,16 +563,16 @@ for (const kind of testDatabaseKinds()) {
 					projectIds: extra,
 					role: "viewer",
 				});
-				expect(statements).toBeLessThanOrEqual(5);
+				expect(statements).toBeLessThanOrEqual(4);
 
 				statements = 0;
 				const listed = await identity.listApiKeys(admin);
 				expect(listed.map((key) => key.id)).toContain(multi.key.id);
-				expect(statements).toBeLessThanOrEqual(5);
+				expect(statements).toBeLessThanOrEqual(4);
 
 				statements = 0;
 				await identity.revokeApiKey(admin, multi.key.id);
-				expect(statements).toBeLessThanOrEqual(5);
+				expect(statements).toBeLessThanOrEqual(4);
 
 				// Revoking a key or role cuts off the very next call immediately.
 				await identity.revokeApiKey(admin, orgKey.key.id);
