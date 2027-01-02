@@ -27,6 +27,7 @@ import { API_SERVER, createComputeFixtures, FIXTURE_NOW, LLEVERAGE } from "../fi
 import { SandboxStateLabel } from "../parts.tsx";
 import { SettingsFrame } from "../settings-nav.tsx";
 import { sampleTemplates } from "../templates/template-fixtures.ts";
+import { sandboxTimeline } from "./logs-timeline.ts";
 import {
 	hostOptions,
 	hostProblem,
@@ -57,7 +58,6 @@ import {
 	TYPE_FILTERS,
 } from "./sandbox-filters.ts";
 import { forkIsLeft, whyNoFork, whyNoForkFrom } from "./sandbox-fork.ts";
-import { sandboxTimeline } from "./sandbox-logs.tsx";
 import type { SandboxTab } from "./sandbox-page.tsx";
 import { shortId } from "./sandbox-row-cells.tsx";
 import { Failure, failureOf } from "./sandbox-row-failure.tsx";

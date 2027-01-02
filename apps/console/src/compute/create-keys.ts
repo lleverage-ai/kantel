@@ -1,7 +1,7 @@
 // The console's creates, each with an `Idempotency-Key`: one whose answer was lost on the way back is answered what it
 // made when the same form or button is tried again, rather than making a second. Only the last of each kind, and for a
-// while, so nothing on screen may promise it. A command's run has a key of its own, kept by the page that runs it
-// (`command-runs.ts` in @kantel/ui), which does.
+// while, so nothing on screen may promise it. A command's run has a key of its own, kept for as long as the console is
+// open (`command-runs.ts` in @kantel/ui), and its notice does promise it.
 
 import { KantelApiError, type KantelClient } from "@kantel/api/sdk";
 import { gotNoAnswer, newRequestKey } from "@kantel/ui";

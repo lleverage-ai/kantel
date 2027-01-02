@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { CommandLine, SandboxCommand } from "../compute-model.ts";
-import { folderOf, recentLines, startRun, TRIED_AGAIN_FOR_MS, type UnansweredRun } from "./command-runs.ts";
+import {
+	createCommandRuns,
+	folderOf,
+	RUN_BOX,
+	recentLines,
+	startRun,
+	TRIED_AGAIN_FOR_MS,
+	type UnansweredRun,
+} from "./command-runs.ts";
+import { commandRunsOf } from "./kept-command-runs.ts";
 
 const line: CommandLine = { command: "make deploy", cwd: "/home/user/app" };
 const commandOf = (from: CommandLine, startedAt = 0): SandboxCommand => ({
@@ -73,6 +82,64 @@ describe("a run whose answer was lost", () => {
 
 it("is refused, with nothing to find out, where Kantel says no at once", async () => {
 	expect(await startRun(gateway(answered(403)).start, line, undefined, 0)).toEqual({ refused: "Said so." });
+});
+
+describe("what someone typed and sent", () => {
+	const home = "/home/user";
+	/** Runs whose starts are answered by hand, in any order. */
+	function held() {
+		const sent: { readonly key: string; readonly answer: (how: SandboxCommand | Error) => void }[] = [];
+		const runs = createCommandRuns({
+			run: (_line, key) =>
+				new Promise((resolve, reject) => {
+					sent.push({ key, answer: (how) => (how instanceof Error ? reject(how) : resolve(how)) });
+				}),
+			stop: async () => ({ state: "killed" }),
+		});
+		return { runs, sent };
+	}
+
+	it("sends one run at a time, and empties the box of that one alone", async () => {
+		const { runs, sent } = held();
+		runs.type({ command: "make deploy", folder: "app" });
+		const first = runs.start(line, RUN_BOX, home);
+		await runs.start({ command: "ls", cwd: home }, "cmd_1", home);
+		expect(sent).toHaveLength(1);
+		sent[0]?.answer(commandOf(line));
+		await first;
+		expect(runs.typed()).toEqual({ command: "", folder: "app" });
+
+		const second = runs.start(line, "cmd_0", home);
+		runs.type({ command: "make dep" });
+		sent[1]?.answer(commandOf(line, 1));
+		await second;
+		expect(runs.typed().command).toBe("make dep");
+		expect(runs.state().starting).toBeUndefined();
+	});
+
+	it("sends a line whose first try was lost under the same key, whatever was pressed for it, until it is let go", async () => {
+		const { runs, sent } = held();
+		const go = async (pressed: string, how: SandboxCommand | Error) => {
+			const ended = runs.start(line, pressed, home);
+			sent.at(-1)?.answer(how);
+			await ended;
+		};
+		await go(RUN_BOX, noAnswer);
+		await go("cmd_9", noAnswer);
+		expect(runs.state().unanswered).toHaveLength(1);
+		expect(new Set(sent.map(({ key }) => key)).size).toBe(1);
+		runs.letGo(sent[0]?.key ?? "");
+		await go(RUN_BOX, commandOf(line));
+		expect(new Set(sent.map(({ key }) => key)).size).toBe(2);
+	});
+
+	it("is kept for each sandbox of a source, and goes with the source", () => {
+		const source = {};
+		commandRunsOf(source, "sbx_1").type({ command: "make dep" });
+		expect(commandRunsOf(source, "sbx_1").typed().command).toBe("make dep");
+		expect(commandRunsOf(source, "sbx_2").typed().command).toBe("");
+		expect(commandRunsOf({}, "sbx_1").typed().command).toBe("");
+	});
 });
 
 it("goes back through the last commands, newest first, each once for each folder", () => {

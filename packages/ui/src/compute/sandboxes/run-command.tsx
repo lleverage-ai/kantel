@@ -1,36 +1,32 @@
-// Run a command, over a sandbox's Logs: one command line and the folder it runs in, sent as Enter or Run is pressed. What
-// it prints is its row's, in the list under it, so this keeps only what is being typed. Each runs in a shell of its own, so
-// a `cd` in one says nothing of the next, and the folder is a field. There is no terminal here, and nothing to type into
-// one as it runs. Up in an empty field goes back through the last ones, each with the folder it ran in.
+// Run a command, over a sandbox's Logs: one command line and the folder it runs in, sent as Enter or Run is pressed.
+// What it prints is its row's, in the list under it, so this keeps only what is being typed. Each runs in a shell of
+// its own, so a `cd` in one says nothing of the next, and the folder is a field. There is no terminal here, and nothing
+// to type into one as it runs. Up in an empty field goes back through the last ones, each with the folder it ran in.
 
-import { type KeyboardEvent, useRef } from "react";
+import { type KeyboardEvent, useRef, useSyncExternalStore } from "react";
 import { Button } from "../../primitives/button.tsx";
 import { TextAreaField, TextField } from "../../primitives/controls.tsx";
 import { PlayIcon } from "../../primitives/lucide.tsx";
 import type { CommandLine } from "../compute-model.ts";
-import { folderOf } from "./command-runs.ts";
+import { type CommandRuns, folderOf } from "./command-runs.ts";
 
 /** As tall as a pasted script may make it, in rows, before it scrolls. */
 const MOST_ROWS = 8;
 
 export function RunCommand({
+	runs,
 	run,
-	draft,
-	onDraft,
 	available,
 	starting,
 	busy,
 	home,
-	folder,
-	onFolder,
 	recent,
 	narrow,
 }: {
-	/** Starts it, and is done once it has, or hasn't: why not is said by the page. */
-	run: (line: CommandLine) => Promise<unknown>;
-	/** What is typed. The page empties it once it has started, as it may from elsewhere on it. */
-	draft: string;
-	onDraft: (draft: string) => void;
+	/** Keeps what is typed, so that it outlasts this box, and empties it once the command has started. */
+	runs: Pick<CommandRuns, "typed" | "type" | "subscribe">;
+	/** Starts a command, and is done once it has started or hasn't. The list under the box says why it hasn't. */
+	run: (line: CommandLine) => Promise<void>;
 	/** One can be run now. What was typed while it could is kept until it can again, and shown meanwhile. */
 	available: boolean;
 	/** Its sandbox isn't up yet: a command waits for it. */
@@ -39,14 +35,15 @@ export function RunCommand({
 	busy: boolean;
 	/** The sandbox's home folder, where a command runs unless told otherwise. */
 	home: string;
-	/** The folder as typed, or undefined for `home`. The page's, which outlives this. */
-	folder: string | undefined;
-	onFolder: (folder: string | undefined) => void;
 	/** The last commands run in it, newest first. */
 	recent: readonly CommandLine[];
 	/** A phone. */
 	narrow: boolean;
 }) {
+	// Read here and not in the list around it: a key pressed then draws this box again, and not every row under it.
+	const { command: draft, folder } = useSyncExternalStore(runs.subscribe, runs.typed, runs.typed);
+	const onDraft = (command: string) => runs.type({ command });
+	const onFolder = (to: string | undefined) => runs.type({ folder: to });
 	const form = useRef<HTMLFormElement>(null);
 	const field = useRef<HTMLTextAreaElement>(null);
 	/** What Up has gone back through, as it was when it began, and the folder there was. None once anything is typed. */
@@ -71,8 +68,10 @@ export function RunCommand({
 		const at = Math.min(from.at + by, from.lines.length - 1);
 		const line = from.lines[at];
 		recalled.current = line === undefined ? undefined : { ...from, at };
-		onDraft(line?.command ?? "");
-		onFolder(line === undefined ? from.folder : line.cwd === home ? undefined : line.cwd);
+		runs.type({
+			command: line?.command ?? "",
+			folder: line === undefined ? from.folder : line.cwd === home ? undefined : line.cwd,
+		});
 		return true;
 	};
 	const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {

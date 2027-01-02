@@ -1,10 +1,14 @@
-// Starting a command from a sandbox's page, where Kantel's answer may be lost on the way back. One whose start wasn't
-// answered is kept with the key it was sent under, and every other try at it goes under that key, so what it started is
-// answered and it never runs twice. Once the key can't be counted on, it isn't sent again at all.
+// Starting and stopping commands from a sandbox's page, where Kantel's answer may be lost on the way back. One whose
+// start wasn't answered is kept with the key it was sent under, and every other try at it goes under that key, so what
+// it started is answered and it never runs twice. Once the key can't be counted on, it isn't sent again at all.
+//
+// `createCommandRuns` holds what someone has typed, sent and not been answered for one sandbox. That is the person's,
+// not the Logs tab's: they may look at another tab or another page while a command starts, and if its key went with the
+// tab, the same line sent again would run it a second time. `kept-command-runs.ts` says how long one is kept.
 
 import { mayBeDone } from "../../primitives/load.ts";
 import { newRequestKey } from "../../primitives/request-key.ts";
-import type { CommandLine, SandboxCommand } from "../compute-model.ts";
+import type { CommandEnd, CommandLine, SandboxCommand } from "../compute-model.ts";
 import { messageOf } from "../parts.tsx";
 
 /** One that may have started: nothing has said either way. */
@@ -87,4 +91,151 @@ export function folderOf(typed: string, home: string): string {
 		else parts.push(part);
 	}
 	return `/${parts.join("/")}`;
+}
+
+/** What is in the Run box, as it was typed. */
+export interface TypedRun {
+	readonly command: string;
+	/** The folder to run it in. Undefined is the sandbox's home folder. */
+	readonly folder: string | undefined;
+}
+
+/** What is being done about a sandbox's commands, apart from what is being typed. */
+export interface RunsState {
+	/**
+	 * What was pressed for the command whose start Kantel hasn't answered yet: the Run box (`RUN_BOX`), a command's own
+	 * Run again (its ID) or an unanswered run's Try again (its key). Undefined while none is on its way.
+	 */
+	readonly starting: string | undefined;
+	/** Runs that may have started, until Kantel says whether they did or the person dismisses them. */
+	readonly unanswered: readonly UnansweredRun[];
+	/** The IDs of the commands whose stop Kantel hasn't answered yet. */
+	readonly stopping: ReadonlySet<string>;
+	/** Why the last start or stop did nothing. */
+	readonly failure: string | undefined;
+}
+
+export const RUN_BOX = "run box";
+
+/** Hears what becomes of a sandbox's commands while its list is on screen. */
+export interface RunsWatcher {
+	/** `command` has started. `pressed` is what was pressed for it, as in `RunsState.starting`. */
+	readonly onStarted: (command: SandboxCommand, pressed: string) => void;
+	/** `command` has been stopped, and is as its stop left it. */
+	readonly onStopped: (command: SandboxCommand) => void;
+}
+
+/** What someone has typed, sent and not been answered for one sandbox's commands. */
+export interface CommandRuns {
+	/** The same object until something is typed: apart from `state`, so a key pressed draws only the Run box again. */
+	readonly typed: () => TypedRun;
+	/** The same object until something in it changes. */
+	readonly state: () => RunsState;
+	readonly subscribe: (listener: () => void) => () => void;
+	/**
+	 * Hears of each start and stop as it is answered. Nobody hears of one answered while no list is on screen, and
+	 * nobody has to: a list that opens later is read after Kantel recorded it, so it has it already.
+	 */
+	readonly watch: (watcher: RunsWatcher) => () => void;
+	readonly type: (change: Partial<TypedRun>) => void;
+	/**
+	 * Starts `line`, or finds out about the unanswered run of the same line. One at a time: does nothing while another
+	 * is on its way. `home` is the sandbox's home folder.
+	 */
+	readonly start: (line: CommandLine, pressed: string, home: string) => Promise<void>;
+	readonly stop: (command: SandboxCommand) => Promise<void>;
+	/** Forgets an unanswered run, by its key. */
+	readonly letGo: (key: string) => void;
+	readonly dismissFailure: () => void;
+	/** Whether a command was started from here, by its ID. */
+	readonly startedHere: (commandId: string) => boolean;
+}
+
+/** The two calls to Kantel a sandbox's commands need, each for that one sandbox. */
+export interface RunCalls {
+	readonly run: (line: CommandLine, key: string) => Promise<SandboxCommand>;
+	readonly stop: (commandId: string) => Promise<CommandEnd>;
+}
+
+export function createCommandRuns(calls: RunCalls): CommandRuns {
+	let typed: TypedRun = { command: "", folder: undefined };
+	let state: RunsState = { starting: undefined, unanswered: [], stopping: new Set(), failure: undefined };
+	const startedIds = new Set<string>();
+	const listeners = new Set<() => void>();
+	const watchers = new Set<RunsWatcher>();
+	const changed = () => {
+		for (const listener of listeners) listener();
+	};
+	const set = (change: Partial<RunsState>) => {
+		state = { ...state, ...change };
+		changed();
+	};
+	const type = (change: Partial<TypedRun>) => {
+		typed = { ...typed, ...change };
+		changed();
+	};
+	const without = (key: string) => state.unanswered.filter((run) => run.key !== key);
+
+	const start = async (line: CommandLine, pressed: string, home: string) => {
+		if (state.starting !== undefined) return;
+		set({ starting: pressed, failure: undefined });
+		const earlier = state.unanswered.find((run) => sameLine(run.line, line));
+		const outcome = await startRun(calls.run, line, earlier, Date.now());
+		if ("unanswered" in outcome) {
+			const { unanswered } = outcome;
+			set({ starting: undefined, unanswered: [...without(unanswered.key), unanswered] });
+			return;
+		}
+		const unanswered = earlier === undefined ? state.unanswered : without(earlier.key);
+		if ("refused" in outcome) {
+			set({ starting: undefined, unanswered, failure: outcome.refused });
+			return;
+		}
+		startedIds.add(outcome.started.id);
+		// Left in the box, it would be one Enter from running twice. What was typed meanwhile is the next command, and
+		// stays.
+		if (sameLine({ command: typed.command, cwd: folderOf(typed.folder ?? home, home) }, line)) type({ command: "" });
+		// The list first: React then draws the new row and the emptied box at once.
+		for (const { onStarted } of watchers) onStarted(outcome.started, pressed);
+		set({ starting: undefined, unanswered });
+	};
+
+	const stop = async ({ mayBeRunning: _, ...command }: SandboxCommand) => {
+		if (state.stopping.has(command.id)) return;
+		set({ stopping: new Set(state.stopping).add(command.id), failure: undefined });
+		const answered = (change: Partial<RunsState> = {}) =>
+			set({ stopping: new Set([...state.stopping].filter((id) => id !== command.id)), ...change });
+		try {
+			const end = await calls.stop(command.id);
+			if (end.state !== "running") {
+				for (const { onStopped } of watchers) onStopped({ ...command, ...end });
+			}
+			answered();
+		} catch (error) {
+			answered({ failure: messageOf(error, `Kantel couldn't stop ${command.command}. Try again.`) });
+		}
+	};
+
+	return {
+		typed: () => typed,
+		state: () => state,
+		subscribe: (listener) => {
+			listeners.add(listener);
+			return () => {
+				listeners.delete(listener);
+			};
+		},
+		watch: (watcher) => {
+			watchers.add(watcher);
+			return () => {
+				watchers.delete(watcher);
+			};
+		},
+		type,
+		start,
+		stop,
+		letGo: (key) => set({ unanswered: without(key) }),
+		dismissFailure: () => set({ failure: undefined }),
+		startedHere: (commandId) => startedIds.has(commandId),
+	};
 }

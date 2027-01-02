@@ -10,14 +10,7 @@ import {
 	pageOf,
 } from "./command-output.ts";
 import type { CommandOutputSource, HistoryPage, SandboxCommand } from "./compute-model.ts";
-import {
-	broughtUpToDate,
-	endedByLoss,
-	newerThan,
-	readAfter,
-	readSettled,
-	withRead,
-} from "./sandboxes/sandbox-logs.tsx";
+import { broughtUpToDate, endedByLoss, newerThan, readAfter, readSettled, withRead } from "./sandboxes/use-commands.ts";
 
 const bytesOf = (text: string) => new TextEncoder().encode(text);
 const never = new AbortController().signal;
