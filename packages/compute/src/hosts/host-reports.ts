@@ -8,6 +8,7 @@ import type { SandboxBackend } from "../backend.ts";
 import { unresponsiveReason } from "../boots.ts";
 import type { Commands } from "../commands/commands.ts";
 import type { DiskHolders } from "../disks/disk-holders.ts";
+import { BACK_ON_HOST_REASON, inErrorFor } from "../error-causes.ts";
 import type { Events } from "../events.ts";
 import type { LiveFeed } from "../live.ts";
 import { reportMountStatuses } from "../mounts/mount-statuses.ts";
@@ -33,14 +34,6 @@ export function hostExitReason(reported: string | undefined): string {
 	return `${why}. Start it again to boot it from its disk, which is kept`;
 }
 
-/**
- * Why a running sandbox whose host connects without it (`ComputeService.reportGone`) is in `error`. Its next step stays a
- * resume (`nextStepOf`): that works once the host has it again, as when what the host couldn't read of it is put right.
- */
-export const GONE_FROM_HOST_REASON =
-	"Its host no longer has it. It can be resumed once whoever runs the host has put that right: the host's log says more. " +
-	"Until then, a snapshot of it, if it has one, can start a new sandbox";
-
 export interface HostReportsOptions {
 	readonly store: ComputeStore;
 	readonly backend: Pick<SandboxBackend, "scheduler">;
@@ -62,7 +55,13 @@ export interface HostReportsOptions {
 
 export type HostReports = Pick<
 	ComputeService,
-	"recordHoldings" | "reportExit" | "reportGone" | "reportHealth" | "reportHostConnection" | "reportMounts"
+	| "recordHoldings"
+	| "reportBack"
+	| "reportExit"
+	| "reportGone"
+	| "reportHealth"
+	| "reportHostConnection"
+	| "reportMounts"
 >;
 
 export function createHostReports(options: HostReportsOptions): HostReports {
@@ -176,16 +175,16 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		// run's machine started is an earlier machine's (a delayed event, or one from before a reconnect). A run whose
 		// machine was stamped is on a host that stamps every exit, so a report without one is stale too; only a run booted
 		// by a host that names no machine (one from before it did) takes an unstamped report.
-		await ended(hostId, sandboxId, hostExitReason(error), ({ machineAt }) =>
+		await ended(hostId, sandboxId, { reason: hostExitReason(error) }, ({ machineAt }) =>
 			machineAt === undefined ? true : at !== undefined && at >= machineAt,
 		);
 	}
 
-	/** Puts a sandbox `running` on `hostId` in `error` for `reason`, where `itsMachine` says its run's is the one that ended. */
+	/** Puts a sandbox `running` on `hostId` in `error`, saying `why`, where `itsMachine` says its run's is the one that ended. */
 	async function ended(
 		hostId: string,
 		sandboxId: string,
-		reason: string,
+		why: Pick<StoredSandbox, "errorCause" | "reason">,
 		itsMachine: (sandbox: StoredSandbox) => boolean,
 		/** Whether what is reported stands yet, asked last. */
 		still: () => Promise<boolean> = async () => true,
@@ -197,9 +196,9 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		const result = await transition(
 			sandboxId,
 			"running",
-			(current) => withState(current, "error", { reason, ...portsAfter("exit") }),
+			(current) => withState(current, "error", { ...why, ...portsAfter("exit") }),
 			(current) => current.hostId === hostId && itsMachine(current),
-			saying(() => [{ type: "sandbox.error", data: { previousState: "running", reason } }]),
+			saying(() => [{ type: "sandbox.error", data: { previousState: "running", reason: why.reason } }]),
 		).catch((cause: unknown) => {
 			if (cause instanceof KantelError && cause.code === "not_found") return undefined;
 			throw cause;
@@ -213,11 +212,26 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		);
 	}
 
+	/** `ComputeService.reportBack`: in `error` still, as nothing runs it, and no longer for its host not having it. */
+	async function reportBack(
+		hostId: string,
+		sandboxId: string,
+		{ still }: { readonly still: () => Promise<boolean> },
+	): Promise<void> {
+		if (!(await still())) return;
+		await store.sandboxes.update(sandboxId, (current) =>
+			current.state === "error" && current.hostId === hostId && current.errorCause === "gone_from_host"
+				? { ...current, errorCause: undefined, reason: BACK_ON_HOST_REASON }
+				: undefined,
+		);
+	}
+
 	return {
 		reportHealth,
 		reportExit,
 		reportGone: (hostId, sandboxId, { at, still }) =>
-			ended(hostId, sandboxId, GONE_FROM_HOST_REASON, ({ startedAt = 0 }) => startedAt <= at, still),
+			ended(hostId, sandboxId, inErrorFor("gone_from_host"), ({ startedAt = 0 }) => startedAt <= at, still),
+		reportBack,
 		reportHostConnection,
 
 		async reportMounts(hostId, sandboxId, statuses, mountsAt) {

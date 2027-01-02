@@ -7,11 +7,14 @@
  * memory a paused one still has there, and a machine its host has running after all. Only a sandbox running with an
  * agent that doesn't answer is recovered first: a resume answers a running one as it is.
  *
+ * One its host no longer has (`error-causes.ts`) is resumed as well: that works once its host has it again, and until then
+ * says so. One on a revoked host is only deleted.
+ *
  * One whose delete failed and is owed (`deleteOwed`) is deleted again: its machine may have gone already, and Kantel
  * finishes that delete itself once it can, unless the sandbox is started first.
  */
 import type { computeSchema } from "@kantel/api";
-import { HOST_REVOKED_REASON } from "./hosts/host-admin.ts";
+import { errorCauseOf } from "./error-causes.ts";
 import { type ComputeStore, neverPlaced, type StoredSandbox } from "./store.ts";
 import { unique } from "./util.ts";
 
@@ -19,7 +22,7 @@ type Said = Pick<StoredSandbox, "state"> &
 	Partial<
 		Pick<
 			StoredSandbox,
-			"deleteOwed" | "health" | "hostId" | "latestSnapshotAt" | "latestSnapshotId" | "reason" | "source"
+			"deleteOwed" | "errorCause" | "health" | "hostId" | "latestSnapshotAt" | "latestSnapshotId" | "reason" | "source"
 		>
 	> & {
 		/** Whether the snapshot it was to be made from has gone (`withSources`). */
@@ -86,7 +89,8 @@ export function nextStepOf(sandbox: Said): computeSchema.SandboxNextStep | undef
 				neverPlaced(sandbox) &&
 				sandbox.source !== undefined &&
 				(sandbox.source.snapshotId === undefined || sandbox.sourceGone === true);
-			const onlyDelete = sandbox.deleteOwed !== undefined || nothingToMakeIt || sandbox.reason === HOST_REVOKED_REASON;
+			const onlyDelete =
+				sandbox.deleteOwed !== undefined || nothingToMakeIt || errorCauseOf(sandbox) === "host_revoked";
 			return onlyDelete ? "delete" : "resume";
 		}
 		default:

@@ -503,8 +503,14 @@ describe("Account hosts on the Worker", () => {
 			};
 			return { compute, call };
 		};
-		const attachHost = async (hosts: NonNullable<typeof on.compute.hosts>, credential: string, hostId: string) => {
+		const attachHost = async (
+			hosts: NonNullable<typeof on.compute.hosts>,
+			credential: string,
+			hostId: string,
+			...has: readonly string[]
+		) => {
 			const host = fakeHost();
+			for (const id of has) host.sandboxes.add(id);
 			const held = await hosts.connect(credential, host.socket);
 			if (held === undefined) throw new Error("The host's credential was refused");
 			host.attach(held, hostId);
@@ -580,8 +586,7 @@ describe("Account hosts on the Worker", () => {
 		// On again: the host is back, and its sandbox runs there.
 		const again = await open(true);
 		if (again.compute.hosts === undefined) throw new Error("Account hosts are on");
-		const host = await attachHost(again.compute.hosts, credential, hostId);
-		host.sandboxes.add(onHost);
+		const host = await attachHost(again.compute.hosts, credential, hostId, onHost);
 		// The refused stop left it in `error`, its host kept: it starts again there, from its own disk.
 		expect((await again.call("GET", `/v1/sandboxes/${onHost}`)).body).toMatchObject({ state: "error", hostId });
 		expect((await again.call("POST", `/v1/sandboxes/${onHost}/start`, { wait: true })).body).toMatchObject({

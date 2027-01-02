@@ -2,7 +2,14 @@
 // none once it is lost, or its host fenced off it, until it is placed again.
 import { describe, expect, it } from "vitest";
 import type { BackendScheduler } from "../src/backend.ts";
-import { isServedBy, ranOnBefore, SIGNED_AHEAD_MS, signedBefore } from "../src/hosts/serving-host.ts";
+import {
+	isHeardOf,
+	isHeardOfSigning,
+	isServedBy,
+	ranOnBefore,
+	SIGNED_AHEAD_MS,
+	signedBefore,
+} from "../src/hosts/serving-host.ts";
 import { createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
@@ -76,9 +83,23 @@ describe("the host a sandbox is served by", () => {
 		["fenced while stopped, and not recorded lost yet", { state: "stopped", losing }, { fenced: OWN }],
 		["fenced as it booted", { state: "starting", losing }, { fenced: OWN }],
 		["to be made again, and not placed yet", { state: "starting", hostId: undefined }, { fenced: OWN }],
+		["running there by its record, which its host no longer has", { state: "running" }, {}],
+		["in error for that", { state: "error", errorCause: "gone_from_host" }, {}],
+		["stopped there, which its host no longer has", { state: "stopped" }, {}],
 		["deleted", { state: "deleted" }, {}],
 	] as const)("is none, %s", async (_name, sandbox, backend) => {
 		expect(await served(sandbox, backend)).toEqual([false, false]);
+	});
+
+	it("is heard still of what one it no longer has did there, and given nothing of it", async () => {
+		const backend = { scheduler: whole<BackendScheduler>({ placedOn: async () => undefined }) };
+		for (const state of ["running", "error", "stopped"] as const) {
+			const sandbox = { id: "sbx_1", hostId: OWN, state };
+			expect(await isServedBy(backend, OWN, sandbox)).toBe(false);
+			expect(await isHeardOf(backend, OWN, sandbox)).toBe(true);
+			expect(await isHeardOfSigning(backend, OWN, sandbox)).toBe(true);
+			expect(await isHeardOf(backend, NEXT, sandbox)).toBe(false);
+		}
 	});
 
 	it("is none where a lost sandbox's delete fails, which stays owed", async () => {

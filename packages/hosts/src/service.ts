@@ -326,6 +326,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			room.reported(hostId);
 			welcomes.onHeartbeat(hostId);
 			snapshots.readSnapshots(hostId);
+			reports.onHeartbeat(hostId);
 			copies.onHeartbeat(hostId, receivedAt);
 			heartbeats.onHeartbeat(hostId, capacity, receivedAt);
 			holdings.recordHoldings(hostId, receivedAt, rawCapacity);

@@ -1,0 +1,248 @@
+// A sandbox its host connects without, because the host can't read its record, say: what the host is given of it while it
+// is gone, how the compute plane comes to hear of it whatever fails, and what becomes of it once the host has it again.
+import { createKantelClient } from "@kantel/api/sdk";
+import {
+	BACK_ON_HOST_REASON,
+	createComputeApi,
+	createMemoryStore,
+	GONE_FROM_HOST_REASON,
+	hostExitReason,
+	joinTokenSpender,
+} from "@kantel/compute";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHostBackend } from "../src/backend.ts";
+import { HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
+import { createMemoryRelayStore } from "../src/relay-store.ts";
+import { createHostsService } from "../src/service.ts";
+import { createMemoryHostStore } from "../src/store.ts";
+import { createTunnelTickets } from "../src/tunnel.ts";
+import { FakeHost } from "./fake-host.ts";
+
+const ROOT = { userId: "usr_root", name: "Root", superAdmin: true };
+const ENV = { TOKEN: "only for its host" };
+const closers: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+	for (const close of closers.splice(0).reverse()) await close();
+});
+
+async function setup() {
+	const memory = createMemoryStore();
+	/** How many of the next writes of a sandbox's record fail. */
+	const failing = { writes: 0 };
+	const store: typeof memory = {
+		...memory,
+		sandboxes: {
+			...memory.sandboxes,
+			async update(...args) {
+				if (failing.writes > 0) {
+					failing.writes -= 1;
+					throw new Error("the store is away");
+				}
+				return memory.sandboxes.update(...args);
+			},
+		},
+	};
+	const service = createHostsService({
+		store: createMemoryHostStore(),
+		publicUrl: "https://kantel.test",
+		log: () => undefined,
+	});
+	const api = createComputeApi({
+		store,
+		backend: createHostBackend({
+			hosts: service,
+			publicUrl: "https://kantel.test",
+			tickets: createTunnelTickets(createMemoryRelayStore()),
+		}),
+		authenticatePerson: async (request) => (request.headers.get("authorization") === "Bearer root" ? ROOT : undefined),
+		fetch: async () => new Response(null, { status: 204 }),
+		publicUrl: "https://kantel.test",
+	});
+	service.useJoinTokens(joinTokenSpender(api.store));
+	service.useCompute({
+		secrets: async () => undefined,
+		recordEgress: async () => undefined,
+		reportExit: (...report) => api.service.reportExit(...report),
+		reportGone: (...report) => api.service.reportGone(...report),
+		reportBack: (...report) => api.service.reportBack(...report),
+	});
+	closers.push(
+		() => service.close(),
+		() => api.close(),
+	);
+	const root = createKantelClient({
+		baseUrl: "https://kantel.test/v1",
+		token: "root",
+		fetch: (input, init) =>
+			api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+	});
+	const token = await root.createHostJoinToken({ name: "box" });
+	const { hostId } = await service.register({ token: token.token });
+	const host = new FakeHost(service, hostId, [
+		HOST_FEATURES.egressPolicy,
+		HOST_FEATURES.guestHealth,
+		HOST_FEATURES.exitStamps,
+	]);
+	host.connect();
+	await vi.waitFor(() => expect(host.welcomed()).toBe(true));
+	const sandbox = await root.createSandbox({ type: "microvm", env: ENV, wait: true });
+	const held = host.sandboxes.get(sandbox.id);
+	if (held === undefined) throw new Error("not held");
+
+	/** The host connects with these, as it does once its agent has started again. */
+	const connectsWith = async (...sandboxes: HostSandbox[]) => {
+		host.sandboxes.clear();
+		for (const each of sandboxes) host.sandboxes.set(each.id, each);
+		const welcomes = () => host.sent.filter(({ type }) => type === "welcome").length;
+		const before = welcomes();
+		host.connect(sandboxes);
+		await vi.waitFor(() => expect(welcomes()).toBeGreaterThan(before));
+		await api.service.idle();
+	};
+	const beats = () =>
+		host.send({
+			type: "heartbeat",
+			heartbeat: { capacity: { freeMemoryMiB: 20_000, freeDiskGiB: 400, running: 0, stopped: 0, load1: 0.1 } },
+		});
+	return {
+		api,
+		root,
+		host,
+		failing,
+		connectsWith,
+		beats,
+		id: sandbox.id,
+		/** As its host has it once it doesn't run. */
+		stopped: { ...held, state: "stopped" } as HostSandbox,
+		held,
+		/** What its host is given of it now. */
+		given: () => api.service.sandboxEnv(hostId, sandbox.id),
+		now: () => root.getSandbox(sandbox.id),
+	};
+}
+
+describe("a sandbox its host no longer has", () => {
+	it("gives its host nothing of it until the host has it again, through a start that fails", async () => {
+		const { root, host, connectsWith, id, stopped, given, now } = await setup();
+		expect(await given()).toMatchObject({ env: ENV });
+
+		await connectsWith();
+		expect(await now()).toMatchObject({ state: "error", reason: GONE_FROM_HOST_REASON, nextStep: "resume" });
+		expect(await given()).toBeUndefined();
+
+		const before = host.calls.length;
+		for (const boot of [root.startSandbox, root.resumeSandbox]) {
+			expect(await boot(id, { wait: true })).toMatchObject({ state: "error", reason: GONE_FROM_HOST_REASON });
+			expect(await given()).toBeUndefined();
+		}
+		await root.recoverSandbox(id, { wait: true });
+		await root.stopSandbox(id, { wait: true }).catch(() => undefined);
+		expect(await now()).toMatchObject({ state: "error", reason: GONE_FROM_HOST_REASON });
+		// Its boot's call has its env in it, so none was sent.
+		expect(JSON.stringify(host.calls.slice(before))).not.toContain(ENV.TOKEN);
+		expect(await given()).toBeUndefined();
+
+		await connectsWith(stopped);
+		expect(await now()).toMatchObject({ state: "error", reason: BACK_ON_HOST_REASON, nextStep: "resume" });
+		expect(await given()).toMatchObject({ env: ENV });
+		const resumed = await root.resumeSandbox(id, { wait: true });
+		expect(resumed.state).toBe("running");
+		expect(resumed.reason).toBeUndefined();
+	});
+
+	it("is sent nothing for it by what still has it running, as it couldn't be recorded yet", async () => {
+		const { root, api, host, failing, connectsWith, id, given, now } = await setup();
+		failing.writes = 1;
+		await connectsWith();
+		expect((await now()).state).toBe("running");
+		expect(await given()).toBeUndefined();
+		const before = host.calls.length;
+		await root.runCommand(id, { command: "env", env: ENV }).catch(() => undefined);
+		await root.writeFile(id, { path: "/home/user/.token", content: ENV.TOKEN }).catch(() => undefined);
+		await root.forkSandbox(id, { wait: true }).catch(() => undefined);
+		await api.service.idle();
+		expect(host.calls.slice(before)).toEqual([]);
+	});
+
+	it("gives its host nothing of one that was stopped either, and says why once it is started", async () => {
+		const { root, connectsWith, id, stopped, given, now } = await setup();
+		await root.stopSandbox(id, { wait: true });
+		expect(await given()).toMatchObject({ env: ENV });
+		await connectsWith();
+		expect((await now()).state).toBe("stopped");
+		expect(await given()).toBeUndefined();
+		expect(await root.startSandbox(id, { wait: true })).toMatchObject({
+			state: "error",
+			reason: GONE_FROM_HOST_REASON,
+		});
+		await connectsWith(stopped);
+		expect((await root.startSandbox(id, { wait: true })).state).toBe("running");
+	});
+
+	it("is said again on the host's heartbeats where it couldn't be recorded, until it is", async () => {
+		const { root, failing, connectsWith, beats, id, now } = await setup();
+		failing.writes = 2;
+		await connectsWith();
+		expect((await now()).state).toBe("running");
+		beats();
+		await vi.waitFor(() => expect(failing.writes).toBe(0));
+		expect((await now()).state).toBe("running");
+		await vi.waitFor(async () => {
+			beats();
+			expect(await now()).toMatchObject({ state: "error", reason: GONE_FROM_HOST_REASON });
+		});
+		for (let beat = 0; beat < 3; beat++) beats();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect((await root.listEvents({ sandboxId: id, type: "sandbox.error" })).items).toHaveLength(1);
+	});
+
+	it("isn't said again once the host has connected with it", async () => {
+		const { root, failing, connectsWith, beats, id, held, now } = await setup();
+		failing.writes = 1;
+		await connectsWith();
+		await connectsWith(held);
+		beats();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect((await now()).state).toBe("running");
+		expect((await root.listEvents({ sandboxId: id, type: "sandbox.error" })).items).toEqual([]);
+	});
+
+	it("isn't said again once the host has said since that it has it", async () => {
+		const { failing, host, connectsWith, beats, held, given, now } = await setup();
+		failing.writes = 1;
+		await connectsWith();
+		expect(await given()).toBeUndefined();
+		host.send({ type: "event", event: { kind: "sandbox", at: Date.now(), sandbox: held } });
+		await vi.waitFor(async () => expect(await given()).toBeDefined());
+		beats();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect((await now()).state).toBe("running");
+	});
+
+	it("is said to be back on a heartbeat too, and can be resumed before that", async () => {
+		const { root, failing, connectsWith, beats, id, stopped, now } = await setup();
+		await connectsWith();
+		failing.writes = 1;
+		await connectsWith(stopped);
+		expect((await now()).reason).toBe(GONE_FROM_HOST_REASON);
+		beats();
+		await vi.waitFor(async () => expect((await now()).reason).toBe(BACK_ON_HOST_REASON));
+
+		await connectsWith();
+		failing.writes = 1;
+		await connectsWith(stopped);
+		expect((await root.resumeSandbox(id, { wait: true })).state).toBe("running");
+		beats();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(await now()).toMatchObject({ state: "running" });
+	});
+
+	it("leaves one in error for another reason as it is, by a host that has had it all along", async () => {
+		const { api, connectsWith, stopped, now } = await setup();
+		const exited = { ...stopped, error: "the VM exited" };
+		await connectsWith(exited);
+		await connectsWith(exited);
+		await api.service.idle();
+		expect((await now()).reason).toBe(hostExitReason("the VM exited"));
+	});
+});

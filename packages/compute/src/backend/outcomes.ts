@@ -141,3 +141,21 @@ export function stopLeft(error: KantelError, left: "stopped" | "paused"): Kantel
 export function leftByStop(error: unknown): "stopped" | "paused" | undefined {
 	return error instanceof KantelError ? leftByStops.get(error) : undefined;
 }
+
+/** What the calls about a sandbox its host no longer has were refused with (`goneFromHost`). */
+const goneErrors = new WeakSet<KantelError>();
+
+/**
+ * A call about a sandbox whose host last said that it has nothing of it, refused before the host is sent any of what is
+ * the sandbox's. It is `not_found`, as the host's own answer would be. Once the host says it has it, calls go there again.
+ */
+export function goneFromHost(): KantelError {
+	const error = new KantelError("not_found", "The sandbox's host no longer has it");
+	goneErrors.add(error);
+	return error;
+}
+
+/** Whether `error` is `goneFromHost`'s. */
+export function isGoneFromHost(error: unknown): boolean {
+	return error instanceof KantelError && goneErrors.has(error);
+}

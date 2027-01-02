@@ -304,6 +304,8 @@ A sandbox that isn't working says what to do first in its `nextStep`:
 | `recover` | It is running, but its agent doesn't answer (`health` is `unresponsive`) | Restarts its machine on its disk as it is. Anything in memory is lost |
 | `delete` | It is `lost`, its host was revoked, it is a copy that was never made, or its delete failed partway | Nothing can start it again, or its delete is finished |
 
+A sandbox whose host no longer has it, because the host can't read its record, say, is in `error` and its `reason` says so. A resume works once whoever runs the host has put that right and the host has connected again. Until then it ends in `error` again, and the host is sent none of the sandbox's environment or secrets. A snapshot of it, if it has one, can start a new sandbox meanwhile.
+
 If a sandbox in `error` can't be resumed, such as one whose saved memory won't load, recover it: it starts from its disk, without its memory. Any [exposed ports](/sandboxes/public-ports/#when-the-sandbox-stops) it still lists stay as they were.
 
 ```sh

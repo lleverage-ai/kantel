@@ -1,4 +1,5 @@
 /** What is asked of a placed sandbox on its host: any method, a port and a file as streams. */
+import { goneFromHost } from "@kantel/compute";
 import { KantelError } from "@kantel/contracts";
 import type { OnHost } from "./checked-calls.ts";
 import type { LinkedCompute } from "./compute-link.ts";
@@ -43,6 +44,8 @@ export function createSandboxCalls({
 			if (method.startsWith("host.")) throw new KantelError("forbidden", "Host methods aren't a sandbox's");
 			const { hostId: knownHostId, ...hubOptions } = callOptions ?? {};
 			const placement = knownHostId === undefined ? await placementOf(sandboxId) : undefined;
+			// Its host said it has nothing of it, and is sent nothing of it until it says otherwise: only asked whether it has.
+			if (placement?.state === "lost" && method !== HostMethods.get) throw goneFromHost();
 			const hostId = knownHostId ?? placement!.hostId;
 			const extra = method === HostMethods.stop && !("snapshotId" in params) ? { snapshotId: shortId("snap") } : {};
 			const applied = async (

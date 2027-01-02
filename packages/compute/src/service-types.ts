@@ -348,6 +348,11 @@ export interface ComputeService {
 		said: { readonly at: number; readonly still: () => Promise<boolean> },
 	): Promise<void>;
 	/**
+	 * A host connected with a sandbox it had last said it hasn't: one in `error` for that says it can be started again,
+	 * while `still` says that this is the host's last word on it.
+	 */
+	reportBack(hostId: string, sandboxId: string, said: { readonly still: () => Promise<boolean> }): Promise<void>;
+	/**
 	 * A host's capacity report's holdings (`HostCapacity.stickyDisks` and `HostCapacity.holdings`) and fetches
 	 * (`HostCapacity.fetches`), received at `at`: its copies in the catalogue (`StoredDiskHolder`), held and being
 	 * fetched, are made what it reports (`DiskHolders.recordHoldings`). Nothing of sticky disks with them off, nor of

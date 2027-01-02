@@ -12,6 +12,7 @@ import { offered } from "../capabilities.ts";
 import { GRANT_KEY_UNAVAILABLE, type GrantKeyring } from "../disks/disk-grant-keys.ts";
 import type { DiskHolders } from "../disks/disk-holders.ts";
 import { ANY_TIME, NEVER, SWEEP_AGAIN_MS } from "../due.ts";
+import { errorCauseOf, inErrorFor } from "../error-causes.ts";
 import type { Events } from "../events.ts";
 import type { Idempotency } from "../idempotency.ts";
 import { portsAfter } from "../ports-kept.ts";
@@ -34,7 +35,6 @@ import type { HostRegistry } from "./host-registry.ts";
 import { type PoolRecords, poolOwnerOf } from "./pools.ts";
 
 /** A sandbox's reason once its host is revoked (`strandOn`). */
-export const HOST_REVOKED_REASON = "Its host was revoked, so it can't be reached; delete it to write it off";
 /** A host whose credential no running backend holds (an account's own, account hosts off) can't be revoked. */
 export const HOST_NOT_REVOCABLE =
 	"This host's credential is kept by a part of the deployment that is off (account hosts); turn it on to revoke the host";
@@ -533,10 +533,19 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 				}
 				if (current.hostId === hostId && STRANDABLE.includes(current.state)) {
 					return withState(current, "error", {
-						reason: HOST_REVOKED_REASON,
+						...inErrorFor("host_revoked"),
 						...portsAfter("host revoked"),
 						createdOwed: undefined,
 					});
+				}
+				// In `error` already, for what a resume could have mended until now: no event, as its state is as it was.
+				if (
+					current.hostId === hostId &&
+					current.state === "error" &&
+					errorCauseOf(current) !== "host_revoked" &&
+					[current.deleteOwed, current.moving, current.upgrading].every((work) => work === undefined)
+				) {
+					return { ...current, ...inErrorFor("host_revoked") };
 				}
 				if (current.hostId === undefined && current.state === "starting") {
 					if (current.strandedOn?.includes(hostId) === true) return undefined;
@@ -548,7 +557,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 			const says = saying((written, was) =>
 				written.state === was.state
 					? []
-					: [{ type: "sandbox.error", data: { previousState: was.state, reason: HOST_REVOKED_REASON } }],
+					: [{ type: "sandbox.error", data: { previousState: was.state, reason: written.reason } }],
 			);
 			await store.sandboxes.update(sandbox.id, strand, undefined, says);
 		}

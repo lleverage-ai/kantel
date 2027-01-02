@@ -9,7 +9,7 @@ import type { ReportedSigning, SandboxBackend } from "../backend.ts";
 import { copyBinding, copyGrant } from "../environments/environment-forms.ts";
 import { protectedWinners } from "../environments/environment-resolution.ts";
 import type { EmittedEvent, Events } from "../events.ts";
-import { isHeardOfSigning, isServedBy, SIGNED_AHEAD_MS, signedBefore } from "../hosts/serving-host.ts";
+import { isHeardOf, isHeardOfSigning, SIGNED_AHEAD_MS, signedBefore } from "../hosts/serving-host.ts";
 import type { ComputeStore, ReadSandbox, StoredEgressEntry, StoredSandbox, StoredSetting } from "../store.ts";
 import { clip, DAY_MS, HOUR_MS, randomId, sha256Hex, unique } from "../util.ts";
 import type { GatewayWork } from "../work.ts";
@@ -327,13 +327,13 @@ export function createEgressReports(options: EgressReportsOptions): EgressReport
 
 	/**
 	 * Those of `sandboxIds` that `hostId` serves, in one batch. Where a sandbox is placed is asked only of one that is
-	 * starting or being lost (`isServedBy`).
+	 * starting or being lost (`isHeardOf`).
 	 */
 	async function ownSandboxes(hostId: string, sandboxIds: readonly string[]): Promise<ReadSandbox[]> {
 		if (sandboxIds.length === 0) return [];
 		const sandboxes = await store.sandboxesRead(sandboxIds);
 		// A host reports only the sandboxes it serves; anything else is dropped.
-		const served = await Promise.all(sandboxes.map((sandbox) => isServedBy(backend, hostId, sandbox)));
+		const served = await Promise.all(sandboxes.map((sandbox) => isHeardOf(backend, hostId, sandbox)));
 		return sandboxes.filter((_, at) => served[at]);
 	}
 

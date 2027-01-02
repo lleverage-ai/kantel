@@ -54,6 +54,10 @@ const CASES: { readonly [rule: string]: readonly [broken: Fields, kept: Fields] 
 		{ state: "stopped", strandedOn: ["host_1"] },
 		{ state: "running", moving: copying, strandedOn: ["host_1"] },
 	],
+	"errorCause only while error or stopping": [
+		{ state: "running", errorCause: "gone_from_host" },
+		{ state: "stopping", stopClaimedAt: 1, errorCause: "host_revoked" },
+	],
 	"recreating never while lost": [
 		{ state: "lost", recreating },
 		{ state: "running", recreating },

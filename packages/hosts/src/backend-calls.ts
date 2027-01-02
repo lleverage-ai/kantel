@@ -2,6 +2,7 @@
  * How the compute API's backend (`backend.ts`) asks a sandbox's host: where the sandbox is, what that host can do, and
  * the call itself. It needs the hosts service, and keeps nothing.
  */
+import { goneFromHost } from "@kantel/compute";
 import { base64ToBytes, bytesToBase64, KantelError, placementError } from "@kantel/contracts";
 import { beforeSend, type CallOptions } from "./hub-calls.ts";
 import type { SandboxTier } from "./protocol.ts";
@@ -15,7 +16,7 @@ export interface BackendCallOptions extends Pick<CallOptions, "signal" | "timeou
 export interface BackendCalls {
 	/** A call relayed to the sandbox's host. */
 	call<T>(sandboxId: string, method: string, params?: object, options?: BackendCallOptions): Promise<T>;
-	/** The sandbox's type and host; `not_found` for one on no host. */
+	/** The sandbox's type and host; `not_found` for one on no host, or whose host no longer has it (`goneFromHost`). */
 	tierOf(sandboxId: string, signal?: AbortSignal): Promise<{ tier: SandboxTier; hostId: string }>;
 	/** What the host reports doing beyond protocol 1 (`HOST_FEATURES`). */
 	featuresOf(hostId: string): Promise<readonly string[]>;
@@ -75,6 +76,8 @@ export function createBackendCalls({
 			throw error;
 		});
 		if (placement === undefined) throw new KantelError("not_found", "No such sandbox on any host");
+		// Nor is it on one that said it has nothing of it: what is then sent to the host named here goes unchecked again.
+		if (placement.state === "lost") throw goneFromHost();
 		return { tier: placement.tier, hostId: placement.hostId };
 	}
 

@@ -8,6 +8,7 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
+import { errorCauseOf } from "./error-causes.ts";
 import { nextStepOf } from "./next-step.ts";
 import type { StoredSandbox } from "./store.ts";
 
@@ -93,7 +94,7 @@ export function portNotRunningText(
 			const does =
 				nextStepOf(sandbox) === "delete"
 					? "It can only be deleted."
-					: `Whoever runs it can resume it (${resume}). ${then}`;
+					: `Whoever runs it can resume it (${resume})${errorCauseOf(sandbox) === "gone_from_host" ? " once its host has it again" : ""}. ${then}`;
 			return `${named} is in error${sandbox.reason === undefined ? "" : ` (${sandbox.reason.replace(/\.$/, "")})`}. ${does}`;
 		}
 	}
@@ -169,6 +170,11 @@ export function sandboxNotRunning(sandbox: NotRunningSandbox, apiBasePath: strin
 			if (nextStepOf(sandbox) === "delete") {
 				message = `The sandbox is in error${why}; it can only be deleted`;
 				hint = onlyDelete;
+				break;
+			}
+			if (errorCauseOf(sandbox) === "gone_from_host") {
+				message = `The sandbox is in error${why}`;
+				hint = `Once its host has it again, resume it with ${resume}, then try again`;
 				break;
 			}
 			message = `The sandbox is ${sandbox.state === "error" ? "in error" : sandbox.state}${why}; resume it first`;

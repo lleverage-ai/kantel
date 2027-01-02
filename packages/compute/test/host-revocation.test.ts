@@ -2,7 +2,7 @@
 import { KantelError } from "@kantel/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
-import { HOST_REVOKED_REASON } from "../src/hosts/host-admin.ts";
+import { HOST_REVOKED_REASON } from "../src/error-causes.ts";
 import { type ComputeStore, createMemoryStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { failure, going, setup } from "./service-fixture.ts";
@@ -21,6 +21,38 @@ describe("hosts", () => {
 		}
 		const deleted = await tom.deleteSandbox(running.id);
 		expect(deleted.state).toBe("deleted");
+	});
+
+	it("says a revoked host's sandboxes can only be deleted, whatever is tried with one, and one in error already", async () => {
+		const store = createMemoryStore();
+		const { tom, root } = setup(
+			{
+				...createStubBackend(),
+				stop: () => Promise.reject(new KantelError("unavailable", "The host isn't connected")),
+			},
+			{ store },
+		);
+		const [ran, failed, old] = [
+			await tom.createSandbox({ wait: true }),
+			await tom.createSandbox({ wait: true }),
+			await tom.createSandbox({ wait: true }),
+		];
+		await failure(tom.stopSandbox(failed.id, { wait: true }));
+		expect(await tom.getSandbox(failed.id)).toMatchObject({ state: "error", nextStep: "resume" });
+		await root.revokeHost(STUB_HOST_ID);
+		// As a gateway from before causes were stored leaves it.
+		await store.sandboxes.update(old.id, ({ errorCause: _, ...current }) => current);
+		for (const { id } of [ran, failed, old]) {
+			expect(await tom.getSandbox(id)).toMatchObject({ reason: HOST_REVOKED_REASON, nextStep: "delete" });
+			await failure(tom.resumeSandbox(id, { wait: true }));
+			await failure(tom.stopSandbox(id, { wait: true }));
+			expect(await tom.getSandbox(id)).toMatchObject({
+				state: "error",
+				reason: HOST_REVOKED_REASON,
+				nextStep: "delete",
+			});
+			expect((await tom.deleteSandbox(id)).state).toBe("deleted");
+		}
 	});
 
 	it("doesn't run a first create on a host revoked while the host made it", async () => {

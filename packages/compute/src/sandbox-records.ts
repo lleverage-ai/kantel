@@ -4,6 +4,7 @@
  */
 import type { computeSchema } from "@kantel/api";
 import { type KantelError, placementError } from "@kantel/contracts";
+import { errorCauseOf } from "./error-causes.ts";
 import {
 	type ComputeStore,
 	holdsPlace,
@@ -188,6 +189,7 @@ export function createSandboxRecords({ store, now, activeLimit }: SandboxRecords
 			stoppedAt: state === "stopped" || state === "paused" ? at : sandbox.stoppedAt,
 			lifecycle: (sandbox.lifecycle ?? 0) + 1,
 			reason: extra.reason ?? (stillUnresponsive ? sandbox.reason : undefined),
+			errorCause: extra.errorCause ?? (state === "stopping" ? errorCauseOf(sandbox) : undefined),
 			placementReason: extra.placementReason,
 			// Stranded only in the state its stranding wrote (`strandOn`).
 			strandedOn: extra.strandedOn,

@@ -681,6 +681,13 @@ describe("hosts service", () => {
 				() => "answered",
 				(error: unknown) => (isKantelError(error) ? `${error.code} ${String(error.details?.reason)}` : String(error)),
 			);
+		/** The host back, with what it had. */
+		const back = async () => {
+			const held = [...host.sandboxes.values()];
+			host = new FakeHost(service, a.hostId);
+			host.connect(held);
+			await tick();
+		};
 		/** `call` with the host holding `method` unanswered, then gone. */
 		const dropped = async (method: string, call: () => Promise<unknown>) => {
 			host.hold = (held) => (held === method ? new Promise<void>(() => undefined) : undefined);
@@ -689,9 +696,7 @@ describe("hosts service", () => {
 			while (!host.calls.slice(before).some((made) => made.method === method)) await tick();
 			service.hub.disconnect(a.hostId, 1001, "gone");
 			const answer = await pending;
-			host = new FakeHost(service, a.hostId);
-			host.connect();
-			await tick();
+			await back();
 			return answer;
 		};
 		// Sent, and its host gone while it waited: it may have been done there, so it isn't said to have been refused.
@@ -704,9 +709,7 @@ describe("hosts service", () => {
 		// Never sent, its host not connected: refused for its host.
 		service.hub.disconnect(a.hostId, 1001, "gone");
 		expect(await reasonOf(service.sandboxes.call("sbx-held", "sandbox.start"))).toBe("unavailable host_unavailable");
-		host = new FakeHost(service, a.hostId);
-		host.connect();
-		await tick();
+		await back();
 		// Not a boot: its host going is an ordinary `unavailable`.
 		expect(
 			await dropped("sandbox.exec", () => service.sandboxes.call("sbx-held", "sandbox.exec", { command: "true" })),
