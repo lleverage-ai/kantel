@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -33,6 +34,8 @@ type Flag struct {
 	Choices []string
 	// Secret is a value never shown again, as it lets in whoever has it.
 	Secret bool
+	// Tried are names people give it that it doesn't have, without their dashes: force and f for --yes.
+	Tried []string
 }
 
 // Parsed is a command line read against its flags.
@@ -49,6 +52,15 @@ type Parsed struct {
 	long []longFlag
 	// LetterAt is how many arguments came before the one-letter flag last given for a flag that takes a value.
 	LetterAt map[string]int
+	// untaken are the flags given that aren't among its flags.
+	untaken []untakenFlag
+}
+
+// untakenFlag is a flag the command line doesn't take: where in argv it is, the word it is given by, and its name without
+// dashes or value.
+type untakenFlag struct {
+	at          int
+	typed, name string
 }
 
 // longFlag is a flag given by its whole name: the index of its first word in argv, and the one after its last.
@@ -87,6 +99,16 @@ func findFlag(specs []Flag, name string) *Flag {
 	return nil
 }
 
+// triedFor is the flag that name, which none of specs has, is another name for (Flag.Tried); nil for none.
+func triedFor(specs []Flag, name string) *Flag {
+	for i := range specs {
+		if slices.Contains(specs[i].Tried, name) {
+			return &specs[i]
+		}
+	}
+	return nil
+}
+
 // longFlags are the flags a one-letter one that isn't there may be short for, such as --env for -e.
 func longFlags(specs []Flag, short string) []string {
 	letter, _, _ := strings.Cut(short[1:], "=")
@@ -97,6 +119,31 @@ func longFlags(specs []Flag, short string) []string {
 		}
 	}
 	return long
+}
+
+// nearestFlags are the flags whose names are a typo from name. Dashes aren't counted: with them, every name of three
+// letters would be a typo from every other (--all from --url).
+func nearestFlags(name string, specs []Flag) []string {
+	var names []string
+	for _, f := range specs {
+		if !f.Hidden {
+			names = append(names, f.Name)
+		}
+	}
+	near := Nearest(name, names, 3)
+	for i := range near {
+		near[i] = "--" + near[i]
+	}
+	return near
+}
+
+// unknownFlag is the refusal of a flag the command doesn't take, with those it may have meant.
+func unknownFlag(typed string, near []string) *Error {
+	message := "unknown flag " + typed
+	if hint := DidYouMean(near); hint != "" {
+		message += "." + hint
+	}
+	return Usage(message)
 }
 
 // Parse reads argv against specs: `--flag value`, `--flag=value`, repeats, booleans (`--flag`, `--flag=false`,
@@ -142,17 +189,14 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 					p.long = append(p.long, longFlag{i, i + 1, positive})
 					continue
 				}
-				var names []string
-				for _, s := range specs {
-					if !s.Hidden {
-						names = append(names, "--"+s.Name)
-					}
+				p.untaken = append(p.untaken, untakenFlag{i, token, name})
+				var near []string
+				if tried := triedFor(specs, name); tried != nil {
+					near = []string{"--" + tried.Name}
+				} else {
+					near = nearestFlags(name, specs)
 				}
-				msg := "unknown flag --" + name
-				if hint := DidYouMean(Nearest("--"+name, names, 3)); hint != "" {
-					msg += "." + hint
-				}
-				wrong(Usage(msg))
+				wrong(unknownFlag("--"+name, near))
 				continue
 			}
 			if f.Type == Bool || hasInline {
@@ -193,11 +237,13 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 				}
 			}
 			if f == nil {
-				msg := "unknown flag " + token
-				if hint := DidYouMean(longFlags(specs, token)); hint != "" {
-					msg += "." + hint
+				name, _, _ := strings.Cut(token[1:], "=")
+				p.untaken = append(p.untaken, untakenFlag{i, token, name})
+				near := longFlags(specs, token)
+				if tried := triedFor(specs, name); tried != nil {
+					near = []string{"--" + tried.Name}
 				}
-				wrong(Usage(msg))
+				wrong(unknownFlag("-"+name, near))
 				continue
 			}
 			if f.Type == Bool {

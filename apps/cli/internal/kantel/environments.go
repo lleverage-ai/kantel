@@ -425,7 +425,8 @@ func envGrantRmCommand() *cli.Command {
 func egressCommand() *cli.Command {
 	return &cli.Command{
 		Name: "egress", Summary: "A sandbox's outbound requests, refused ones too",
-		Args: []cli.Arg{{Name: "sandbox"}},
+		Meant: egressMeant,
+		Args:  []cli.Arg{{Name: "sandbox"}},
 		Flags: []cli.Flag{
 			{Name: "denied", Type: cli.Bool, Description: "Only the refused requests, of all Kantel keeps"},
 			{Name: "limit", Type: cli.String, Value: "<n>", Description: "At most this many, newest first (default 100, or with --denied all; Kantel keeps 1000)"},

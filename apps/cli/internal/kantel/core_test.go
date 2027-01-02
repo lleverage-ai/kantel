@@ -128,7 +128,7 @@ func TestErrorsAndExitCodes(t *testing.T) {
 
 	r = run(t, []string{"nwe"}, opts{})
 	eq(t, "typo exit", r.Code, 2)
-	contains(t, "typo", r.Stderr, `there is no command "nwe". Did you mean kantel new?`)
+	contains(t, "typo", r.Stderr, "there is no command \"nwe\".\nDid you mean: kantel new\n")
 
 	r = run(t, []string{"new", "--tpye", "microvm"}, opts{})
 	contains(t, "flag typo", r.Stderr, "unknown flag --tpye. Did you mean --type?")
@@ -638,10 +638,10 @@ func TestNamesAnUnknownFlagWithNoCommand(t *testing.T) {
 		{"--frobnicate http://127.0.0.1:1 list", "kantel: unknown flag --frobnicate\n", 2},
 		{"port --ulr http://127.0.0.1:1 list", "kantel: unknown flag --ulr. Did you mean --url?\n", 2},
 		{"port --url http://127.0.0.1:1 frobnicate", `kantel: there is no command "port frobnicate".`, 2},
-		{"port --all lst", `kantel: there is no command "port lst". Did you mean kantel port list?`, 2},
+		{"port --all lst", "kantel: there is no command \"port lst\".\nDid you mean: kantel port list <sandbox>\n", 2},
 		{"port --jsn", "kantel: unknown flag --jsn. Did you mean --json?\n", 2},
 		// A word near a command's is the likelier slip.
-		{"--all lst", `kantel: there is no command "lst". Did you mean kantel list?`, 2},
+		{"--all lst", "kantel: there is no command \"lst\".\nDid you mean: kantel list --all\n", 2},
 		{"--url http://127.0.0.1:1", "kantel: give a command\n", 2},
 		{"--", "kantel: give a command\n", 2},
 		{"--json --version", "", 0},

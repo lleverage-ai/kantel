@@ -55,8 +55,10 @@ func shortLine(line string) string {
 
 // outputFlags are how much of a command's output logs and attach print.
 var outputFlags = []cli.Flag{
+	{Name: "follow", Type: cli.Bool, Short: "f",
+		Description: "Go on printing it while the command runs: the default, so this changes nothing"},
 	{Name: "no-follow", Type: cli.Bool, Description: "Print what there is now and stop"},
-	{Name: "tail", Type: cli.String, Value: "<n>", Description: "Start from the last n lines of its stdout, and of its stderr (at most 1 MiB of each)"},
+	{Name: "tail", Type: cli.String, Value: "<n>", Tried: []string{"n", "lines"}, Description: "Start from the last n lines of its stdout, and of its stderr (at most 1 MiB of each)"},
 }
 
 const outputFlagsDetails = "--no-follow exits with the code of a command that has ended, and 0 for one still running, which it says on\n" +
@@ -70,7 +72,11 @@ func outputOptions(c *cli.Context) (followOptions, error) {
 	if err == nil && tail != nil && c.JSON {
 		err = cli.Usage("--json prints the command's whole record: leave out --tail")
 	}
-	return followOptions{tail: tail, once: c.Bool("no-follow")}, err
+	follow, said := c.Parsed.BoolSet("follow")
+	if err == nil && follow && c.Bool("no-follow") {
+		err = cli.Usage("give --follow or --no-follow, not both")
+	}
+	return followOptions{tail: tail, once: c.Bool("no-follow") || said && !follow}, err
 }
 
 var commandArgs = []cli.Arg{{Name: "sandbox"}, {Name: "command"}}
@@ -168,6 +174,7 @@ func psCommand() *cli.Command {
 		Name:    "ps",
 		Summary: "A sandbox's commands, newest first, running ones included",
 		Args:    SandboxArg,
+		Meant:   psMeant,
 		Flags:   []cli.Flag{cursorFlag},
 		Run: func(c *cli.Context) error {
 			client, err := Client(c)
@@ -222,6 +229,7 @@ func killCommand() *cli.Command {
 		Name:    "kill",
 		Summary: "Stop a running command, and everything it started",
 		Args:    commandArgs,
+		Meant:   killMeant,
 		Run: func(c *cli.Context) error {
 			client, err := Client(c)
 			if err != nil {
@@ -406,7 +414,7 @@ func filesRmCommand() *cli.Command {
 		Name:    "files rm",
 		Summary: "Delete a file, or with -r a directory and everything in it",
 		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "path"}},
-		Flags:   []cli.Flag{{Name: "recursive", Type: cli.Bool, Short: "r", Description: "Delete a directory and everything in it"}},
+		Flags:   []cli.Flag{{Name: "recursive", Type: cli.Bool, Short: "r", Tried: []string{"R", "rf", "fr"}, Description: "Delete a directory and everything in it"}},
 		Run: func(c *cli.Context) error {
 			p := c.Arg(1)
 			client, err := Client(c)

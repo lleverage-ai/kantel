@@ -26,6 +26,8 @@ type Error struct {
 	Code string
 	Hint string
 	Exit int
+	// guesses are the lines its hint says, for a guess at another line that leads to this one.
+	guesses []Guess
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -213,11 +215,17 @@ func editDistance(a, b string) int {
 
 // DidYouMean is ` Did you mean x?` or ` Did you mean x, y or z?`, or nothing.
 func DidYouMean(options []string) string {
-	switch len(options) {
-	case 0:
+	if len(options) == 0 {
 		return ""
-	case 1:
-		return " Did you mean " + options[0] + "?"
 	}
-	return " Did you mean " + strings.Join(options[:len(options)-1], ", ") + " or " + options[len(options)-1] + "?"
+	return " Did you mean " + oneOf(options) + "?"
+}
+
+// oneOf is options as a person says them: x, or x, y or z.
+func oneOf(options []string) string {
+	last := len(options) - 1
+	if last == 0 {
+		return options[0]
+	}
+	return strings.Join(options[:last], ", ") + " or " + options[last]
 }

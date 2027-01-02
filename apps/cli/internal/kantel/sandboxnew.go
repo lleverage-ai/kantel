@@ -19,24 +19,25 @@ func newCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "new",
 		Summary: "Create a sandbox and wait until it runs",
+		Meant:   newMeant,
 		Flags: []cli.Flag{
 			{Name: "type", Type: cli.String, Value: "<isolate|microvm>", Choices: []string{"isolate", "microvm"},
 				Description: "microvm (default where a host offers one): a full Linux with Docker and SSH; isolate: starts in milliseconds"},
 			sizeFlag,
 			{Name: "disk", Type: cli.String, Value: "<GB>", Description: "A microVM's disk in GB, whatever its size (default: its size's); within the hosts' limits"},
-			{Name: "vcpus", Type: cli.String, Value: "<n>", Description: "A microVM's vCPUs, in place of --size (default: the default size's, or the nearest --memory goes with)"},
-			{Name: "memory", Type: cli.String, Value: "<GB>", Description: "A microVM's memory in GB, in place of --size (default: the default size's, or the nearest --vcpus goes with)"},
-			{Name: "name", Type: cli.String, Value: "<name>", Description: "Default: a generated name"},
+			{Name: "vcpus", Type: cli.String, Value: "<n>", Tried: []string{"cpu", "cpus"}, Description: "A microVM's vCPUs, in place of --size (default: the default size's, or the nearest --memory goes with)"},
+			{Name: "memory", Type: cli.String, Value: "<GB>", Tried: []string{"m", "mem", "ram"}, Description: "A microVM's memory in GB, in place of --size (default: the default size's, or the nearest --vcpus goes with)"},
+			{Name: "name", Type: cli.String, Value: "<name>", Tried: []string{"n"}, Description: "Default: a generated name"},
 			{Name: "from", Type: cli.String, Value: "<snapshot>", Description: "Start from a snapshot's ID or a saved one's name"},
 			{Name: "template", Type: cli.String, Value: "<template>", Description: "Make a microVM from a template, its name or ID (experimental; kantel template list shows them). " +
 				"Not with --from, --type isolate, --auto-upgrade or --auto-upgrade-from"},
 			imageFlag,
-			{Name: "auto-stop", Type: cli.String, Value: "<time|never>", Description: "Stop by itself this long after it starts, " + cli.TimeUnits + " (default 60)"},
+			{Name: "auto-stop", Type: cli.String, Value: "<time|never>", Tried: []string{"ttl", "timeout"}, Description: "Stop by itself this long after it starts, " + cli.TimeUnits + " (default 60)"},
 			{Name: "idle-stop", Type: cli.String, Value: idleStop.Value, Description: idleStop.Description + " (default never)"},
 			{Name: "label", Type: cli.String, Multiple: true, Value: "<k=v>", Description: "A label; repeat for more"},
 			{Name: "env", Type: cli.String, Short: "e", Multiple: true, Value: "<K=V|env>",
 				Description: "K=V: a variable every command sees (not a secret); or an environment to start from. Repeat it for more"},
-			{Name: "port", Type: cli.String, Multiple: true, Value: "<port[:public]>", Description: "Give this port an HTTPS URL once it runs; repeat it"},
+			{Name: "port", Type: cli.String, Multiple: true, Value: "<port[:public]>", Tried: []string{"p", "publish"}, Description: "Give this port an HTTPS URL once it runs; repeat it"},
 			// What --port was called, before a machine was a host too.
 			{Name: "host", Type: cli.String, Multiple: true, Hidden: true, Value: "<port[:public]>", Description: "As --port"},
 			{Name: "on", Type: cli.String, Value: "<host>", Description: "Run it on this host, its name or ID (kantel hosts list shows them)"},
@@ -492,9 +493,10 @@ func typeOffered(c *cli.Context, client *api.Client, body api.CreateSandboxBody)
 func forkCommand() *cli.Command {
 	return &cli.Command{
 		Name: "fork", Summary: "Copy a sandbox into new ones", Args: SandboxArg,
+		Meant: cli.StrayIs("name"),
 		Flags: []cli.Flag{
 			{Name: "count", Type: cli.String, Value: "<n>", Description: "How many copies (default 1)"},
-			{Name: "name", Type: cli.String, Value: "<name>", Description: "The copies' name"},
+			{Name: "name", Type: cli.String, Value: "<name>", Tried: []string{"n"}, Description: "The copies' name"},
 			{Name: "snapshot", Type: cli.String, Value: "<id>", Description: "Copy this snapshot of it; default its newest"},
 			noWaitFlag,
 		},

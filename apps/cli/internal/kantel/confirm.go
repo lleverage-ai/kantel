@@ -13,7 +13,7 @@ import (
 
 // yesFlag is the --yes of a command that does what, such as `delete it: this can't be undone`.
 func yesFlag(what string) cli.Flag {
-	return cli.Flag{Name: "yes", Type: cli.Bool, Short: "y",
+	return cli.Flag{Name: "yes", Type: cli.Bool, Short: "y", Tried: []string{"f", "force", "rf", "fr"},
 		Description: "Yes, " + what + ". Without it you're asked at a terminal, and refused anywhere else"}
 }
 

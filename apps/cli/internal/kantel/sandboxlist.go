@@ -17,8 +17,9 @@ func listCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "list",
 		Summary: "List running sandboxes, or all of them",
+		Meant:   cli.StrayFor("info"),
 		Flags: []cli.Flag{
-			{Name: "all", Type: cli.Bool, Description: "Include stopped, paused and errored ones"},
+			{Name: "all", Type: cli.Bool, Tried: []string{"a"}, Description: "Include stopped, paused and errored ones"},
 			{Name: "label", Type: cli.String, Multiple: true, Value: "<k=v>", Description: "Only those with this label"},
 			{Name: "on", Type: cli.String, Value: "<host>", Description: "Only those on this host, its name or ID"},
 			{Name: "mine", Type: cli.Bool, Description: "Only your own, not the ones others share in an organisation"},

@@ -19,8 +19,8 @@ go run ./cmd/kantel-docs -check      # CI: fails if it is out of date (so does g
   call: retries where a call is safe to send again, `Idempotency-Key`s, `api.Raw` to keep Kantel's answer as it is for
   `--json`, and `api.Nullable` for a field that may be `null`.
 - `internal/cli` is what both programs are built on: the command table (`Program`, `Section`, `Command`, `Flag`), from
-  which help, `help --json`, completion and the docs' reference are made; the parser; errors and exit codes; colour,
-  tables and spinners for a terminal only; config.
+  which help, `help --json`, completion and the docs' reference are made; the parser; errors and exit codes; what a line
+  that can't be run most likely meant (`guess.go`); colour, tables and spinners for a terminal only; config.
 - `internal/kantel` is `kantel`'s commands, a file for each section of its help, which lists the section's commands
   (`sandboxes.go` is "Sandboxes"); those of a longer section are in files by what they are about (`sandboxnew.go`,
   `sandboxlist.go`, `lifecycle.go`, `move.go`). A command reads its flags from `*cli.Context`, gets its client with

@@ -214,6 +214,7 @@ func sshCommand() *cli.Command {
 			{What: "Lines piped to an isolate's pseudo-shell", Line: "printf 'cd app\\nnode test.js\\n' | kantel ssh web"},
 		},
 		PassesCode: func(c *cli.Context) bool { return len(c.Rest) > 0 },
+		Meant:      terminalMeant,
 		Run:        runSSHCommand,
 	}
 }
