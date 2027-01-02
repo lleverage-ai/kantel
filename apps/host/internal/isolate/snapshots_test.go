@@ -308,3 +308,22 @@ func TestASandboxKeptElsewhereKeepsItsFiles(t *testing.T) {
 		t.Errorf("%d files are kept with the disk away, not both", got)
 	}
 }
+
+// While a sandbox's directory can't be looked at, what it names isn't known, and no file is deleted.
+func TestACollectionKeepsAllItCantLookAt(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may look at anything")
+	}
+	c := newCollector(t)
+	c.create("iso_1", "")
+	c.run("iso_1", "write a.txt kept")
+	m := nativeManager(t, Config{Root: c.cfg.Root, Binary: os.Args[0], Assets: t.TempDir()})
+	sandboxes := filepath.Join(c.cfg.Root, "sandboxes")
+	// Listed, but nothing in it opened.
+	c.must(os.Chmod(sandboxes, 0o400))
+	defer os.Chmod(sandboxes, 0o700)
+	m.collectBlobs()
+	if got := c.blobs("acct"); got != 1 {
+		t.Errorf("%d files are kept, not the one", got)
+	}
+}

@@ -171,7 +171,8 @@ func New(cfg Config) (*Manager, error) {
 	}
 	for _, e := range sbs {
 		dir := filepath.Join(root, "sandboxes", e.Name())
-		if !isDir(dir) {
+		// A file is none. What can't be looked at may be one, and is said below.
+		if info, err := os.Stat(dir); err == nil && !info.IsDir() {
 			continue
 		}
 		rec, err := readRecord(dir)
@@ -205,12 +206,6 @@ func (m *Manager) making() (string, error) {
 // link here by its ID, is the host's all the same to load, list and keep the files of.
 func ownEntry(e os.DirEntry) bool {
 	return e.IsDir() && validID(e.Name())
-}
-
-// isDir is whether path is a directory, or a link to one.
-func isDir(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
 }
 
 // removeUnrecorded deletes the sandboxes and snapshots with no record, before any is made: an earlier run ended as it
