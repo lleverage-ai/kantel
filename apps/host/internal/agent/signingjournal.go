@@ -109,7 +109,7 @@ func (b *signingBatcher) keepIn(path string) {
 	if err != nil {
 		b.log.Warn("couldn't read the Git signing decisions kept on disk: no Git commit or tag is signed on this host until they can be", "path", path, "error", err)
 	}
-	go b.keepJournal(path, err == nil)
+	b.journals.Go(func() { b.keepJournal(path, err == nil) })
 }
 
 // load takes on what the file at path has, before what was made since, and has it kept there from now on.
