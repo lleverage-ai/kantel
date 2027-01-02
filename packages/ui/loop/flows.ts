@@ -2016,7 +2016,8 @@ const FLOWS: readonly Flow[] = [
 		run: async (page) => {
 			const row = (name: string) => page.locator(`[data-entry="home/user/data/${name}"]`);
 			const top = async (name: string) => Math.round((await row(name).boundingBox())?.y ?? Number.NaN);
-			await rows.last().scrollIntoViewIfNeeded();
+			const more = page.getByRole("button", { name: "Show more" });
+			await more.scrollIntoViewIfNeeded();
 			const first = await top("00490-reading.json");
 			await more.click();
 			await page.getByText("The gateway didn't answer.").waitFor();
