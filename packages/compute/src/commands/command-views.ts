@@ -63,36 +63,46 @@ export function createCommandViews(options: CommandViewsOptions): CommandViews {
 	};
 
 	/**
-	 * Whether a kill of a command may have left it running: itself, or its run again (`rerunAs`), which a kill of it kills
-	 * too (`killStored`), and which may not have been told, or not even be recorded killed.
+	 * What an ended command was run again as: as its end says (`rerunAs`), or, where the call that ran it went before it
+	 * could say so, as it was to be (`rerunStarting`), if that was ever recorded.
 	 */
-	const killedMayRun = async (command: CommandHead, sandbox: KilledIn): Promise<boolean> => {
-		if (mayBeRunning(command, sandbox)) return true;
-		if (command.rerunAs === undefined || command.state === "running") return false;
-		const rerun = await store.commandHead(command.rerunAs);
-		if (rerun === undefined) return false;
-		return mayBeRunning(rerun, sandbox) || (command.state === "killed" && rerun.state === "running");
+	const rerunOf = async (command: CommandHead): Promise<CommandHead | undefined> => {
+		const rerunId = command.rerunAs ?? command.rerunStarting;
+		return command.state === "running" || rerunId === undefined ? undefined : store.commandHead(rerunId);
 	};
 
-	const statusView: CommandViews["statusView"] = async (command, sandbox, principal, role) => ({
-		id: command.id,
-		sandboxId: command.sandboxId,
-		command: command.command,
-		cwd: command.cwd,
-		state: command.state,
-		exitCode: command.exitCode,
-		...((await killedMayRun(command, sandbox)) ? { mayBeRunning: true as const } : {}),
-		startedAt: command.startedAt,
-		endedAt: command.endedAt,
-		durationMs: command.durationMs,
-		...(command.createdBy !== undefined && showsMaker(command, principal, role)
-			? { createdBy: command.createdBy }
-			: {}),
-		...(command.needsMicrovm === undefined ? {} : { needsMicrovm: { ...command.needsMicrovm } }),
-		...(command.terminated === undefined ? {} : { terminated: command.terminated }),
-		...(command.rerunAs === undefined ? {} : { rerunAs: command.rerunAs }),
-		...(command.rerunOf === undefined ? {} : { rerunOf: command.rerunOf }),
-	});
+	/**
+	 * Whether a kill of a command may have left it running: itself, or its run again, which a kill of it kills too
+	 * (`killStored`), and which may not have been told, or not even be recorded killed.
+	 */
+	const killedMayRun = (command: CommandHead, rerun: CommandHead | undefined, sandbox: KilledIn): boolean =>
+		mayBeRunning(command, sandbox) ||
+		(rerun !== undefined &&
+			(mayBeRunning(rerun, sandbox) || (command.state === "killed" && rerun.state === "running")));
+
+	const statusView: CommandViews["statusView"] = async (command, sandbox, principal, role) => {
+		const rerun = await rerunOf(command);
+		const rerunAs = command.rerunAs ?? rerun?.id;
+		return {
+			id: command.id,
+			sandboxId: command.sandboxId,
+			command: command.command,
+			cwd: command.cwd,
+			state: command.state,
+			exitCode: command.exitCode,
+			...(killedMayRun(command, rerun, sandbox) ? { mayBeRunning: true as const } : {}),
+			startedAt: command.startedAt,
+			endedAt: command.endedAt,
+			durationMs: command.durationMs,
+			...(command.createdBy !== undefined && showsMaker(command, principal, role)
+				? { createdBy: command.createdBy }
+				: {}),
+			...(command.needsMicrovm === undefined ? {} : { needsMicrovm: { ...command.needsMicrovm } }),
+			...(command.terminated === undefined ? {} : { terminated: command.terminated }),
+			...(rerunAs === undefined ? {} : { rerunAs }),
+			...(command.rerunOf === undefined ? {} : { rerunOf: command.rerunOf }),
+		};
+	};
 
 	const commandView: CommandViews["commandView"] = async (command, sandbox, principal, role) => ({
 		...(await statusView(command, sandbox, principal, role)),

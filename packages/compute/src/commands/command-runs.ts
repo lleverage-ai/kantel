@@ -1,7 +1,6 @@
 /** One run of a command in a running sandbox, from its record to its end. */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";
-import { loggedAs } from "@kantel/contracts/failure-log";
 import type { AccountFence } from "../accounts/account-fence.ts";
 import type { Activity } from "../activity.ts";
 import type { Principal } from "../auth.ts";
@@ -25,6 +24,9 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const STOP_SETTLE_MS = 120_000;
 /** The longest between two reads of a sandbox whose stop is waited for: one made here is heard of at once. */
 const STOP_POLL_MAX_MS = 5_000;
+/** How long after a failed try a command that never ran is forgotten again: from the first, doubling, to the last. */
+const FORGET_AGAIN_MIN_MS = 250;
+const FORGET_AGAIN_MAX_MS = 32_000;
 
 export interface CommandRunsOptions {
 	readonly store: ComputeStore;
@@ -53,6 +55,8 @@ export interface RunCommandHow {
 	readonly id?: string;
 	/** Run as root (`ExecRequest.asRoot`): Kantel's own commands only, never a caller's. */
 	readonly asRoot?: boolean;
+	/** Told as it is sent: a call that fails before that has run nothing. */
+	readonly sending?: () => void;
 	/**
 	 * What is done once its result is in and before it is recorded as ended, so a follower never sees it end without it
 	 * (an upgrade and its run again), and what to add to its record.
@@ -175,6 +179,41 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 		command: StoredCommand,
 	): Promise<{ readonly runs: boolean; readonly command: StoredCommand; readonly machineAt?: number }> {
 		await store.commands.put(command);
+		try {
+			return await admitted(principal, current, command);
+		} catch (error) {
+			await forgetUnsent(command);
+			throw error;
+		}
+	}
+
+	/**
+	 * Forgets a command that was recorded and never sent, as its call fails: nothing else would end it. A store that
+	 * doesn't take it is asked again a few times, in the background.
+	 */
+	async function forgetUnsent({ id }: StoredCommand): Promise<void> {
+		const forget = () => store.commands.delete(id);
+		const again = async () => {
+			for (let wait = FORGET_AGAIN_MIN_MS; ; wait *= 2) {
+				await pauseUnlessClosed(wait);
+				if (closed.aborted) return;
+				try {
+					await forget();
+					return;
+				} catch (error) {
+					if (wait >= FORGET_AGAIN_MAX_MS) throw error;
+				}
+			}
+		};
+		await forget().catch(() => keepGoing(again(), "forgetting a command never run", id));
+	}
+
+	/** `admit`'s checks, of a command as it has just been stored. */
+	async function admitted(
+		principal: Principal,
+		current: StoredSandbox,
+		command: StoredCommand,
+	): Promise<{ readonly runs: boolean; readonly command: StoredCommand; readonly machineAt?: number }> {
 		// Checked once stored, as a create is: a command landing as its sandbox's account is deleted (its sandbox gone
 		// or the account closed) is forgotten and never run, and the sandbox is read again right before sending so a boot
 		// that dropped its memory or a stop that landed meanwhile is caught. Read together: one round trip.
@@ -182,18 +221,9 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 			accountOpen(command.accountId),
 			store.sandboxes.get(command.sandboxId),
 		]);
-		if (!open) {
-			await store.commands.delete(command.id);
-			throw accountClosed();
-		}
-		let running: StoredSandbox;
-		try {
-			if (latestSandbox === undefined) throw notFound("sandbox");
-			running = await requireRunning(principal, latestSandbox, "exec", current);
-		} catch (error) {
-			await store.commands.delete(command.id).catch(loggedAs("forgetting a command never run", command.id));
-			throw error;
-		}
+		if (!open) throw accountClosed();
+		if (latestSandbox === undefined) throw notFound("sandbox");
+		const running = await requireRunning(principal, latestSandbox, "exec", current);
 		const generation = running.memoryDropped?.generation ?? 0;
 		const written =
 			generation > (command.memoryGeneration ?? 0)
@@ -214,13 +244,12 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 
 	/**
 	 * A run again starts only while the command it runs again still runs: one killed meanwhile (the kill found no run
-	 * again recorded to reach, `reachRerun`) has it killed before it starts, as one killed since is. Answers it as
-	 * killed, or undefined where it may start.
+	 * again recorded to reach, `killRerun`) has it killed before it starts, as one killed since is. Answers it as
+	 * killed, or undefined where it may start. Where that can't be told it never starts.
 	 */
 	async function killedBeforeRerun(command: StoredCommand, rerunOf: string): Promise<StoredCommand | undefined> {
 		const original = await store.commands.get(rerunOf);
 		if (original?.state === "running") return undefined;
-		runningCommands.delete(command.id);
 		const at = now();
 		const unrun = await settleCommand(command.id, (latest) => ({
 			...latest,
@@ -230,16 +259,24 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 			endedAt: at,
 			durationMs: at - latest.startedAt,
 		}));
-		// The kill found no run again to link (it wasn't recorded yet): link it now, leaving the original as it ended,
-		// so the killed command still says which run again it had.
-		if (original !== undefined) {
-			await store.commands.update(original.id, (latest) =>
-				latest.rerunAs === undefined && latest.sandboxId === command.sandboxId
-					? { ...latest, rerunAs: command.id }
-					: undefined,
-			);
-		}
 		return unrun ?? (await store.commands.get(command.id)) ?? command;
+	}
+
+	/**
+	 * A run again as it is, where it isn't to be sent: what it runs again was killed (`killedBeforeRerun`), or it was
+	 * itself, here, while that was asked. Its kill may not have reached its host, which then wouldn't refuse it.
+	 */
+	async function unsentRerun(
+		command: StoredCommand,
+		rerunOf: string,
+		signal: AbortSignal,
+	): Promise<StoredCommand | undefined> {
+		const killed = await killedBeforeRerun(command, rerunOf);
+		if (killed !== undefined || !signal.aborted) return killed;
+		const latest = await store.commands.get(command.id);
+		if (latest !== undefined && latest.state !== "running") return latest;
+		// No kill ended the wait for it, but this gateway closing.
+		throw new KantelError("unavailable", "Kantel was restarting before it could start the command: run it again");
 	}
 
 	/**
@@ -344,8 +381,16 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 		const controller = new AbortController();
 		runningCommands.set(command.id, controller);
 		if (how.rerunOf !== undefined) {
-			const killed = await killedBeforeRerun(command, how.rerunOf);
-			if (killed !== undefined) return killed;
+			const unsent = await unsentRerun(command, how.rerunOf, controller.signal).catch(async (error: unknown) => {
+				// Nothing follows it here any more, or no read would ever find it lost.
+				runningCommands.delete(command.id);
+				await forgetUnsent(command);
+				throw error;
+			});
+			if (unsent !== undefined) {
+				runningCommands.delete(command.id);
+				return unsent;
+			}
 		}
 		const detached = body.detached === true;
 		const run: CommandRun = {
@@ -354,6 +399,7 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 			stopUsing: useWhileRunning(command),
 			beforeEnd: how.beforeEnd,
 		};
+		how.sending?.();
 		const ended = backend
 			.exec(current.id, {
 				command: body.command,
