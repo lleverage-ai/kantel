@@ -196,6 +196,11 @@ describe("a sandbox's commands brought up to date", () => {
 		const together = [command("e", 3, "killed"), command("d", 3, "running"), ...read];
 		expect(newerThan(together)).toEqual({ since: 3, also: ["d", "b", "a"], except: ["e", "c"] });
 		expect(newerThan([])).toBeUndefined();
+		// One run from here says nothing of what else had started by then, until a read has it.
+		const mine = [command("z", 9, "exited"), ...read];
+		expect(newerThan(mine, new Set(["z"]))).toEqual({ since: 3, also: ["b", "a"], except: ["c"] });
+		expect(newerThan(mine)).toEqual({ since: 9, also: ["b", "a"], except: ["z"] });
+		expect(newerThan([command("z", 9, "running")], new Set(["z"]))).toBeUndefined();
 		const now = broughtUpToDate(
 			read,
 			new Map(

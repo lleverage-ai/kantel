@@ -50,7 +50,7 @@ export const QUEUE_LOG_EVERY_MS = 60_000;
 export interface RunnerPassesOptions {
 	readonly store: Pick<
 		ComputeStore,
-		"githubRunners" | "githubRunnerJobs" | "githubRunnerMachines" | "pruneGithubRunnerJobs"
+		"githubRunners" | "githubRunnerJobs" | "githubRunnerMachines" | "pruneGithubRunnerJobs" | "deleteGithubRunnerJobs"
 	>;
 	readonly now: () => number;
 	readonly log: (message: string) => void;
@@ -220,8 +220,8 @@ export function createRunnerPasses(options: RunnerPassesOptions): RunnerPasses {
 			const orphansLeft = await sweepOrphans(lease, record, 0, remaining);
 			if (remaining.size > 0 || orphansLeft > 0) return now() + ACTIVE_TICK_MS;
 			await hold(lease);
-			for (const job of await store.githubRunnerJobs.list({ integrationId: record.id })) {
-				await store.githubRunnerJobs.delete(job.id);
+			while ((await store.deleteGithubRunnerJobs({ integrationId: record.id }, JOB_PRUNE_BATCH)) >= JOB_PRUNE_BATCH) {
+				await hold(lease);
 			}
 			await store.githubRunners.delete(record.id);
 			forgetCaches(record.id);

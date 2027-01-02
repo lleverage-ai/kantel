@@ -272,7 +272,9 @@ func (m *Manager) dropSizeTemplates() {
 	m.sizeTemplatesDropped.Do(func() {
 		for _, size := range m.cfg.Sizes {
 			dir := filepath.Join(m.cfg.Root, "templates", size.Name)
-			_ = os.RemoveAll(dir + ".building")
+			if m.stillEnding(filepath.Join(dir+".building", "vm")) == nil {
+				_ = os.RemoveAll(dir + ".building")
+			}
 			if _, err := os.Stat(dir); err != nil {
 				continue
 			}

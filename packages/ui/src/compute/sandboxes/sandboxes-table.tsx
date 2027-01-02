@@ -79,8 +79,8 @@ function TableHead({
 				</Heading>
 				<Heading width={column.stops} from="half">
 					<HeadHint label="Stops in">
-						When auto-stop stops it, and saves a snapshot to start from again. Its page can push this back or make it
-						always on.
+						When it stops by itself, and saves a snapshot to start from again: by its auto-stop, or once it has been
+						idle for as long as its idle stop says. Its page can change both, or make it always on.
 					</HeadHint>
 				</Heading>
 				<Heading width={column.snapshot} from="wide">
@@ -125,6 +125,8 @@ export function SandboxesTable({
 	more?: {
 		readonly shown: number;
 		readonly total: number;
+		/** More of them are still being read. */
+		readonly partial: boolean;
 		readonly onShowMore: () => void;
 		readonly sentinelRef: (node: HTMLElement | null) => void;
 	};
@@ -144,6 +146,7 @@ export function SandboxesTable({
 							<td className="flex w-full items-center justify-between gap-3" colSpan={hosting === "hosted" ? 10 : 9}>
 								<span>
 									Showing {numberText(more.shown)} of {numberText(more.total)}
+									{more.partial ? " so far" : ""}
 								</span>
 								<Button size="sm" variant="ghost" onClick={more.onShowMore}>
 									Show more

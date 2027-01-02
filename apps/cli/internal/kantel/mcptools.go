@@ -825,7 +825,7 @@ var mcpTools = []mcpTool{
 			"Unless public, the URL carries a token: share it only with whoever should open it.",
 		Schema: schema(properties{
 			sandboxIDProp,
-			integer("port", "The port the server listens on.", intp(1), intp(65_535)),
+			integer("port", "The port the server listens on.", intp(1), intp(maxPort)),
 			boolean("public", "Anyone with the URL may open it, with no token. Default false."),
 		}, "sandboxId", "port"),
 		Annotations: toolAnnotations{Title: "Expose a port", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), IdempotentHint: boolp(true)},

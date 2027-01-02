@@ -34,6 +34,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/fsutil"
 )
 
 // Defaults.
@@ -428,9 +430,9 @@ func (c *Cache) linkLocked(image, dst string) (int64, error) {
 		if !errors.Is(err, syscall.EXDEV) {
 			return 0, err
 		}
-		// Another file system than the cache's: a copy (a reflink where it can be) the sandbox keeps to itself.
-		if out, err := exec.Command("cp", "--reflink=auto", image, tmp).CombinedOutput(); err != nil {
-			return 0, fmt.Errorf("copy the bundle image: %v: %s", err, strings.TrimSpace(string(out)))
+		// Another file system than the cache's: a sparse copy in Go the sandbox keeps to itself.
+		if err := fsutil.CopySparse(image, tmp); err != nil {
+			return 0, fmt.Errorf("copy the bundle image: %w", err)
 		}
 	}
 	if err := os.Rename(tmp, dst); err != nil {

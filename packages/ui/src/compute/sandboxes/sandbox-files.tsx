@@ -6,6 +6,7 @@ import { agoText } from "../../primitives/format.ts";
 import { SnapshotIcon } from "../../primitives/lucide.tsx";
 import type { Sandbox, SandboxesSource, SnapshotsSource } from "../compute-model.ts";
 import { type FilesAt, filesRoot, SnapshotFiles } from "../snapshots/snapshot-files.tsx";
+import { FileUploads, type SandboxUploads } from "./file-uploads.tsx";
 import type { ForkCalls } from "./sandbox-fork.ts";
 import { SandboxHistory } from "./sandbox-history.tsx";
 
@@ -89,6 +90,7 @@ export function FilesTab({
 	sandbox,
 	now,
 	at,
+	uploads,
 	onNavigate,
 	href,
 }: {
@@ -97,6 +99,8 @@ export function FilesTab({
 	sandbox: Sandbox;
 	now: number;
 	at: FilesAt;
+	/** What is on its way into it, which the page keeps. Absent: nothing can be put in it. */
+	uploads?: SandboxUploads | undefined;
 	onNavigate: (at: FilesAt) => void;
 	href?: (at: FilesAt) => string;
 }) {
@@ -104,18 +108,34 @@ export function FilesTab({
 	const files = source.files;
 	// An isolate's files are its /workspace only; a microVM's open at /home/user and go up to /.
 	const browse = { at, now, onNavigate, root: filesRoot(sandbox.kind), ...(href === undefined ? {} : { href }) };
+	// Whatever shows: one that stopped with some on their way says what became of them.
+	const coming = uploads === undefined ? null : <FileUploads uploads={uploads} sandboxId={sandbox.id} />;
 	if (shown === "live" && files !== undefined) {
 		return (
-			<div className="flex min-w-0 flex-col gap-3">
-				<SnapshotFiles source={files} snapshotId={sandbox.id} live {...browse} />
+			<div className="flex min-w-0 flex-col gap-between">
+				{coming}
+				<SnapshotFiles
+					source={files}
+					snapshotId={sandbox.id}
+					live
+					onUpload={uploads?.add}
+					changed={uploads?.settled}
+					{...browse}
+				/>
 			</div>
 		);
 	}
 	if (sandbox.snapshot === undefined) {
-		return <p className="m-0 text-sm text-muted">Its files show here once it's running.</p>;
+		return (
+			<div className="flex min-w-0 flex-col gap-3">
+				{coming}
+				<p className="m-0 text-sm text-muted">Its files show here once it's running.</p>
+			</div>
+		);
 	}
 	return (
 		<div className="flex min-w-0 flex-col gap-3">
+			{coming}
 			<p className="m-0 text-sm text-muted">
 				{sandbox.snapshot.takenAt === undefined
 					? "From its snapshot."

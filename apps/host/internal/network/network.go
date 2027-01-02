@@ -430,6 +430,27 @@ func (m *Manager) SetEgress(link *Link, egress string) error {
 	return nil
 }
 
+// Hold keeps a slot from being given to another, until Remove of its link, where the process of a VM from an earlier run
+// may still have its device open. False where it is used already: then it is another's, to remove as well.
+func (m *Manager) Hold(slot int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if slot <= 0 || slot >= m.slots() || m.used[slot] {
+		return false
+	}
+	m.used[slot] = true
+	return true
+}
+
+// SlotOfTap is the slot whose link's device is called tap, or 0.
+func (m *Manager) SlotOfTap(tap string) int {
+	slot, err := strconv.Atoi(strings.TrimPrefix(tap, "kt"))
+	if err != nil || slot <= 0 || slot >= m.slots() || m.LinkFor(slot, EgressNone).Tap != tap {
+		return 0
+	}
+	return slot
+}
+
 func (m *Manager) release(slot int) {
 	m.mu.Lock()
 	delete(m.used, slot)

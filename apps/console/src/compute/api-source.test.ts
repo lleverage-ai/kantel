@@ -14,7 +14,7 @@ import {
 } from "@kantel/compute";
 import { createStubBackend, STUB_HOST_ID } from "@kantel/compute/stub";
 import { KantelError } from "@kantel/contracts";
-import { type ComputeSource, FilesRefusedError, FileTooLargeError, sandboxActions } from "@kantel/ui";
+import { type ComputeSource, FilesRefusedError, FileThereError, FileTooLargeError, sandboxActions } from "@kantel/ui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { apiCompute } from "./api-source.ts";
 import { sandboxMeans } from "./live-usage.ts";
@@ -541,7 +541,7 @@ describe("sandboxes", () => {
 	it("opens only the screen asked for, and says why not where the gateway refuses it", async () => {
 		const { api, fetchApi } = setup();
 		const asked: string[] = [];
-		const source = await open(async (input, init) => {
+		const source = await open((input, init) => {
 			asked.push(new URL(input instanceof Request ? input.url : String(input), ORIGIN).pathname);
 			return fetchApi(input, init);
 		});
@@ -920,6 +920,11 @@ describe("sandboxes", () => {
 			signal,
 		);
 		expect(end).toMatchObject({ offset: 5, size: 5, truncated: false });
+		// Run from the console: answered as it starts, a row of the history from then on, and left to run.
+		const run = await source.sandboxes.runCommand?.(made.id, "echo from here");
+		expect(run).toMatchObject({ command: "echo from here", state: "running", by: "Ada" });
+		expect((await sdk.getCommand(made.id, run!.id)).id).toBe(run!.id);
+		expect((await source.sandboxes.history(made.id)).items.map(({ id }) => id)).toContain(run!.id);
 		// Stopped: how it ended, and whether it may still run, by what the API says of it now and not by what it printed.
 		const held = await sdk.runCommand(made.id, { command: "sleep 60", detached: true });
 		const killed = expect.objectContaining({ state: "killed", exitCode: 137 });
@@ -1019,6 +1024,170 @@ describe("templates", () => {
 		expect(stable).toMatchObject({ image: "kantel/sandbox", channel: "stable", digest: second });
 		expect(stable?.history.map((release) => release.digest)).toEqual([second, first]);
 		await api.service.idle();
+	});
+});
+
+describe("a file put in a running sandbox", () => {
+	/** The page's `XMLHttpRequest`, whose every request goes to `to`; `sent` is how many of them there were. */
+	function uploading(to: (input: string, init: RequestInit) => Promise<Response>) {
+		const requests: string[] = [];
+		vi.stubGlobal(
+			"XMLHttpRequest",
+			class {
+				readonly upload: { onprogress?: (event: { loaded: number }) => void } = {};
+				onload?: () => void;
+				onerror?: () => void;
+				onabort?: () => void;
+				status = 0;
+				responseText = "";
+				link = "";
+				open(method: string, link: string) {
+					requests.push(`${method} ${link.replace(/kfu_.*/, "kfu")}`);
+					this.link = link;
+				}
+				setRequestHeader() {}
+				abort() {
+					this.onabort?.();
+				}
+				send(body: Blob) {
+					this.upload.onprogress?.({ loaded: body.size });
+					to(this.link, { method: "PUT", body }).then(
+						async (response) => {
+							this.status = response.status;
+							this.responseText = await response.text();
+							this.onload?.();
+						},
+						() => this.onerror?.(),
+					);
+				}
+			},
+		);
+		return requests;
+	}
+	const streaming = (): SandboxBackend => {
+		const stub = createStubBackend();
+		return {
+			...stub,
+			fileStreams: {
+				available: async () => true,
+				read: async () => Promise.reject(new Error("nothing is downloaded here")),
+				size: async () => 0,
+				write: async (sandboxId, path, body) => {
+					const bytes = new Uint8Array(await new Response(body).arrayBuffer());
+					return { size: (await stub.writeFile(sandboxId, path, bytes)).size };
+				},
+				extractArchive: async () => Promise.reject(new Error("nothing is extracted here")),
+			},
+		};
+	};
+	/** `told`: an answer as the console is given it. */
+	async function running(backend: SandboxBackend, told = async (answer: Response) => answer) {
+		const { api, fetchApi } = setup({ backend, publicUrl: "https://elsewhere.test" });
+		const asked: string[] = [];
+		const source = await open(async (input, init) => {
+			asked.push(String(input instanceof Request ? input.url : input));
+			return told(await fetchApi(input, init));
+		});
+		const { id } = await source.sandboxes.create({ accountId: await personalAccount(source), kind: "microvm" });
+		await api.service.idle();
+		const sdk = createKantelClient({ baseUrl: "/v1", token: "person-ada", fetch: fetchApi });
+		const sent: number[] = [];
+		const letGo = new AbortController();
+		const put = (path: string, file: Blob, replace = false) =>
+			source.sandboxes.files?.upload?.(id, path, file, {
+				replace,
+				onSent: (bytes) => sent.push(bytes),
+				signal: letGo.signal,
+			}) as Promise<void>;
+		const read = async (path: string) => {
+			const part = await source.sandboxes.files?.read(id, path, { offset: 0, length: 16 });
+			return { size: part?.size, start: new TextDecoder().decode(part?.bytes) };
+		};
+		return { fetchApi, put, read, sent, letGo, sdk, id, asked };
+	}
+	afterEach(() => void vi.unstubAllGlobals());
+
+	it("goes whole, by a signed URL on this page's gateway where it is large, and replaces nothing unless told to", async () => {
+		const { fetchApi, put, read, sent, sdk, id } = await running(streaming());
+		const requests = uploading(fetchApi);
+		const bytes = new Uint8Array([0, 255, 128, 10]);
+		await put("home/user/new folder/small.bin", new Blob([bytes]));
+		expect((await read("home/user/new folder/small.bin")).size).toBe(4);
+		expect(requests).toEqual([]);
+
+		const large = new Blob(["large", new Uint8Array(1024 * 1024)]);
+		await put("home/user/large.bin", large);
+		expect(requests).toEqual(["PUT /v1/file-urls/kfu"]);
+		expect(sent).toEqual([large.size]);
+		expect(await read("home/user/large.bin")).toMatchObject({ size: large.size });
+
+		for (const again of [new Blob(["small"]), new Blob(["other", new Uint8Array(1024 * 1024)])]) {
+			const was = await read("home/user/large.bin");
+			await expect(put("home/user/large.bin", again)).rejects.toBeInstanceOf(FileThereError);
+			expect(await read("home/user/large.bin")).toEqual(was);
+			await put("home/user/large.bin", again, true);
+			expect((await read("home/user/large.bin")).size).toBe(again.size);
+		}
+		// A folder of that name is no file to replace.
+		await expect(put("home/user/new folder", new Blob(["x"]))).rejects.toThrow("There's a folder called new folder");
+		// Nor is a link free to take that leads nowhere, which a read of it says isn't there.
+		await sdk.runCommand(id, { command: "ln -s /nowhere /home/user/link" });
+		const link = async () =>
+			(await sdk.listFiles(id, { path: "/home/user" })).items.find(({ name }) => name === "link")?.kind;
+		expect(await link()).toBe("symlink");
+		await expect(put("home/user/link", new Blob(["x"]))).rejects.toBeInstanceOf(FileThereError);
+		expect(await link()).toBe("symlink");
+	});
+
+	it("finds one of its name however far down a long folder it is, reading no further", async () => {
+		const { put, sdk, id, asked } = await running(createStubBackend());
+		await sdk.runCommand(id, { command: "mkdir many; for i in $(seq 1000 2200); do echo x > many/f$i; done" });
+		const lists = () => asked.splice(0).filter((url) => url.includes("/files/list")).length;
+		lists();
+		await expect(put("home/user/many/f2200", new Blob(["y"]))).rejects.toBeInstanceOf(FileThereError);
+		expect(lists()).toBe(3);
+		await put("home/user/many/a", new Blob(["y"]));
+		expect(lists()).toBe(1);
+		await put("home/user/many/z", new Blob(["y"]));
+		expect(lists()).toBe(3);
+	});
+
+	it("finds one of its name past another whose name isn't text, and is told with something else in its place", async () => {
+		// A file called by the byte 0x80 is listed after every ASCII name and before é, and told as U+FFFD, which is after it.
+		const { put, read, sdk, id } = await running(createStubBackend(), async (answer) =>
+			answer.headers.get("content-type")?.includes("json") === true
+				? new Response((await answer.text()).replaceAll("\u0080", "\uFFFD"), answer)
+				: answer,
+		);
+		await sdk.runCommand(id, { command: "mkdir many; for i in $(seq 1001 1499); do echo x > many/f$i; done" });
+		await sdk.writeFile(id, { path: "/home/user/many/\u0080", content: "x" });
+		await sdk.writeFile(id, { path: "/home/user/many/é.txt", content: "kept" });
+		await expect(put("home/user/many/é.txt", new Blob(["y"]))).rejects.toBeInstanceOf(FileThereError);
+		expect((await read("home/user/many/é.txt")).start).toBe("kept");
+		await put("home/user/many/ü.txt", new Blob(["new"]));
+		expect((await read("home/user/many/ü.txt")).start).toBe("new");
+	});
+
+	it("is left to the CLI where it is large and its host, or a proxy on the way, takes no such file", async () => {
+		const large = new Blob([new Uint8Array(1024 * 1024 + 1)]);
+		await expect((await running(createStubBackend())).put("home/user/a", large)).rejects.toBeInstanceOf(
+			FileTooLargeError,
+		);
+		const { put, letGo } = await running(streaming());
+		let answer = async () => new Response("<html>Too large</html>", { status: 413 });
+		uploading(() => answer());
+		await expect(put("home/user/a", large)).rejects.toBeInstanceOf(FileTooLargeError);
+		answer = async () => Response.json({ error: { code: "exhausted", message: "The disk is full" } }, { status: 429 });
+		await expect(put("home/user/a", large)).rejects.toMatchObject({ status: 429, message: "The disk is full" });
+		// A host connected to another of the deployment's gateways: the URL is given, and refused once it is used.
+		answer = async () => Response.json({ error: { code: "not_supported", message: "Not here" } }, { status: 501 });
+		await expect(put("home/user/a", large)).rejects.toBeInstanceOf(FileTooLargeError);
+		answer = () => Promise.reject(new TypeError("Failed to fetch"));
+		await expect(put("home/user/a", large)).rejects.toBeInstanceOf(TypeError);
+		answer = () => new Promise<Response>(() => {});
+		const sending = put("home/user/a", large);
+		setTimeout(() => letGo.abort(), 20);
+		await expect(sending).rejects.toMatchObject({ name: "AbortError" });
 	});
 });
 
@@ -1918,7 +2087,7 @@ describe("egress", () => {
 		const { api, fetchApi } = setup();
 		const asked: string[] = [];
 		const urls: URL[] = [];
-		const source = await open((input, init) => {
+		const source = await open(async (input, init) => {
 			const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, ORIGIN);
 			asked.push(url.pathname);
 			urls.push(url);

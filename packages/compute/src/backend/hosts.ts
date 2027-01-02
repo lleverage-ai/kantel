@@ -221,6 +221,12 @@ export interface BackendScheduler {
 	/** Whether it has a sandbox placed on the host, one being made there included: what a move to another pool waits for. */
 	holds(hostId: string): Promise<boolean>;
 	/**
+	 * The IDs of sandboxes currently placed on, moving to, or upgrading to `hostId` (excluding lost, deleted, and
+	 * post-move cleanup leftovers): what `strandOn` uses to avoid scanning every starting sandbox across accounts, and
+	 * whose presence tells `holdsSandboxes` that `holds(hostId)` already checked every active placement on `hostId`.
+	 */
+	placedIdsOn?(hostId: string): Promise<readonly string[]>;
+	/**
 	 * The sandboxes it has placed on a host, what `fence` may cover there: among them one whose create or fork was
 	 * admitted there but whose answer was never seen, which its record doesn't place on any host yet. Not one moving, nor
 	 * one its host said it no longer had (unless fenced).

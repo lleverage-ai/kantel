@@ -172,6 +172,8 @@ const fieldFrame =
 const fieldKind = {
 	input: "h-control-md px-2.5 py-0 [line-height:inherit] pointer-coarse:h-control-lg",
 	textarea: "h-auto min-h-control-md resize-y px-2.5 py-2 leading-normal",
+	// A control tall at one row, as a single line is.
+	line: "h-auto min-h-control-md resize-none px-2.5 py-1 leading-normal pointer-coarse:min-h-control-lg pointer-coarse:py-1.5",
 	select:
 		"peer h-control-md cursor-pointer appearance-none py-0 pr-8 pl-2.5 [line-height:inherit] pointer-coarse:h-control-lg disabled:opacity-70",
 } as const;
@@ -227,7 +229,8 @@ export function TextField({
 
 /**
  * A labelled multi-line input for text a person writes out: a scheduled task's prompt, a note. It grows with its rows
- * and the person can drag it taller. Not the composer, which sends on Enter.
+ * and the person can drag it taller; `compact` is as tall as a
+ * `TextField` at one row, for one whose rows follow what is typed. Not the composer, which sends on Enter.
  */
 export function TextAreaField({
 	label,
@@ -240,8 +243,9 @@ export function TextAreaField({
 	className,
 	id: suppliedId,
 	rows = 4,
+	compact = false,
 	...rest
-}: ComponentProps<"textarea"> & Omit<FieldProps, "width">) {
+}: ComponentProps<"textarea"> & Omit<FieldProps, "width"> & { compact?: boolean }) {
 	const generatedId = useId();
 	const id = suppliedId ?? generatedId;
 	return (
@@ -249,7 +253,7 @@ export function TextAreaField({
 			<textarea
 				id={id}
 				rows={rows}
-				className={fieldClass("textarea", "full", mono)}
+				className={fieldClass(compact ? "line" : "textarea", "full", mono)}
 				aria-invalid={error !== undefined || undefined}
 				aria-describedby={describedBy(id, hint, error)}
 				{...rest}

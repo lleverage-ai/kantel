@@ -3,7 +3,7 @@
  * is in. It keeps what the last read said that no record does: each host's memory and mesh, and the pools there were.
  */
 import type { computeSchema } from "@kantel/api";
-import type { BackendCapabilities, SandboxBackend } from "../backend.ts";
+import type { BackendCapabilities, BackendHost, SandboxBackend } from "../backend.ts";
 import { type ComputeStore, OPERATOR_POOLS, type StoredHost, type StoredJoinToken, type StoredPool } from "../store.ts";
 import type { TemplateChanges } from "../templates/template-changes.ts";
 import type { GatewayWork } from "../work.ts";
@@ -30,6 +30,16 @@ export interface HostRefresh {
 	/** The pools as the last `ensureHosts` read them. */
 	poolsRead(): readonly StoredPool[];
 }
+
+/**
+ * The account a host is of; undefined for a shared one. One enrolled into an account stays that account's: the registry
+ * says so, or the enrolment it spent does (looked up once, when the host is first seen). Once private, never shared again.
+ */
+const ownerOf = (
+	host: BackendHost,
+	known: StoredHost | undefined,
+	enrolment: StoredJoinToken | undefined,
+): string | undefined => known?.accountId ?? host.accountId ?? enrolment?.accountId;
 
 export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 	const { store, backend, now, pools, templates } = options;
@@ -77,13 +87,8 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 			const grouped = new Map<string, StoredPool[]>();
 			for (const pool of allPools) grouped.set(pool.owner, [...(grouped.get(pool.owner) ?? []), pool]);
 			for (const [owner, owned] of grouped) ownerPools.set(owner, Promise.resolve(owned));
-			/**
-			 * The pool a host is in: `wanted` where it is one of the owner's pools, else the owner's default. So a host is in
-			 * a pool that exists whatever raced: one from before pools, one joined with a token whose pool was deleted
-			 * meanwhile, and one in a pool deleted as it was moved or joined there all go to the default. None where the
-			 * owner's pools can't be made (an account closing, whose hosts are being revoked).
-			 */
-			const poolFor = async (owner: string, wanted: string | undefined): Promise<string | undefined> => {
+			/** An owner's pools, its default made where it has none. */
+			const poolsFor = (owner: string): Promise<StoredPool[]> => {
 				let read = ownerPools.get(owner);
 				if (read === undefined) {
 					// An account gone or closing gets none made: its hosts are being revoked.
@@ -94,9 +99,20 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 						}
 						return pools.poolsOf(owner).catch(() => []);
 					})();
+					// Waited for by whoever asks, perhaps once another read has failed, and then by nobody (`write`).
+					read.catch(() => undefined);
 					ownerPools.set(owner, read);
 				}
-				const known = await read;
+				return read;
+			};
+			/**
+			 * The pool a host is in: `wanted` where it is one of the owner's pools, else the owner's default. So a host is in
+			 * a pool that exists whatever raced: one from before pools, one joined with a token whose pool was deleted
+			 * meanwhile, and one in a pool deleted as it was moved or joined there all go to the default. None where the
+			 * owner's pools can't be made (an account closing, whose hosts are being revoked).
+			 */
+			const poolFor = async (owner: string, wanted: string | undefined): Promise<string | undefined> => {
+				const known = await poolsFor(owner);
 				if (wanted === undefined) return defaultPoolOf(known)?.id;
 				if (known.some((pool) => pool.id === wanted)) return wanted;
 				// Not in the pools read: made since (a move into it read after them) unless it has gone.
@@ -104,15 +120,20 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 				if (since !== undefined && since.owner === owner) return wanted;
 				return defaultPoolOf(known)?.id ?? wanted;
 			};
+			// What hosts seen for the first time spent to join, and the pools of owners with none, are read for all of them at
+			// once: a fleet that joins together would hold up whoever reads the hosts, host by host.
+			const enrolments = await enrolmentsOf(capabilities.hosts.flatMap(({ id }) => (byId.has(id) ? [] : [id])));
+			for (const host of capabilities.hosts) {
+				const known = byId.get(host.id);
+				if (known?.state !== "revoked") void poolsFor(ownerOf(host, known, enrolments.get(host.id)) ?? OPERATOR_POOLS);
+			}
 			for (const host of capabilities.hosts) {
 				if (host.memory !== undefined) hostMemory.set(host.id, host.memory);
 				if (host.mesh !== undefined) hostMesh.set(host.id, host.mesh);
 				const known = byId.get(host.id);
 				const reachable = host.connected !== false;
-				// A host enrolled into an account stays that account's: the registry says so, or the enrolment it spent does
-				// (looked up once, when the host is first seen). Once private, never shared again.
-				const enrolment = known === undefined ? await enrolmentOf(host.id) : undefined;
-				const accountId = known?.accountId ?? host.accountId ?? enrolment?.accountId;
+				const enrolment = enrolments.get(host.id);
+				const accountId = ownerOf(host, known, enrolment);
 				// Its pool: the one it is in; else, first seen, the one its join token named; else (one from before pools, or
 				// a pool that has gone) its owner's default (`poolFor`). A revoked host's is left.
 				const poolId =
@@ -267,10 +288,14 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 		return hostsReady;
 	};
 
-	/** The join token a host spent, where this store minted it: the account and pool it joined the host to. */
-	async function enrolmentOf(hostId: string): Promise<StoredJoinToken | undefined> {
-		const [token] = await store.joinTokens.list({ hostId });
-		return token;
+	/** The join token each host spent, where this store minted it: the account and pool it joined the host to. */
+	async function enrolmentsOf(hostIds: readonly string[]): Promise<ReadonlyMap<string, StoredJoinToken>> {
+		const spent = new Map<string, StoredJoinToken>();
+		if (hostIds.length === 0) return spent;
+		for (const token of await store.joinTokens.list(undefined, { hostId: hostIds })) {
+			if (token.hostId !== undefined && !spent.has(token.hostId)) spent.set(token.hostId, token);
+		}
+		return spent;
 	}
 
 	// The hosts whose registry is being told their pool (`tellPool`), and the pool told to each that keeps none.

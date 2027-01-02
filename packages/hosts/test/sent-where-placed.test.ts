@@ -238,10 +238,11 @@ describe("what a wait of its own holds up", () => {
 
 describe("a host that connects again without the sandbox", () => {
 	it("as a call to it was being made is sent nothing, though it is connected as the call is", async () => {
-		const { backend, hold, drop, connects, since } = await setup();
-		// Between its placement's read and its send is its host's record's.
+		const { service, hold, drop, connects, since } = await setup();
+		// Between its placement's read and its send is its host's record's, for whether it may have the key.
 		const at = hold("getHost");
-		const updating = outcome(backend.updateEnv(ID, { TOKEN: PRIVATE }));
+		const egress = { attributionKey: PRIVATE };
+		const updating = outcome(service.sandboxes.call(ID, "sandbox.egress", { egress }));
 		await at.entered;
 		drop();
 		await connects();

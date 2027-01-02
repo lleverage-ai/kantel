@@ -1,11 +1,12 @@
 // What a row of the sandboxes list says in its columns, each with the rest of it in a tooltip.
 
 import { useEffect, useState } from "react";
-import { agoText, compactAge, HOUR, longTime, MINUTE } from "../../primitives/format.ts";
+import { agoText, compactAge, duration, HOUR, longTime, MINUTE } from "../../primitives/format.ts";
 import { useOnScreen } from "../../primitives/on-screen.ts";
 import { Tooltip } from "../../primitives/tooltip.tsx";
 import {
 	environmentNamesText,
+	idleLimitText,
 	memoryText,
 	SANDBOX_KIND_LABELS,
 	type Sandbox,
@@ -29,7 +30,7 @@ export function machineText(sandbox: Sandbox): string {
 		: sizeText(spec);
 }
 
-/** The time left to its auto-stop, coloured in its last 10 minutes. Its tooltip has the time it stops at. */
+/** When it stops by itself (`stopsInText`), coloured in its last 10 minutes. Its tooltip has the time, and its idle stop. */
 export function Countdown({ sandbox, now: listNow, live }: { sandbox: Sandbox; now: number; live: boolean }) {
 	const now = useStopClock(sandbox, listNow, live);
 	const text = stopsInText(sandbox, now);
@@ -38,9 +39,9 @@ export function Countdown({ sandbox, now: listNow, live }: { sandbox: Sandbox; n
 	const tone =
 		text === "–" ? "text-faint" : soon ? "text-status-waiting" : text === "Always on" ? "text-fg" : "text-muted";
 	const shown = <span className={`tabular-nums ${tone}`}>{text}</span>;
-	if (sandbox.stopsAt === undefined || !running) return shown;
+	if (text === "–" || text === "Always on") return shown;
 	return (
-		<Tooltip content={<StopsAt at={sandbox.stopsAt} now={now} />}>
+		<Tooltip content={<StopsBy sandbox={sandbox} now={now} />}>
 			<span className="relative z-1">{shown}</span>
 		</Tooltip>
 	);
@@ -49,12 +50,25 @@ export function Countdown({ sandbox, now: listNow, live }: { sandbox: Sandbox; n
 // What a tooltip says of a time is a component, written only once the tooltip shows: a browser takes a while to word a
 // date, and a long list has three in every row.
 
-/** "Stops at 14:05", with the day when it's over 12 hours away. */
-function StopsAt({ at, now }: { at: number; now: number }) {
+/** All that stops it by itself: "Stops at 14:05", "Stops 1h after it starts", and "if unused for 30m" with an idle stop. */
+function StopsBy({ sandbox, now }: { sandbox: Sandbox; now: number }) {
+	const { stopsAt, autoStopMinutes, idleStopMinutes } = sandbox;
+	const unused = idleStopMinutes === undefined ? undefined : `if unused for ${duration(idleStopMinutes * MINUTE)}`;
+	const auto =
+		stopsAt !== undefined
+			? `Stops at ${clockText(stopsAt, now)}`
+			: typeof autoStopMinutes === "number"
+				? `Stops ${duration(autoStopMinutes * MINUTE)} after it starts`
+				: undefined;
+	return auto === undefined ? `Stops ${unused}` : unused === undefined ? auto : `${auto}, or sooner ${unused}`;
+}
+
+/** "14:05", with the day when it's over 12 hours away. */
+function clockText(at: number, now: number): string {
 	const date = new Date(at);
 	const time = date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 	const day = date.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
-	return `Stops at ${time}${at - now > 12 * HOUR ? `, ${day}` : ""}`;
+	return `${time}${at - now > 12 * HOUR ? `, ${day}` : ""}`;
 }
 
 const Moment = ({ at }: { at: number }) => longTime(at);

@@ -79,10 +79,12 @@ export function createEvacuationRecords(options: EvacuationRecordsOptions): Evac
 		if (read === undefined || read.run !== run || read.state !== "running") return undefined;
 		const onHost = await store.sandboxes.list({ hostId }, { state: LISTED_STATES });
 		const records = new Map(onHost.map((sandbox) => [sandbox.id, sandbox]));
-		for (const item of read.sandboxes) {
-			if (!records.has(item.sandboxId) && !evacuationDone(item)) {
-				const elsewhere = await store.sandboxes.get(item.sandboxId);
-				if (elsewhere !== undefined) records.set(item.sandboxId, elsewhere);
+		const missingIds = read.sandboxes
+			.filter((item) => !records.has(item.sandboxId) && !evacuationDone(item))
+			.map((item) => item.sandboxId);
+		if (missingIds.length > 0) {
+			for (const elsewhere of await store.sandboxes.list(undefined, { id: missingIds })) {
+				records.set(elsewhere.id, elsewhere);
 			}
 		}
 		return changeEvacuation(
@@ -132,8 +134,8 @@ export function createEvacuationRecords(options: EvacuationRecordsOptions): Evac
 		if (evacuation.state === "running") return undefined;
 		const moving = evacuation.sandboxes.filter((item) => item.state === "moving");
 		if (moving.length === 0) return undefined;
-		const records = new Map<string, StoredSandbox | undefined>();
-		for (const item of moving) records.set(item.sandboxId, await store.sandboxes.get(item.sandboxId));
+		const loaded = await store.sandboxes.list(undefined, { id: moving.map((item) => item.sandboxId) });
+		const records = new Map<string, StoredSandbox>(loaded.map((sandbox) => [sandbox.id, sandbox]));
 		return changeEvacuation(evacuation.id, evacuation.run, (sandboxes) => {
 			let changed = false;
 			const next = sandboxes.map((item): StoredEvacuationSandbox => {

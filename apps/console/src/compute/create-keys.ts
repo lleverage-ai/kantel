@@ -25,6 +25,7 @@ const CREATES = [
 	"createAccountPool",
 	"createStickyDisk",
 	"createGithubRunners",
+	"runCommand",
 ] as const satisfies readonly (keyof KantelClient)[];
 
 /** How long after a lost answer the same create is another go at it, rather than one more. */
@@ -35,6 +36,12 @@ const KEY_REFUSALS: Readonly<Record<string, string>> = {
 	in_progress: "Kantel is still making it. Try again in a moment.",
 	held: "Kantel didn't finish, and may have made it. Check the list before you try again.",
 	withheld: "Kantel made it, but can't show its secret again. Delete it and make another.",
+};
+
+/** The same of a command, which is run and not made. */
+const RUN_REFUSALS: typeof KEY_REFUSALS = {
+	in_progress: "Kantel is still starting it. Try again in a moment.",
+	held: "Kantel didn't finish starting it, and it may have run. Check the list before you run it again.",
 };
 
 /** Not `crypto.randomUUID`, which a page served over plain HTTP (a self-hosted install's) doesn't have. */
@@ -86,7 +93,7 @@ export function withCreateKeys(api: KantelClient): KantelClient {
 						if (lost.get(name) === go) lost.delete(name);
 					}, SAME_GO_MS);
 				}
-				const said = KEY_REFUSALS[refusal];
+				const said = (name === "runCommand" ? RUN_REFUSALS : KEY_REFUSALS)[refusal];
 				if (said === undefined || !(error instanceof KantelApiError)) throw error;
 				throw new KantelApiError(error.status, error.code, said, error.details);
 			}

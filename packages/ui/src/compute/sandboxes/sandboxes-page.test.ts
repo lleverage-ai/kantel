@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { DAY, HOUR, MINUTE } from "../../primitives/format.ts";
 import type { MenuEntry } from "../../primitives/menu.tsx";
 import {
+	autoStopText,
 	FOLLOWED_POLL_MS,
 	HOST_CHECK_POLL_MS,
 	HOST_UNREACHABLE_LABEL,
@@ -53,7 +54,7 @@ import {
 	sandboxesShown,
 	TYPE_FILTERS,
 } from "./sandbox-filters.ts";
-import { whyNoFork, whyNoForkFrom } from "./sandbox-fork.ts";
+import { forkIsLeft, whyNoFork, whyNoForkFrom } from "./sandbox-fork.ts";
 import { sandboxTimeline } from "./sandbox-logs.tsx";
 import type { SandboxTab } from "./sandbox-page.tsx";
 import { shortId } from "./sandbox-row-cells.tsx";
@@ -358,7 +359,14 @@ describe("a sandbox lost with its host", () => {
 	it("offers a new one like it beside why, where one can be made", () => {
 		const shown = (onLike: (() => void) | undefined) =>
 			renderToStaticMarkup(
-				createElement(Failure, { sandbox: lost, text: "", step: undefined, act: () => {}, onLike, busy: undefined }),
+				createElement(Failure, {
+					sandbox: lost,
+					text: "",
+					step: undefined,
+					act: () => {},
+					calls: { source: createComputeFixtures().sandboxes, onNotice: () => {}, onLike },
+					busy: undefined,
+				}),
 			);
 		expect(shown(() => {})).toContain("New like this");
 		expect(shown(undefined)).not.toContain("button");
@@ -604,6 +612,40 @@ describe("the sandboxes list", () => {
 		expect(stopsInText({ state: "stopped", stopsAt: 5 * MINUTE }, 0)).toBe("–");
 	});
 
+	it("says what stops a sandbox by itself, and Always on only where nothing does", () => {
+		const says = (sandbox: Parameters<typeof stopsInText>[0]) => [
+			stopsInText(sandbox, 0),
+			autoStopText(sandbox, 0),
+			idleStopText(sandbox, 0),
+		];
+		const at = { stopsAt: 52 * MINUTE, autoStopMinutes: 60 };
+		const idle = { idleStopMinutes: 30, idleStopsAt: 24 * MINUTE };
+		expect(says({ state: "running", ...at })).toEqual(["52m", "Stops in 52m", undefined]);
+		expect(says({ state: "running", ...at, ...idle })).toEqual(["52m", "Stops in 52m", "Idle stop in 24m"]);
+		expect(says({ state: "running", autoStopMinutes: null, ...idle })).toEqual([
+			"30m idle",
+			undefined,
+			"Idle stop in 24m",
+		]);
+		expect(says({ state: "running", autoStopMinutes: null })).toEqual(["Always on", "Always on", undefined]);
+		// The API has no time for one that starts, only its limits.
+		expect(says({ state: "starting", autoStopMinutes: 60 })).toEqual(["1h", "Stops 1h after it starts", undefined]);
+		expect(says({ state: "starting", autoStopMinutes: 60, idleStopMinutes: 30 })).toEqual([
+			"1h",
+			"Stops 1h after it starts",
+			"Idle stop after 30m",
+		]);
+		expect(says({ state: "starting", autoStopMinutes: null, idleStopMinutes: 30 })).toEqual([
+			"30m idle",
+			undefined,
+			"Idle stop after 30m",
+		]);
+		expect(says({ state: "starting", autoStopMinutes: null })).toEqual(["Always on", "Always on", undefined]);
+		// Not known: an older gateway's while it starts, or one running with a limit and no time.
+		expect(says({ state: "starting" })).toEqual(["–", undefined, undefined]);
+		expect(says({ state: "running", autoStopMinutes: 60 })).toEqual(["–", undefined, undefined]);
+	});
+
 	it("lists a starting sandbox as the machine it asked for, never a sample size", () => {
 		// A custom 4 vCPU, 16 GB microVM while it starts: no size names it, and its host hasn't said.
 		const custom: Sandbox = { ...box("dev", "starting"), shape: { vcpus: 4, memoryGb: 16 } };
@@ -634,6 +676,9 @@ describe("the sandboxes list", () => {
 		expect(sandboxStep({ state: "error", nextStep: "resume" })).toEqual(resumeFirst);
 		expect(sandboxStep({ state: "error", nextStep: "recover" })).toEqual({ first: "recover", recover: false });
 		expect(sandboxStep({ state: "error", nextStep: "delete" })).toEqual({ first: undefined, recover: false });
+		// One its host no longer has, and a step from a later Kantel than this console.
+		expect(sandboxStep({ state: "error", nextStep: "wait" })).toEqual({ first: undefined, recover: false });
+		expect(sandboxStep({ state: "error", nextStep: "later" as "wait" })).toEqual({ first: undefined, recover: false });
 		// An older Kantel names none.
 		expect(sandboxStep({ state: "error" })).toEqual(resumeFirst);
 		expect(sandboxStep({ state: "running", unresponsive: "No answer." })).toEqual({ first: "recover", recover: false });
@@ -644,6 +689,18 @@ describe("the sandboxes list", () => {
 			first: undefined,
 			recover: false,
 		});
+	});
+
+	it("offers a fork of its snapshot for one its host no longer has, and no restart on the latest base", () => {
+		const gone = { state: "error", nextStep: "wait", snapshot: { id: "snp_1" } } as const;
+		expect(forkIsLeft(gone)).toBe(true);
+		expect(forkIsLeft({ state: "error", nextStep: "wait" })).toBe(false);
+		expect(forkIsLeft({ ...gone, hostUnreachable: true })).toBe(false);
+		expect(forkIsLeft({ ...gone, nextStep: "resume" })).toBe(false);
+		const base = { image: "sandbox", outdated: true };
+		expect(canRestartOnLatest({ state: "error", nextStep: "resume", base })).toBe(true);
+		expect(canRestartOnLatest({ ...gone, base })).toBe(false);
+		expect(canRestartOnLatest({ state: "error", nextStep: "delete", base })).toBe(false);
 	});
 
 	it("offers only the filters that tell sandboxes apart, and keeps a chosen one so it can be cleared", () => {

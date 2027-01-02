@@ -1,7 +1,8 @@
 // A sandbox's Logs tab: one timeline, newest first, of the commands that ran in it and what happened to it (made,
 // snapshots taken, stopped, short of memory, lost). A command opens in place with its output, followed while it runs. A
 // table on a wide screen, rows on a phone. One that runs has Stop on its row. Follow, on from the start while the sandbox runs, asks every few seconds,
-// while the page is on screen, for the commands started since the newest it has and those it last saw running.
+// while the page is on screen, for the commands started since the newest it has and those it last saw running. Run a
+// command, over them (`run-command.tsx`), starts one, which is then a row like any other, opened.
 
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../primitives/button.tsx";
@@ -31,6 +32,7 @@ import { FOLLOWED_MAX, useFollow } from "../follow.ts";
 import { type HistoryRead, ShowMore, useHistory } from "../history.tsx";
 import { useKeepPlace } from "../keep-place.ts";
 import { messageOf, table, tableFrame } from "../parts.tsx";
+import { RunCommand, runFailure } from "./run-command.tsx";
 import type { SandboxNotice } from "./sandbox-actions.tsx";
 
 export type LogFilter = "all" | "commands" | "events";
@@ -235,10 +237,14 @@ export const readAfter = (
  * What to ask for to bring `commands` up to date: those started since the newest, and those that ran, or may. Another
  * may have started in the same millisecond as the newest, so that time is asked for again, but for those of it that have
  * ended: with nothing new there is then nothing to send.
+ *
+ * `unread`: those of them run from here that no read has had yet. They say nothing of what else had started by then, so the
+ * newest is the newest of the others. With none but those, all is asked for.
  */
-export function newerThan(commands: readonly SandboxCommand[]) {
-	if (commands.length === 0) return undefined;
-	const since = Math.max(...commands.map(({ startedAt }) => startedAt));
+export function newerThan(commands: readonly SandboxCommand[], unread: ReadonlySet<string> = new Set()) {
+	const read = commands.filter(({ id }) => !unread.has(id));
+	if (read.length === 0) return undefined;
+	const since = Math.max(...read.map(({ startedAt }) => startedAt));
 	const ids = (of: (command: SandboxCommand) => boolean) => commands.filter(of).map(({ id }) => id);
 	return {
 		since,
@@ -261,8 +267,9 @@ export async function readSettled(
 	sandboxId: string,
 	commands: readonly SandboxCommand[],
 	take: (items: readonly SandboxCommand[]) => void,
+	unread?: ReadonlySet<string>,
 ): Promise<void> {
-	const newer = newerThan(commands);
+	const newer = newerThan(commands, unread);
 	if (newer === undefined) return;
 	for (let at = 0; at < newer.also.length; at += SETTLED_AT_ONCE) {
 		let page = await source.history(sandboxId, {
@@ -292,6 +299,21 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 	const take = useCallback((items: readonly SandboxCommand[]) => {
 		setSince((current) => withRead(current, items));
 	}, []);
+	/** Those run from here that no read of the history has had yet (`newerThan`). */
+	const unread = useRef<ReadonlySet<string>>(new Set());
+	const had = useCallback((items: readonly SandboxCommand[]) => {
+		if (unread.current.size === 0) return;
+		const ids = new Set(items.map(({ id }) => id));
+		unread.current = new Set([...unread.current].filter((id) => !ids.has(id)));
+	}, []);
+	useEffect(() => had(read ?? []), [read, had]);
+	const takeStarted = useCallback(
+		(command: SandboxCommand) => {
+			unread.current = new Set(unread.current).add(command.id);
+			take([command]);
+		},
+		[take],
+	);
 	const { reload } = ran;
 	// What was read since stays until the whole has been read again, however long that takes, and then goes but for what
 	// came meanwhile, which may be newer.
@@ -316,8 +338,10 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 		{
 			// None to have when it is more at once than a page holds.
 			read: async () => {
-				const newer = await source.history(sandboxId, newerThan(latest.current ?? []));
-				return newer.more === undefined ? newer.items : undefined;
+				const newer = await source.history(sandboxId, newerThan(latest.current ?? [], unread.current));
+				if (newer.more !== undefined) return undefined;
+				had(newer.items);
+				return newer.items;
 			},
 			take,
 			again,
@@ -334,9 +358,15 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 		let cancel: (() => void) | undefined;
 		const settle = async (wait: number) => {
 			// One that can't be read now is with the next try.
-			await readSettled(source, sandboxId, latest.current ?? [], (items) => {
-				if (live) take(items);
-			}).catch(() => {});
+			await readSettled(
+				source,
+				sandboxId,
+				latest.current ?? [],
+				(items) => {
+					if (live) take(items);
+				},
+				unread.current,
+			).catch(() => {});
 			if (live) cancel = afterOnScreen(Date.now() + wait, () => void settle(Math.min(wait * 2, SETTLE_MS.last)));
 		};
 		cancel = afterOnScreen(0, () => void settle(SETTLE_MS.first));
@@ -345,7 +375,7 @@ function useCommands(source: Pick<SandboxesSource, "history">, sandboxId: string
 			cancel?.();
 		};
 	}, [unsettled, source, sandboxId, take]);
-	return { ran, commands, take, shown, reload: again };
+	return { ran, commands, take, takeStarted, shown, reload: again };
 }
 
 /** How long a running command has run, ticking on from the page's own time. */
@@ -394,6 +424,10 @@ function Outcome({ command, named = false }: { command: SandboxCommand; named?: 
 	if (command.exitCode !== 0) return <Badge tone="error">{`${named ? "Exit " : ""}${command.exitCode}`}</Badge>;
 	return named ? null : <span className="text-faint">0</span>;
 }
+
+/** How a command ended, as it is said aloud. */
+const endedText = ({ command, state, exitCode }: SandboxCommand): string =>
+	state === "exited" && exitCode !== undefined ? `${command} has ended with exit ${exitCode}` : `${command} has ended`;
 
 /** What happened, whole: its reason is what says what to do. */
 function EventText({ entry }: { entry: Extract<LogEntry, { kind: "event" }> }) {
@@ -445,7 +479,7 @@ export function SandboxLogs({
 	narrow = false,
 	initialOpen,
 }: {
-	source: Pick<SandboxesSource, "history" | "events" | "commandOutput" | "stopCommand">;
+	source: Pick<SandboxesSource, "history" | "events" | "commandOutput" | "runCommand" | "stopCommand">;
 	snapshots: Pick<SnapshotsSource, "history">;
 	sandbox: Sandbox;
 	now: number;
@@ -457,7 +491,14 @@ export function SandboxLogs({
 	const [follow, setFollow] = useState(true);
 	const following = follow && sandbox.state === "running";
 	const lost = sandbox.state === "lost";
-	const { ran, commands, take, shown, reload: readCommands } = useCommands(source, sandbox.id, following, lost);
+	const {
+		ran,
+		commands,
+		take,
+		takeStarted,
+		shown,
+		reload: readCommands,
+	} = useCommands(source, sandbox.id, following, lost);
 	const taken = useHistory(
 		() => snapshots.history(sandbox.id, sandbox.accountId),
 		[snapshots, sandbox.id, sandbox.accountId],
@@ -540,7 +581,10 @@ export function SandboxLogs({
 			live={followed.some(({ id }) => id === command.id)}
 			stops={stops.get(command.id) ?? 0}
 			onScreen={shown}
-			onEnded={(ended) => take([ended])}
+			onEnded={(ended) => {
+				take([ended]);
+				if (ranHere.current.has(ended.id)) setSaid(endedText(ended));
+			}}
 		/>
 	);
 	const canStop = source.stopCommand !== undefined && sandbox.state === "running";
@@ -565,6 +609,29 @@ export function SandboxLogs({
 			setStopping((current) => new Set([...current].filter((id) => id !== command.id)));
 		}
 	};
+	/** Those run from here, whose end is said to who can't see it come. */
+	const ranHere = useRef(new Set<string>());
+	const { runCommand } = source;
+	const takesCommands =
+		(sandbox.state === "starting" || (sandbox.state === "running" && sandbox.unresponsive === undefined)) &&
+		sandbox.hostUnreachable !== true;
+	const run = async (line: string): Promise<boolean> => {
+		setNotice(undefined);
+		try {
+			const command = await runCommand?.(sandbox.id, line);
+			if (command === undefined) return false;
+			ranHere.current.add(command.id);
+			takeStarted(command);
+			// Where it can be seen, whatever was shown.
+			setFilter((current) => (current === "events" ? "all" : current));
+			setOpened((current) => new Set([...(current ?? startsOpen.current ?? []), command.id]));
+			setSaid(`${line} has started`);
+			return true;
+		} catch (caught) {
+			setNotice({ level: "error", text: runFailure(caught) });
+			return false;
+		}
+	};
 	const stopOf = (command: SandboxCommand) =>
 		canStop && !settled(command) ? (
 			<StopCommand command={command} busy={stopping.has(command.id)} onStop={() => void stop(command)} />
@@ -577,6 +644,9 @@ export function SandboxLogs({
 
 	return (
 		<div ref={list} className="flex min-w-0 flex-col gap-3 [overflow-anchor:none]">
+			{runCommand === undefined || sandbox.noCommands === true ? null : (
+				<RunCommand run={run} available={takesCommands} starting={sandbox.state === "starting"} />
+			)}
 			<div className="flex flex-wrap items-center justify-between gap-3">
 				<SegmentedControl label="Show" options={FILTERS} value={filter} onChange={setFilter} />
 				<Switch label="Follow" checked={following} onChange={setFollow} disabled={sandbox.state !== "running"} />

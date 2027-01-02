@@ -30,7 +30,7 @@ var (
 const KilledForMemory = "out of memory: the host ran short of memory, and Kantel stopped this sandbox's VM, the largest, to protect it"
 
 // heldVMsLocked is what holds memory against the tier's budget, as heldLocked counts it: the sandboxes starting,
-// resuming or running, and the template builds (in full). Called with m.mu held.
+// resuming or running, the VMs killed that haven't gone, and the template builds (both in full). Called with m.mu held.
 func (m *Manager) heldVMsLocked() []memplan.VM {
 	var out []memplan.VM
 	for id, resume := range m.held.resuming {
@@ -43,6 +43,9 @@ func (m *Manager) heldVMsLocked() []memplan.VM {
 		if size, err := m.size(s.meta.Size); err == nil {
 			out = append(out, memplan.VM{ID: s.meta.ID, SizeMiB: int64(size.MemoryMiB)})
 		}
+	}
+	if ending := m.ending.MemoryMiB(); ending > 0 {
+		out = append(out, memplan.VM{SizeMiB: ending, Full: true})
 	}
 	for _, build := range m.held.builds {
 		out = append(out, memplan.VM{SizeMiB: int64(build.MemoryMiB), Full: true})

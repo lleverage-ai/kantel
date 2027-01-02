@@ -19,8 +19,8 @@ import {
 import { labelValue, NO_FILTERS, type SandboxFilters } from "./sandbox-filters.ts";
 import { SandboxesPage } from "./sandboxes-page.tsx";
 
-/** `source` with its list read twenty at a time, a second apart, each page as it was when the read began. */
-function inPages(source: SandboxesSource): SandboxesSource {
+/** `source` with its list read twenty at a time, a second apart (or never, `stalls`), each page as it was when the read began. */
+function inPages(source: SandboxesSource, stalls: boolean): SandboxesSource {
 	const stopped = new Map<string, Sandbox>();
 	const read = async (id: string) => (await source.list(id)).map((box) => stopped.get(box.id) ?? box);
 	return {
@@ -29,7 +29,7 @@ function inPages(source: SandboxesSource): SandboxesSource {
 			const all = await read(id);
 			for (let shown = 20; shown < all.length; shown += 20) {
 				show?.(all.slice(0, shown));
-				await new Promise((resolve) => setTimeout(resolve, 1000));
+				await new Promise((resolve) => (stalls ? undefined : setTimeout(resolve, 1000)));
 			}
 			return all;
 		},
@@ -99,8 +99,8 @@ function Scenario({
 	savedRead?: "ready" | "loading" | "fails-once";
 	/** Changes the sample's list as it is read: more rows, longer names, another failure. */
 	change?: (sandboxes: readonly Sandbox[]) => readonly Sandbox[];
-	/** The list comes twenty at a time, a second apart, as it was when its read began. */
-	paged?: boolean;
+	/** The list comes twenty at a time, a second apart, as it was when its read began; `stalls`: only the first twenty come. */
+	paged?: boolean | "stalls";
 	/** The pool New sandbox starts with picked, by ID. */
 	pool?: string;
 	/** The account's pools are never read: New sandbox shows no picker meanwhile. */
@@ -128,7 +128,7 @@ function Scenario({
 					? refusingOne(source.sandboxes)
 					: source.sandboxes
 				: { ...source.sandboxes, list: async (id: string) => change(await source.sandboxes.list(id)) };
-		const coming = paged ? inPages(listed) : listed;
+		const coming = paged === false ? listed : inPages(listed, paged === "stalls");
 		const made =
 			refuses === undefined ? coming : { ...coming, create: () => Promise.reject<Sandbox>(new Error(refuses)) };
 		const pooled = poolsLoading ? { ...made, pools: () => new Promise<never>(() => {}) } : made;
@@ -253,6 +253,46 @@ const failing = (sandboxes: readonly Sandbox[]): readonly Sandbox[] =>
 			};
 		return box;
 	});
+
+const GONE = "Its host no longer has it, so it can't start until whoever runs the host puts that right";
+
+/** Each stopping by itself in another way, and two their host no longer has. */
+const stopping = (sandboxes: readonly Sandbox[]): readonly Sandbox[] =>
+	sandboxes.map((box, at) => {
+		const { stopsAt: _, autoStopMinutes: ____, idleStopMinutes: __, idleStopsAt: ___, ...rest } = box;
+		const idle = { idleStopMinutes: 30, idleStopsAt: FIXTURE_NOW + 24 * 60_000 };
+		const auto = { autoStopMinutes: 480, stopsAt: FIXTURE_NOW + 52 * 60_000 };
+		const cases: readonly Sandbox[] = [
+			{ ...rest, state: "starting", autoStopMinutes: 480 },
+			{ ...rest, state: "starting", autoStopMinutes: null, idleStopMinutes: 90 },
+			{ ...rest, state: "running", ...auto },
+			{ ...rest, state: "running", ...auto, ...idle },
+			{ ...rest, state: "running", autoStopMinutes: null, ...idle },
+			{ ...rest, state: "error", nextStep: "wait", error: GONE },
+			{ ...rest, state: "running", autoStopMinutes: null },
+		];
+		if (at === 7) {
+			const { snapshot: _, ...unsaved } = rest;
+			return { ...unsaved, state: "error", nextStep: "wait", error: GONE };
+		}
+		return cases[at] ?? box;
+	});
+
+/**
+ * What the Stops in column says: starting, with an auto-stop and with an idle stop alone; running with an auto-stop, with
+ * both, with an idle stop alone and with neither (Always on). And two their host no longer has: one to fork from its
+ * snapshot, and one with none.
+ */
+export const StopsAndGone: Story = () => <Scenario change={stopping} />;
+
+/** The same on a phone. */
+export const StopsAndGoneMobile: Story = () => <Scenario narrow change={stopping} />;
+StopsAndGoneMobile.meta = { width: 390 };
+
+/** A search that finds nothing in what has been read of a long list, with the rest on its way. */
+export const NoMatchSoFar: Story = () => (
+	<Scenario change={crowd} paged="stalls" filters={{ ...NO_FILTERS, search: "nightly-43" }} />
+);
 
 /** Many sandboxes with long names. Up and Down move between rows; `/` goes to the search and `n` opens New sandbox. */
 export const Many: Story = () => <Scenario hosting="hosted" change={crowd} />;

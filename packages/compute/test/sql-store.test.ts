@@ -1502,6 +1502,73 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		expect((await store.listRecentGithubRunnerJobs("ghr_1", 2)).map((j) => j.jobId)).toEqual([3, 2]);
 		expect(await store.pruneGithubRunnerJobs("ghr_1", 400, 10)).toBe(2);
 		expect((await store.githubRunnerJobs.list({ integrationId: "ghr_1" })).map((j) => j.jobId)).toEqual([1, 4]);
+		expect(await store.deleteGithubRunnerJobs({ integrationId: "ghr_1" }, 1)).toBe(1);
+		expect(await store.deleteGithubRunnerJobs({ accountId: "acc_a" }, 10)).toBe(1);
+		expect(await store.githubRunnerJobs.list({ integrationId: "ghr_1" })).toEqual([]);
+
+		// Projected unattributed sandboxes (missing hostId or active moving target)
+		const baseSandbox = {
+			accountId: "acc_a",
+			ownerUserId: "u1",
+			visibility: "organisation" as const,
+			type: "microvm" as const,
+			image: "img",
+			createdAt: 1,
+			createdBy: { kind: "user" as const, id: "u1", name: "U" },
+			autoStopMinutes: null,
+			idleStopMinutes: null,
+			env: {},
+			labels: {},
+			hostLabels: {},
+			runs: [],
+			samples: [],
+			ports: [],
+			capabilities: {
+				exec: true,
+				files: true,
+				javascript: true,
+				python: true,
+				ssh: true,
+				desktop: false,
+				browser: false,
+				ports: true,
+				docker: false,
+				kvm: false,
+				pause: true,
+			},
+		};
+		await store.sandboxes.put({ ...baseSandbox, id: "sbx_u_start", name: "s1", subdomain: "s1", state: "starting" });
+		await store.sandboxes.put({ ...baseSandbox, id: "sbx_u_err", name: "e1", subdomain: "e1", state: "error" });
+		await store.sandboxes.put({
+			...baseSandbox,
+			id: "sbx_u_err_hosted",
+			name: "e2",
+			subdomain: "e2",
+			state: "error",
+			hostId: "h1",
+		});
+		await store.sandboxes.put({
+			...baseSandbox,
+			id: "sbx_u_moving",
+			name: "m1",
+			subdomain: "m1",
+			state: "starting",
+			hostId: "h1",
+			moving: { operationId: "op1", at: 1, heartbeatAt: 1, phase: "starting", from: "stopped", to: "h2", before: {} },
+		});
+		expect((await store.listUnattributedSandboxes({ states: ["starting", "error"] })).map((s) => s.id).sort()).toEqual([
+			"sbx_u_err",
+			"sbx_u_start",
+		]);
+		expect(await store.listUnattributedSandboxes({ states: ["starting"], includeMoving: true })).toEqual(
+			expect.arrayContaining([{ id: "sbx_u_start" }, { id: "sbx_u_moving", movingTo: "h2" }]),
+		);
+		expect(await store.listUnattributedSandboxes({ states: ["starting"], movingTo: "h2" })).toEqual([
+			{ id: "sbx_u_moving", movingTo: "h2" },
+		]);
+		for (const id of ["sbx_u_start", "sbx_u_err", "sbx_u_err_hosted", "sbx_u_moving"]) {
+			await store.sandboxes.delete(id);
+		}
 
 		// Idempotency prefix delete (case-sensitive, wildcard-safe, and surrogate-boundary fallback)
 		await store.idempotency.put({ id: "user:uA:op:1", createdAt: 1, body: "{}" });

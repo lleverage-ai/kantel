@@ -12,9 +12,12 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
+// copySparseFile is the sparse copy cloneDisk falls back to (swapped in tests).
+var copySparseFile = fsutil.CopySparse
+
 // copySparse copies a disk image, keeping holes: a reflink where the file system has them (XFS, btrfs), which shares
-// the source's blocks until either file is written and so takes no room yet, else cp's SEEK_DATA/SEEK_HOLE copy
-// (ext4 has no reflinks).
+// the source's blocks until either file is written and so takes no room yet, else fsutil.CopySparse's
+// SEEK_DATA/SEEK_HOLE copy (ext4 has no reflinks).
 func copySparse(src, dst string) error {
 	_, err := cloneDisk(src, dst)
 	return err
@@ -28,9 +31,8 @@ func cloneDisk(src, dst string) (string, error) {
 	}
 	// The failed reflink may have made dst (empty): the sparse copy starts from none.
 	_ = os.Remove(dst)
-	out, err := exec.Command("cp", "--sparse=always", src, dst).CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("copy %s: %v: %s", filepath.Base(src), err, strings.TrimSpace(string(out)))
+	if err := copySparseFile(src, dst); err != nil {
+		return "", fmt.Errorf("copy %s: %w", filepath.Base(src), err)
 	}
 	return proto.DiskCopy, nil
 }

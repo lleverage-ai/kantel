@@ -102,7 +102,7 @@ export function SandboxList({
 			<>
 				{filterRow}
 				<p className="m-0 flex items-center gap-2 text-sm text-muted">
-					No sandboxes match.
+					{partial ? "No sandboxes match so far." : "No sandboxes match."}
 					{narrowed ? (
 						<Button size="xs" variant="ghost" onClick={onClearFilters}>
 							Clear search and filters
@@ -120,6 +120,7 @@ export function SandboxList({
 		? {
 				shown: shownCount,
 				total: sandboxes.length,
+				partial,
 				onShowMore: showMore,
 				sentinelRef,
 			}
@@ -142,6 +143,7 @@ export function SandboxList({
 							>
 								<span>
 									Showing {numberText(more.shown)} of {numberText(more.total)}
+									{more.partial ? " so far" : ""}
 								</span>
 								<Button size="sm" variant="ghost" onClick={more.onShowMore}>
 									Show more

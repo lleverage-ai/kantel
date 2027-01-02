@@ -73,6 +73,18 @@ export function moveTarget(
 			"The isolate's host, where the snapshot is, has no room for the microVM",
 		);
 	}
+	// Its own host was the first tried, where it makes one from its isolates: why that couldn't is said with the others'.
+	const own = candidates.filter(({ host }) => host.id === sourceHostId && has(host, HOST_FEATURES.isolateUpgrade));
+	if (snapshot === undefined && own.length > 0) {
+		const all = place(request, [...own, ...able]);
+		throw isRefusal(all)
+			? placementError("exhausted", all.code, all.reason)
+			: placementError(
+					"exhausted",
+					"insufficient_capacity",
+					"The isolate's host has no room for the microVM after all, and no other host can take it",
+				);
+	}
 	// From a snapshot it goes only on the snapshot's host, as a create from it does: that host not being up is why.
 	throw placementError(
 		"exhausted",

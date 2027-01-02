@@ -272,7 +272,8 @@ export const NEW_ONE = sandbox({
 	resources: { vcpus: 0, memoryGb: 0.25, diskGb: 0 },
 	state: "starting",
 	createdAt: FIXTURE_NOW - 2_000,
-	stopsAt: FIXTURE_NOW + HOUR,
+	// It has no time to stop at until it runs, as the API answers it.
+	autoStopMinutes: 60,
 	costCents: 0,
 	hostId: "hst_home",
 	hostName: "home-server",

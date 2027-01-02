@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -366,6 +367,27 @@ func TestTellsOfItsFirstRetry(t *testing.T) {
 		}
 		if told != call.told {
 			t.Errorf("%s with %d options: told %d times, want %d", call.method, len(call.opts), told, call.told)
+		}
+	}
+}
+
+// Nothing listening here is said in words, and only of Kantel's own address: a proxy that refuses is named as Go has it.
+func TestSaysNothingIsListening(t *testing.T) {
+	here := &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv6loopback, Port: 8080}, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+	away := &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 8080}, Err: here.Err}
+	for name, c := range map[string]struct {
+		err             error
+		says            string
+		here, connected bool
+	}{
+		"here":    {here, "nothing is listening there", true, false},
+		"away":    {away, "dial tcp 192.0.2.1:8080: connect: connection refused", false, false},
+		"proxy":   {&net.OpError{Op: "proxyconnect", Net: "tcp", Err: here}, "proxyconnect tcp: dial tcp [::1]:8080: connect: connection refused", false, true},
+		"dropped": {io.ErrUnexpectedEOF, "unexpected EOF", false, true},
+	} {
+		e := &UnreachableError{Origin: "http://kantel.test", Err: c.err}
+		if want := "couldn't reach Kantel at http://kantel.test: " + c.says; e.Error() != want || e.NoListener() != c.here || e.NeverConnected() == c.connected {
+			t.Errorf("%s: %q, no listener %v, never connected %v", name, e.Error(), e.NoListener(), e.NeverConnected())
 		}
 	}
 }

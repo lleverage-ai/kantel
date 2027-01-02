@@ -11,7 +11,7 @@ export const column = {
 	tick: "flex! w-7.5 flex-none items-center pr-0",
 	name: "min-w-32 flex-1",
 	machine: "w-34 flex-none",
-	stops: "w-22 flex-none",
+	stops: "w-26 flex-none",
 	snapshot: "w-22 flex-none",
 	cost: "w-22 flex-none text-right",
 	usage: "w-30 flex-none",

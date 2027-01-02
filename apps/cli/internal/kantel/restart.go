@@ -38,14 +38,18 @@ func imageText(s api.Sandbox) string {
 	return text + ")"
 }
 
-// canRestartOnLatest is whether to offer it, as the console does: not for a paused one, whose memory it would let go.
+// canRestartOnLatest is whether to offer it, as the console does: not for a paused one, whose memory it would let go, nor
+// for one in error that nothing starts now.
 func canRestartOnLatest(s api.Sandbox) bool {
 	if s.HostReachable != nil && !*s.HostReachable {
 		return false
 	}
 	switch s.State {
-	case api.SandboxStateRunning, api.SandboxStateStopped, api.SandboxStateError:
+	case api.SandboxStateRunning, api.SandboxStateStopped:
 		return true
+	case api.SandboxStateError:
+		step := nextStep(s)
+		return step == api.SandboxNextStepResume || step == api.SandboxNextStepRecover
 	}
 	return false
 }
