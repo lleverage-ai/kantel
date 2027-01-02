@@ -48,17 +48,18 @@ const (
 	runtimeSocket = "runtime.sock"
 )
 
-// nativeState is what the native runtime keeps for the tier: the uids its live runtimes run as, those it has said are out
-// of use, whether kantel-isolate takes unix: addresses, and what is logged or done once.
+// nativeState is what the native runtime keeps for the tier: the uids its live runtimes run as, whether kantel-isolate
+// takes unix: addresses, and what is logged or done once.
 type nativeState struct {
 	uidMu        sync.Mutex
 	uids         map[uint32]bool
-	outOfUse     map[uint32]bool
 	unixOnce     sync.Once
 	unixOK       bool
 	noUnix       sync.Once
 	noCgroup     sync.Once
 	readableOnce sync.Once
+	// outOfUse are the uids the log has said are still in use by processes that aren't this run's (takeUID).
+	outOfUse map[uint32]bool
 }
 
 // nativeDefaults fills the native runtime's defaults.
