@@ -5,9 +5,10 @@
  *
  * A new tunnel or port request asks first, and is refused when there is no answer. A session already open (a WebSocket,
  * an SSH connection) is held here and asked about again every `intervalMs` (default 2 s): once its grantee's key is
- * revoked, they sign out, they leave the account or lose sight of the sandbox, it is closed. So is a port's, once the
- * port is hidden or exposed again with another token (`stillExposed`). The answers are the compute API's and the relay's
- * records, which every gateway replica shares, so access revoked on one replica ends on all of them within one interval.
+ * revoked, they sign out, they leave the account or lose sight of the sandbox, it is closed. So is a port's, once its
+ * sandbox lists the port no more, or the port was hidden or given another exposure since (`stillExposed`). The answers
+ * are the compute API's and the relay's records, which every gateway replica shares, so access revoked on one replica
+ * ends on all of them within one interval.
  *
  * A question that fails, or isn't answered within `answerMs`, says neither yes nor no: an open session goes on until its
  * last yes is `renewWithinMs` old, and is then closed. No question waits for another, nor does a later look.
@@ -32,7 +33,7 @@ export const RELAY_RENEW_WITHIN_MS = 60_000;
 export interface RelayAccessOptions {
 	/** Whether `grantee` may still open `sandboxId`'s access (`ComputeService.stillAllowed`). */
 	stillAllowed(grantee: string | undefined, sandboxId: string): Promise<boolean>;
-	/** Whether a port is still exposed as it was when a session on it opened (`PortRouter.stillExposed`). */
+	/** Whether a session on a port would be let in now by the exposure it came in by (`PortRouter.stillExposed`). */
 	stillExposed(exposure: PortExposure): Promise<boolean>;
 	/** How long an answer is reused for new requests; default 1 s. */
 	readonly cacheMs?: number;
@@ -45,8 +46,16 @@ export interface RelayAccessOptions {
 	readonly log?: (message: string) => void;
 }
 
-/** The exposure a port's session came in by: its name, and its token's hash unless it is public. */
-export type PortExposure = Pick<ExposureRecord, "label" | "tokenHash">;
+/**
+ * The exposure a port's session came in by: its name, its token's hash unless it is public, and when it was made, which
+ * tells a public one from the next of its name. Absent from a session let in by a gateway from before this was said,
+ * which a hosted deploy has beside this one for some minutes (`apps/cloudflare/HOST-OBJECTS.md`).
+ */
+export type PortExposure = Pick<ExposureRecord, "label" | "tokenHash"> & Partial<Pick<ExposureRecord, "createdAt">>;
+
+/** What tells one exposure from every other: a question about one answers every session with the same key. */
+export const exposureKey = ({ label, tokenHash, createdAt }: PortExposure): string =>
+	`${label}\n${tokenHash ?? ""}\n${createdAt ?? ""}`;
 
 /** A session held open: `end` closes it. */
 export interface RelaySession {
@@ -150,10 +159,10 @@ export function createRelayAccess(options: RelayAccessOptions): RelayAccess {
 			exposure === undefined
 				? true
 				: endUnless(
-						once(`port\n${exposure.label}\n${exposure.tokenHash ?? ""}`, () =>
+						once(`port\n${exposureKey(exposure)}`, () =>
 							answered(`a port of ${sandboxId}`, () => options.stillExposed(exposure)),
 						),
-						"its port was hidden or exposed again",
+						"its port is listed no more, or was hidden or exposed again",
 					),
 		]);
 		const renewedAt = sessions.get(session);

@@ -7,7 +7,7 @@ import type { Attached, HeldLink } from "@kantel/hosts/held-link";
 import { HOSTS_CONNECT_PATH } from "@kantel/hosts/http";
 import type { PortPassage, PortRouter } from "@kantel/hosts/ports";
 import type { HostHello } from "@kantel/hosts/protocol";
-import type { PortExposure } from "@kantel/hosts/relay-access";
+import { exposureKey, type PortExposure } from "@kantel/hosts/relay-access";
 import type { HostsService } from "@kantel/hosts/service";
 import type { HostStore } from "@kantel/hosts/store";
 import { isPortName } from "./config.ts";
@@ -116,9 +116,7 @@ export function createHostObjects(options: {
 			return Promise.all(
 				questions.map((each) =>
 					"exposure" in each
-						? once(`port\n${each.exposure.label}\n${each.exposure.tokenHash ?? ""}`, () =>
-								ports.stillExposed(each.exposure),
-							)
+						? once(`port\n${exposureKey(each.exposure)}`, () => ports.stillExposed(each.exposure))
 						: once(`access\n${each.sandboxId}\n${each.grantee === undefined ? "u" : `g:${each.grantee}`}`, () =>
 								options.stillAllowed(each.grantee, each.sandboxId),
 							),

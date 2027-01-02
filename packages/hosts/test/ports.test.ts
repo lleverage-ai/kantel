@@ -47,7 +47,8 @@ describe("an exposed port's name", () => {
 			store?: RelayStore;
 			stillAllowed?: (grantee: string | undefined) => Promise<boolean>;
 			notRunning?: (sandboxId: string) => Promise<string | undefined>;
-			listed?: () => Promise<boolean>;
+			listed?: (sandboxId: string, port: number, isPublic: boolean) => Promise<boolean>;
+			now?: () => number;
 			openPort?: (sandboxId: string, port: number, sink: PortSink) => Promise<PortStream>;
 		} = {},
 	) => {
@@ -60,6 +61,7 @@ describe("an exposed port's name", () => {
 			...(options.stillAllowed === undefined ? {} : { stillAllowed: options.stillAllowed }),
 			...(options.notRunning === undefined ? {} : { notRunning: options.notRunning }),
 			...(options.listed === undefined ? {} : { listed: options.listed }),
+			...(options.now === undefined ? {} : { now: options.now }),
 		});
 		return { router, store, ...port };
 	};
@@ -285,6 +287,68 @@ describe("an exposed port's name", () => {
 		expect((await router.fetch(new Request(second)))?.status).toBe(404);
 	});
 
+	it("renews a session only while its port is listed, and only for the exposure it came in by", async () => {
+		let at = 1_000;
+		let listed = true;
+		const asked: unknown[][] = [];
+		const { router } = setup(undefined, {
+			now: () => at,
+			listed: async (...question) => {
+				asked.push(question);
+				return listed;
+			},
+		});
+		const subdomain = "brave-otter-ab12cd";
+		const expose = async (isPublic: boolean) => {
+			at++;
+			const { url } = await router.expose("sbx_1", 3000, { public: isPublic, subdomain });
+			const { host, search } = new URL(url);
+			const open = await router.upgrade(host, `/${search}`, undefined, {});
+			if (open?.ok !== true) throw new Error("The port wasn't served");
+			return open.exposure;
+		};
+		for (const isPublic of [true, false]) {
+			const first = await expose(isPublic);
+			expect(await router.stillExposed(first)).toBe(true);
+			// As it was let in: the same question, of the same port.
+			expect(asked.at(-1)).toEqual(["sbx_1", 3000, isPublic]);
+			// What it came in by is there still, but its sandbox lists the port no more.
+			listed = false;
+			expect(await router.stillExposed(first)).toBe(false);
+			listed = true;
+			// Hidden and exposed again alike, a public one has no token to tell the two by.
+			await router.hide("sbx_1", 3000);
+			expect(await router.stillExposed(first)).toBe(false);
+			const second = await expose(isPublic);
+			expect(await router.stillExposed(first)).toBe(false);
+			expect(await router.stillExposed(second)).toBe(true);
+			await router.hide("sbx_1", 3000);
+		}
+		// One let in by a gateway from before its time was kept is held to its name and token, and to the listing.
+		const { createdAt: _unsaid, ...older } = await expose(true);
+		expect(await router.stillExposed(older)).toBe(true);
+		listed = false;
+		expect(await router.stillExposed(older)).toBe(false);
+	});
+
+	it("leaves a public port as it is when it is exposed again, unless whoever exposed it lost access", async () => {
+		let at = 1_000;
+		const gone = new Set<string | undefined>();
+		const { router, store } = setup(undefined, { now: () => at, stillAllowed: async (grantee) => !gone.has(grantee) });
+		const expose = (grantee: string) => {
+			at++;
+			return router.expose("sbx_1", 3000, { public: true, subdomain: "brave-otter-ab12cd", grantee });
+		};
+		const first = await expose("ann");
+		const [row] = await store.exposuresOf("sbx_1");
+		expect(await expose("tom")).toEqual(first);
+		expect(await store.exposuresOf("sbx_1")).toEqual([row]);
+		gone.add("ann");
+		expect((await router.fetch(new Request(first.url)))?.status).toBe(403);
+		expect(await expose("tom")).toEqual(first);
+		expect((await router.fetch(new Request(first.url)))?.status).toBe(200);
+	});
+
 	it("lets a WebSocket upgrade through with the token, and no other", async () => {
 		const { router } = setup();
 		const { url } = await router.expose("sbx_1", 5173, { public: false, subdomain: "brave-otter-ab12cd" });
@@ -302,7 +366,11 @@ describe("an exposed port's name", () => {
 			port: 5173,
 			path: "/hmr?x=1",
 			host,
-			exposure: { label: "5173-brave-otter-ab12cd", tokenHash: expect.stringMatching(/^[0-9a-f]{64}$/) },
+			exposure: {
+				label: "5173-brave-otter-ab12cd",
+				tokenHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+				createdAt: expect.any(Number),
+			},
 		});
 		expect(await router.upgrade(`${host}:443`, `/hmr?_token=${token}`, undefined, {})).toMatchObject({
 			ok: true,

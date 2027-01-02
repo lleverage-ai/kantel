@@ -340,8 +340,8 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 					const isPublic = body.public === true;
 					const existing = current.ports.find((entry) => entry.port === body.port);
 					// A public port's URL holds no secret, so exposing it again answers it as it is. A gated port's token is shown
-					// once and kept only as a hash, so exposing it again gives it a new one, ending the old.
-					if (existing?.public && isPublic) return existing;
+					// once and kept only as a hash, so exposing it again gives it a new one, ending the old. The relay is asked
+					// either way: an earlier call may have changed what it keeps and failed before the record was told.
 					const { url } = await backend.exposePort(current.id, body.port, {
 						public: isPublic,
 						subdomain: current.subdomain,
@@ -353,13 +353,14 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 						public: isPublic,
 						createdAt: existing?.createdAt ?? now(),
 					};
-					await patchSandbox(current.id, (latest) => ({
-						...latest,
-						ports: [
-							...latest.ports.filter((entry) => entry.port !== body.port),
-							{ ...exposed, url: withoutPortToken(url) },
-						],
-					}));
+					const listed = { ...exposed, url: withoutPortToken(url) };
+					await patchSandbox(current.id, (latest) =>
+						latest.ports.some(
+							(entry) => entry.port === listed.port && entry.public === isPublic && entry.url === listed.url,
+						)
+							? undefined
+							: { ...latest, ports: [...latest.ports.filter((entry) => entry.port !== listed.port), listed] },
+					);
 					return exposed;
 				},
 				secret,

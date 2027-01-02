@@ -733,6 +733,91 @@ describe("the compute API on kantel-host hosts", () => {
 		}
 	});
 
+	it("puts a port right when it is exposed again, whichever write of an earlier call failed and whether or not it landed", async () => {
+		const { api, service, root, ports, relay } = setup({ ports: true });
+		const token = await root.createHostJoinToken({});
+		await new FakeHost(service, (await service.register({ token: token.token, facts })).hostId).online();
+		const { id, subdomain } = await root.createSandbox({ type: "microvm", wait: true });
+		const upgrade = (url: string) => {
+			const { host, search } = new URL(url);
+			return ports?.upgrade(host, `/${search}`, undefined, {});
+		};
+		const away = new Error("the store is away");
+		const failing = {
+			"the relay's write is never made": () => {
+				const spies = [vi.spyOn(relay, "putExposure"), vi.spyOn(relay, "removeExposures")];
+				for (const spy of spies) spy.mockRejectedValue(away);
+				return spies;
+			},
+			"the relay's write lands unheard": () => {
+				const { putExposure, removeExposures } = relay;
+				return [
+					vi.spyOn(relay, "putExposure").mockImplementation(async (...args) => {
+						await putExposure(...args);
+						throw away;
+					}),
+					vi.spyOn(relay, "removeExposures").mockImplementation(async (...args) => {
+						await removeExposures(...args);
+						throw away;
+					}),
+				];
+			},
+			"the record's write is never made": () => [vi.spyOn(api.store.sandboxes, "update").mockRejectedValue(away)],
+			"the record's write lands unheard": () => {
+				const { update } = api.store.sandboxes;
+				return [
+					vi.spyOn(api.store.sandboxes, "update").mockImplementation(async (...args) => {
+						await update(...args);
+						throw away;
+					}),
+				];
+			},
+		};
+		let port = 3000;
+		const wrong: string[] = [];
+		for (const [failure_, fail] of Object.entries(failing)) {
+			for (const was of ["absent", "private", "public"] as const) {
+				for (const call of ["private", "public", "hide"] as const) {
+					if (was === "absent" && call === "hide") continue;
+					// Exposing a public port as public again writes nothing that could fail.
+					if (was === "public" && call === "public") continue;
+					for (const again of ["private", "public"] as const) {
+						port++;
+						const named = `${was}, then ${call} where ${failure_}, then ${again}`;
+						const first = was === "absent" ? undefined : await root.exposePort(id, { port, public: was === "public" });
+						const open = first === undefined ? undefined : await upgrade(first.url);
+						const spies = fail();
+						await failure(
+							call === "hide"
+								? root.hidePort(id, String(port))
+								: root.exposePort(id, { port, public: call === "public" }),
+						);
+						for (const spy of spies) spy.mockRestore();
+
+						// A session from before is renewed only where its own request would be let in again.
+						if (first !== undefined && open?.ok === true) {
+							const [renewed, admitted] = [await ports?.stillExposed(open.exposure), (await upgrade(first.url))?.ok];
+							if (renewed === true && admitted !== true) wrong.push(`${named}: renewed though refused`);
+						}
+						// Without its token, only a port listed as public is served.
+						const bare = `https://${port}-${subdomain}.kantel-ports.test/`;
+						const listedBefore = (await root.listPorts(id)).items.find((entry) => entry.port === port);
+						if ((await upgrade(bare))?.ok === true && listedBefore?.public !== true)
+							wrong.push(`${named}: served bare`);
+
+						const { url } = await root.exposePort(id, { port, public: again === "public" });
+						const listed = (await root.listPorts(id)).items.find((entry) => entry.port === port);
+						if ((await upgrade(url))?.ok !== true) wrong.push(`${named}: not served`);
+						if (listed?.public !== (again === "public")) wrong.push(`${named}: listed wrongly`);
+						if (((await upgrade(bare))?.ok === true) !== (again === "public"))
+							wrong.push(`${named}: wrong without a token`);
+					}
+				}
+			}
+		}
+		expect(wrong).toEqual([]);
+	});
+
 	it("runs node and python in an isolate where its host's runtime says so, and says memory is enforced where every host's is", async () => {
 		const { service, root } = setup();
 		const runtime: HostIsolateRuntime = {

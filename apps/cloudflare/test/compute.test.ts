@@ -5,6 +5,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { RequestTiming } from "@kantel/compute";
 import { createSqlComputeStore, migrateComputeStore, sqlCollection } from "@kantel/compute/sql";
 import { type Authenticator, authenticationError } from "@kantel/contracts";
+import { createSqlRelayStore } from "@kantel/hosts/relay-store";
 import { createSqlHostStore } from "@kantel/hosts/store";
 import { createMockAccess } from "@kantel/identity/testing";
 import type { SqlValue } from "@kantel/sql";
@@ -1054,6 +1055,20 @@ describe("quiet idle alarm and telemetry", () => {
 			]);
 			expect(repeated).toEqual([true, true, true, true, true, false]);
 			expect(queries.length).toBe(singleCount);
+
+			// Two sessions by one public exposure are one question; one by the exposure it replaced is another, and is ended.
+			const relay = createSqlRelayStore(sql);
+			const port = { label: "3000-brave-otter", sandboxId: sandbox.id, port: 3000 };
+			await relay.putExposure({ ...port, createdAt: 2 });
+			await stack.compute.api.store.sandboxes.update(sandbox.id, (latest) => ({
+				...latest,
+				ports: [{ port: 3000, url: "https://3000-brave-otter.ports.kantel.test/", public: true, createdAt: 2 }],
+			}));
+			const [now, before] = [2, 1].map((createdAt) => ({ exposure: { label: port.label, createdAt } }));
+			queries.length = 0;
+			expect(await objects!.stillOpen([now!, now!])).toEqual([true, true]);
+			expect(queries).toHaveLength(2);
+			expect(await objects!.stillOpen([now!, before!, now!])).toEqual([true, false, true]);
 		} finally {
 			await stack.compute.close();
 		}
