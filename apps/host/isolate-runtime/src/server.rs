@@ -539,11 +539,11 @@ async fn exec(State(app): State<Arc<App>>, raw_body: Bytes) -> Response {
 /// Fast path for Kantel's default per-command manifest provider: keeps the incoming manifest as a raw JSON slice
 /// straight into the guest request and parses it in `ManifestWorkspace` only if a workspace op runs.
 async fn exec_manifest_raw(app: Arc<App>, raw_body: Bytes, started: Instant) -> Response {
-    if !raw_body
+    if raw_body
         .iter()
         .copied()
         .find(|b| !b.is_ascii_whitespace())
-        .is_some_and(|b| b == b'{')
+        .is_none_or(|b| b != b'{')
     {
         return match serde_json::from_slice::<serde::de::IgnoredAny>(&raw_body) {
             Ok(_) => err(StatusCode::BAD_REQUEST, "sandboxId required"),
