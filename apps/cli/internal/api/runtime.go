@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	random "math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -18,6 +19,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -36,6 +39,11 @@ type Client struct {
 	Sleep func(ctx context.Context, d time.Duration) error
 	// RetryDelays are the waits before each retry of a call that is safe to send again; nil is RetryDelays.
 	RetryDelays []time.Duration
+	// Retrying, when set, is told why a call didn't go through before it is first sent again, but for one whose caller
+	// waits for itself (OwnWait).
+	Retrying func(why error)
+	// met is whether a call has ever ended in anything but this machine refusing the connection (refusedHere).
+	met atomic.Bool
 }
 
 // DefaultHTTP is the client calls use when Client.HTTP is nil and what DefaultIO gives commands: a cloned default
@@ -56,6 +64,10 @@ func newDefaultHTTP() *http.Client {
 // RetryDelays are the waits before each retry: a backoff that doubles, five tries over 7.5 s in all, enough for a
 // gateway's restart or a network blip, and then the error.
 var RetryDelays = []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second}
+
+// localRetries is how many times a call is sent again where nothing on this machine listens at the address, nor has since the
+// client began: over 1.5 s. What did listen there is restarting, and has every retry.
+const localRetries = 2
 
 // busyRetries is how many times a call is sent again to a Kantel that answers it is restarting or busy and when to come
 // back: a restart is over in a second or two, and one overloaded is given no more than that.
@@ -302,6 +314,7 @@ func (c *Client) Do(ctx context.Context, call Call, opts ...CallOption) error {
 	}
 	for attempt := 0; ; attempt++ {
 		answer, status, retryAfter, err := c.send(ctx, call, body, key, o, again)
+		why := err
 		retry := again && attempt < len(delays) && ctx.Err() == nil
 		var wait time.Duration
 		if attempt < len(delays) {
@@ -309,12 +322,13 @@ func (c *Client) Do(ctx context.Context, call Call, opts ...CallOption) error {
 		}
 		if err != nil {
 			var unreachable *UnreachableError
-			if !retry || !errors.As(err, &unreachable) {
+			if !retry || !errors.As(err, &unreachable) || (attempt >= localRetries && !c.met.Load() && refusedHere(err)) {
 				return err
 			}
 		} else if status >= 400 {
 			apiErr := errorOf(status, answer)
 			apiErr.RetryAfter = retryAfter
+			why = apiErr
 			// Kantel's own answer is the call's outcome, even a 503, unless it says when to come back; a proxy's failure,
 			// which never said what Kantel did, is sent again.
 			if retryAfter > 0 && apiErr.Code == "unavailable" && kantelAnswered(answer) {
@@ -337,10 +351,23 @@ func (c *Client) Do(ctx context.Context, call Call, opts ...CallOption) error {
 			}
 			return nil
 		}
+		if attempt == 0 && c.Retrying != nil && !o.ownWait {
+			c.Retrying(why)
+		}
 		if err := c.sleep(ctx, wait); err != nil {
 			return err
 		}
 	}
+}
+
+// refusedHere is whether err is this machine itself refusing a connection: nothing listens at the address.
+func refusedHere(err error) bool {
+	var dial *net.OpError
+	if !errors.Is(err, syscall.ECONNREFUSED) || !errors.As(err, &dial) {
+		return false
+	}
+	at, ok := dial.Addr.(*net.TCPAddr)
+	return ok && at.IP.IsLoopback()
 }
 
 func (c *Client) sleep(ctx context.Context, d time.Duration) error {
@@ -430,6 +457,9 @@ func (c *Client) send(ctx context.Context, call Call, body []byte, key string, o
 		return nil
 	}
 	res, err := client.Do(req)
+	if !refusedHere(err) {
+		c.met.Store(true)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, 0, 0, ctx.Err()

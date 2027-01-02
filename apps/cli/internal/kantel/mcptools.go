@@ -401,7 +401,7 @@ var mcpTools = []mcpTool{
 			if err != nil {
 				return toolResult{}, err
 			}
-			return jsonResult(raw, fmt.Sprintf("Sandbox %s is %s, and stops in %d minutes.", s.ID, stateLine(*s), *minutes)), nil
+			return sandboxAnswer(raw, s), nil
 		},
 	},
 	{
@@ -519,7 +519,7 @@ var mcpTools = []mcpTool{
 			"exit code, stdout and stderr, each cut to about 64 KiB (command_get reads the rest). Default timeout 30 s, at most 10 minutes unless detached: past it the " +
 			"command is killed. With detached it starts and answers its commandId at once, for when your MCP client " +
 			"gives up on a call sooner than the command takes; then wait for it with command_get. A detached command has " +
-			"no time limit unless you give it a timeoutMs; a host whose kantel-host predates exec-control still ends it after " +
+			"no time limit unless you give it a timeoutMs, but ends when its sandbox stops; a host whose kantel-host predates exec-control still ends it after " +
 			"about 2 minutes on a microVM, and an isolate runs a command for at most 30 s unless its timeoutMs says otherwise.",
 		Schema: schema(properties{
 			sandboxIDProp,
@@ -527,7 +527,7 @@ var mcpTools = []mcpTool{
 			str("cwd", "The directory to run it in; default the sandbox user's home."),
 			integer("timeoutMs", "Kill it after this many milliseconds; default 30000, and none for a detached command. At most 600000, or "+
 				"86400000 (24 hours) for a detached command in a microVM.", intp(1), intp(maxDetachedMs)),
-			boolean("detached", "Start it and answer its commandId at once; it runs until it ends, its timeoutMs, or command_kill."),
+			boolean("detached", "Start it and answer its commandId at once; it runs until it ends, its timeoutMs, command_kill, or its sandbox stops."),
 			stringsProp("env", "Environment variables for this command."),
 		}, "sandboxId", "command"),
 		Annotations: toolAnnotations{Title: "Run a command", ReadOnlyHint: boolp(false), DestructiveHint: boolp(false), OpenWorldHint: boolp(true)},

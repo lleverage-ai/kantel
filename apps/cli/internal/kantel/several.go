@@ -61,7 +61,13 @@ func eachSandbox(c *cli.Context, doing string,
 		})
 		return nil
 	})
-	line := func(s *api.Sandbox) string { return s.ID + " (" + s.Name + ") " + c.Style.State(StateOf(*s)) }
+	line := func(s *api.Sandbox) string {
+		text := s.ID + " (" + s.Name + ") " + c.Style.State(StateOf(*s))
+		if s.StopsAt != nil {
+			text += ", auto-stop " + stopsText(*s, now(c))
+		}
+		return text
+	}
 	if len(outcomes) == 1 {
 		o := outcomes[0]
 		if o.err != nil {

@@ -152,6 +152,7 @@ kantel new --type microvm --name fix-login-bug --label ticket=PROJ-12
 Created sbx_g2yy5jhyqr (fix-login-bug): microvm, 4 vCPU, 2 GB memory, 20 GB disk, running.
   Run a command:  kantel exec fix-login-bug -- echo hello
   Open a shell:   kantel ssh fix-login-bug
+  Auto-stop:      in 1h; to keep it on: kantel extend fix-login-bug 4h, or never
   Stop it:        kantel stop fix-login-bug
 ```
 
@@ -167,6 +168,8 @@ kantel exec sbx_g2yy5jhyqr -- 'cd my-app && npm ci && npm test'
 kantel scp sbx_g2yy5jhyqr:my-app/coverage.json .
 ```
 
+It stops by itself after the time its `Auto-stop` line gives, an hour unless you say otherwise, and whatever runs in it ends. Before a longer job, move that with `kantel extend <sandbox> 4h` (from now), or turn it off with `never`. `kantel info` says when it comes.
+
 Stop it when you're done. Its disk is kept, and it costs nothing while it's stopped:
 
 ```sh
@@ -176,7 +179,7 @@ kantel resume sbx_g2yy5jhyqr
 
 `stop` waits until the sandbox has stopped, as `new`, `start`, `resume`, `recover`, `restart`, `move`, `upgrade` and `fork` wait until it runs, and exits `1` if it couldn't be stopped. `--no-wait` answers at once.
 
-When a sandbox isn't working, `kantel info` says what to type next, and so does a `start`, `resume` or `recover` that ends in error.
+`kantel resume` is the first to try when a sandbox is in error: it keeps what memory there is. `kantel recover` is for one that runs and isn't answering, or that `resume` couldn't start. When a sandbox isn't working, `kantel info` says what to type next, and so does a `start`, `resume` or `recover` that ends in error.
 
 Wherever a command takes a `<sandbox>`, give its ID or its name. An ID always wins. A name is looked up in the account you act in, stopped sandboxes included, and when several share it the command lists them and does nothing. `kantel new --name` says so when it takes a name another sandbox has; `kantel rename <sandbox> <name>` gives one of them another.
 
@@ -205,9 +208,9 @@ kantel exec sbx_g2yy5jhyqr -- ls -la "my folder"
 | Flag | What it does |
 | --- | --- |
 | `--cwd <dir>` | Run it in this directory instead of the sandbox user's home |
-| `--env K=V` | An environment variable for this command. Repeat it for more |
+| `-e`, `--env K=V` | An environment variable for this command. Repeat it for more |
 | `--timeout <time>` | Kill it after this long, in seconds or as `90s`, `5m` or `2h`, at most `24h`; it then exits `124`. Without it (or with `0`) a command has no limit on a microVM. An isolate stops one after 30 seconds unless this allows it longer, up to `10m` |
-| `-d`, `--detach` | Start it, print its ID and answer at once, with no time limit: for servers and long jobs |
+| `-d`, `--detach` | Start it, print its ID and answer at once: for servers and long jobs. It runs until it ends or its sandbox stops |
 | `--stdin` | Send your terminal's input to the command: UTF-8 text only. Anything else is refused before the command starts; copy it in with `kantel scp` |
 
 Ctrl+C ends the command in the sandbox as well as `kantel`, which exits `130`. So does closing the terminal, a termination signal, or whatever reads the output stopping, as `| head` does. When `kantel` has no chance to say so, because your computer sleeps or loses its connection for good, or `kantel` itself is killed outright, the command runs on until it ends or its sandbox stops: `kantel ps <sandbox>` lists it and `kantel kill <sandbox> <command>` ends it. To leave one running on purpose, start it with `--detach`.

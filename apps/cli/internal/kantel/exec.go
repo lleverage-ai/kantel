@@ -101,11 +101,11 @@ func execCommand() *cli.Command {
 		Usage:   "exec <sandbox> [flags] -- <command…>",
 		Flags: []cli.Flag{
 			{Name: "cwd", Type: cli.String, Value: "<dir>", Description: "Run it here (default the sandbox user's home)"},
-			{Name: "env", Type: cli.String, Multiple: true, Value: "<K=V>", Description: "An environment variable; repeat it"},
+			{Name: "env", Type: cli.String, Short: "e", Multiple: true, Value: "<K=V>", Description: "An environment variable; repeat it"},
 			{Name: "timeout", Type: cli.String, Value: "<time>",
 				Description: "Kill it after this long, " + cli.SecondUnits + ", at most 24h; default no limit (an isolate stops one after 30 s unless this says longer, up to 10m)"},
 			{Name: "detach", Type: cli.Bool, Short: "d",
-				Description: "Start it and print its ID at once, with no time limit unless --timeout gives one"},
+				Description: "Start it and print its ID at once; it runs until it ends, its sandbox stops or --timeout"},
 			{Name: "attach", Type: cli.String, Value: "<command>", Description: "Follow a detached command's output to its end"},
 			{Name: "status", Type: cli.String, Value: "<command>", Description: "Show a command: its state and output so far"},
 			{Name: "kill", Type: cli.String, Value: "<command>", Description: "Stop a detached command"},
@@ -120,7 +120,8 @@ func execCommand() *cli.Command {
 			"Ctrl+C ends the command in the sandbox too, as does closing the terminal. If kantel can't say so (this\n" +
 			"computer sleeps or loses its connection), the command runs on until it ends or its sandbox stops: kantel\n" +
 			"ps <sandbox> lists it, and kantel kill ends it.\n" +
-			"A server or a job to leave running: --detach, then kantel attach <sandbox> <command>.",
+			"A server or a job to leave running: --detach, then kantel attach <sandbox> <command>. It ends when its\n" +
+			"sandbox stops: kantel info says when that is, and kantel extend moves it.",
 		Examples: []cli.Example{
 			{What: "Run a shell command line", Line: "kantel exec sbx_4kq9x2mt 'cd my-app && npm test'"},
 			{What: "A command with flags of its own, after --", Line: "kantel exec sbx_4kq9x2mt --cwd my-app -- npm run lint -- --fix"},
@@ -170,6 +171,10 @@ func runGiven(c *cli.Context) error {
 	}
 	if len(words) == 0 {
 		return cli.Usage("give the command: kantel exec <sandbox> -- <command…>")
+	}
+	// perl -e 'x=1' has a flag of perl's own, which would otherwise be taken from it without a word.
+	if !c.Parsed.HasRest && c.Parsed.LetterAt["env"] > 1 {
+		return cli.Usage("-e after the command may be the command's own: put the command after --, and exec's flags before it")
 	}
 	seconds, err := Time(c, "timeout", 0, cli.Seconds)
 	if err != nil {

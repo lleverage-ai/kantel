@@ -3,6 +3,7 @@ package kantel
 import (
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -10,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/lleverage-ai/kantel/apps/cli/internal/cli"
 )
 
 // named routes a list that holds sandboxes, as an older gateway answers it: every one, whatever name is asked for.
@@ -394,4 +397,62 @@ func TestCompletesEverySandboxOfSeveral(t *testing.T) {
 	web := sandbox(map[string]any{"id": "sbx_web", "name": "web"})
 	r := run(t, []string{"__complete", "--", "stop", "sbx_a", "sbx_b", "sbx_w"}, opts{routes: named(nil, web)})
 	contains(t, "the third too", r.Stdout, "sbx_web")
+}
+
+// When a sandbox stops by itself is said as it is made and as it starts again, by what Kantel answered: never a time of
+// kantel's own, and nothing where there is none.
+func TestSaysWhenASandboxStopsByItself(t *testing.T) {
+	in := func(d time.Duration) int64 { return time.Now().Add(d).UnixMilli() }
+	for name, c := range map[string]struct {
+		fields map[string]any
+		want   string
+	}{
+		"soon":            {map[string]any{"stopsAt": in(time.Hour)}, "\n  Auto-stop:      in 1h; to keep it on: kantel extend sbx_test1 4h, or never\n"},
+		"in 90 minutes":   {map[string]any{"stopsAt": in(90 * time.Minute), "autoStopMinutes": 90}, "Auto-stop:      in 1h 30m; to"},
+		"by its own flag": {map[string]any{"stopsAt": in(12 * time.Hour), "autoStopMinutes": 720}, "Auto-stop:      in 12h\n"},
+		"still starting":  {map[string]any{"state": "starting", "autoStopMinutes": 30}, "Auto-stop:      30m after it starts; to"},
+		"never":           {map[string]any{"autoStopMinutes": nil}, ""},
+		"not said":        {map[string]any{}, ""},
+	} {
+		r := run(t, []string{"new"}, opts{routes: routes{"POST /v1/sandboxes": func(call) any { return sandbox(c.fields) }}})
+		contains(t, name, r.Stdout, c.want)
+		if c.want == "" {
+			notContains(t, name, r.Stdout, "Auto-stop")
+		}
+	}
+	r := run(t, []string{"resume", "sbx_test1"}, opts{routes: routes{"POST /v1/sandboxes/sbx_test1/resume": func(call) any {
+		return sandbox(map[string]any{"stopsAt": in(time.Hour)})
+	}}})
+	eq(t, "resumed", r.Stdout, "sbx_test1 (brisk-otter) running, auto-stop in 1h\n")
+	contains(t, "help", run(t, []string{"help"}, opts{}).Stdout, "\n  extend <sandbox> [time|never]")
+	contains(t, "the agents' sheet", cheatSheet, "`kantel extend \"$id\" 4h`")
+}
+
+// exec takes -e as new does; after the command's first word it may be the command's own, and isn't taken from it.
+func TestExecTakesEnvShort(t *testing.T) {
+	r := run(t, []string{"exec", "sbx_1", "-e", "A=b", "--json", "-d", "--", "env"}, opts{routes: routes{
+		"POST /v1/sandboxes/sbx_1/commands": func(call) any {
+			return map[string]any{"id": "cmd_1", "sandboxId": "sbx_1", "command": "env", "state": "exited", "exitCode": 0, "startedAt": 1}
+		}}})
+	eq(t, "exit", r.Code, 0)
+	contains(t, "env", string(r.Calls[0].Raw), `"env":{"A":"b"}`)
+	r = run(t, []string{"exec", "sbx_1", "perl", "-e", "x=1"}, opts{})
+	eq(t, "perl's exit", r.Code, 125)
+	contains(t, "perl's", r.Stderr, "-e after the command may be the command's own: put the command after --")
+	eq(t, "perl's calls", len(r.Calls), 0)
+}
+
+func TestSaysItIsTryingAgainOnce(t *testing.T) {
+	// An address nothing listens at.
+	gone := httptest.NewServer(nil)
+	gone.Close()
+	signedIn := func() cli.Env { return cli.Env{"KANTEL_URL": gone.URL, "KANTEL_API_KEY": "ksk_test"} }
+	r := run(t, []string{"stop", "web", "api"}, opts{env: signedIn()})
+	eq(t, "exit", r.Code, 1)
+	eq(t, "notes", strings.Count(r.Stderr, "; trying again\n"), 1)
+	contains(t, "note", r.Stderr, "kantel: couldn't reach Kantel at "+gone.URL)
+	r = run(t, []string{"list", "--json"}, opts{env: signedIn()})
+	eq(t, "json exit", r.Code, 1)
+	notContains(t, "json", r.Stderr, "trying again")
+	eq(t, "json waits", len(r.Slept), 2)
 }

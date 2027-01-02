@@ -182,16 +182,19 @@ const cheatSheet = "- Create one: `id=$(kantel new --type microvm --json | jq -r
 	"  If it says a command needs a microVM (`command not found`, `not available in an isolate`), `kantel upgrade \"$id\"`\n" +
 	"  makes it one with the same ID and files (in /home/user/workspace, /workspace linked) and you run it again; `kantel\n" +
 	"  new --auto-upgrade` does that by itself. If unsure, use a microVM.\n" +
+	"- A sandbox stops by itself after a time, ending what runs in it, detached jobs too; its disk is kept. `kantel info\n" +
+	"  \"$id\"` says when, and `stopsAt` in its JSON. Before a long job, `kantel extend \"$id\" 4h` moves that to 4 hours from\n" +
+	"  now (`never` turns it off).\n" +
 	"- Run a command: `kantel exec \"$id\" -- npm test`. Its output and exit code are the command's, but for\n" +
 	"  125, which is kantel's own failure: stderr says why. It has no time limit unless `--timeout 5m` gives one (an\n" +
 	"  isolate: 30 s, or up to 10m with `--timeout`).\n" +
 	"- A job you don't wait for: `kantel exec \"$id\" --detach -- npm run build` prints the command's ID; then\n" +
 	"  `kantel attach \"$id\" <command>` follows its output to its end, and with `--tail 50 --no-follow` prints its\n" +
-	"  last lines and stops. `kantel kill \"$id\" <command>` ends it and what it started. It has no time limit; a host\n" +
-	"  whose kantel-host predates exec-control still ends it after about 2 minutes on a microVM and can't kill it\n" +
-	"  (`pkill -f` does).\n" +
+	"  last lines and stops. `kantel kill \"$id\" <command>` ends it and what it started. It runs until it ends or\n" +
+	"  its sandbox stops; a host whose kantel-host predates exec-control still ends it after about 2 minutes on a\n" +
+	"  microVM and can't kill it (`pkill -f` does).\n" +
 	"- Copy files: `kantel push \"$id\" .` (git-tracked files, to /home/user/<dir>); into a sandbox that already has\n" +
-	"  a clone of the repository (one from a snapshot), `kantel sync \"$id\" --git` sends only a patch; or\n" +
+	"  a clone of the repository (one from a snapshot), `kantel sync \"$id\"` sends only a patch; or\n" +
 	"  `kantel scp ./file \"$id\":/home/user/` and `kantel scp \"$id\":/home/user/out.zip .` (`-r` for a directory).\n" +
 	"- A URL for a port: `kantel port expose \"$id\" 3000` (private, with a token; `--public` for none).\n" +
 	"- A 403 with `X-Kantel-Egress: denied` (over HTTPS, `CONNECT tunnel failed, response 403`) is Kantel's egress proxy\n" +
@@ -226,7 +229,6 @@ const skillMD = "---\n" +
 	"  URL for Playwright's `connectOverCDP`).\n" +
 	"- A shell: `kantel ssh \"$id\"` opens one, over SSH in a microVM and a simple one in an isolate. `--print` prints a\n" +
 	"  microVM's ssh command instead. Prefer `exec` for commands.\n" +
-	"- Keep it running longer: `kantel extend \"$id\" 120` (minutes from now).\n" +
 	"- Give one another name: `kantel rename \"$id\" <name>`.\n" +
 	"- Every command and flag: `kantel help --all`, `kantel help <command>`.\n"
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
@@ -140,6 +141,9 @@ func stateLine(s api.Sandbox) string {
 		}
 		if s.Reason != nil && step != "" {
 			said += ": " + *s.Reason
+		}
+		if s.StopsAt != nil && step == "" {
+			said += ", and stops by itself " + stopsText(s, time.Now()) + ", ending what runs in it (sandbox_extend moves that)"
 		}
 		return said + step
 	}
