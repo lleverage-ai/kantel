@@ -36,6 +36,12 @@ export const ACTIVITY_WRITE_MS = 15_000;
  */
 export const IDLE_STOP_GRACE_MS = 2 * ACTIVITY_WRITE_MS;
 
+/**
+ * How long after a machine ended its host may still be asked how the commands on it did (`memoryDropped.settlesAt`):
+ * longer than the gateway that recorded the end takes to ask (`RECONCILE_MS`), and to write what it was told.
+ */
+export const ENDED_SETTLES_MS = 10_000;
+
 /** When each thing a sandbox may be owed falls due. */
 export interface SandboxDue {
 	/** A running one's stop: one it is owed (`stopFor`), its auto-stop, or its idle stop. One in `error`'s that it is owed. */

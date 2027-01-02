@@ -6,9 +6,9 @@
 import { KantelError } from "@kantel/contracts";
 import type { SandboxBackend } from "../backend.ts";
 import { unresponsiveReason } from "../boots.ts";
-import { ENDED_SETTLES_MS, ranInGoneMemory } from "../commands/command-ends.ts";
 import type { Commands } from "../commands/commands.ts";
 import type { DiskHolders } from "../disks/disk-holders.ts";
+import { ENDED_SETTLES_MS } from "../due.ts";
 import { BACK_ON_HOST_REASON, inErrorFor, mayChangeCause } from "../error-causes.ts";
 import type { Events } from "../events.ts";
 import type { LiveFeed } from "../live.ts";
@@ -61,7 +61,7 @@ export interface HostReportsOptions {
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pending" | "track">;
 	readonly records: Pick<SandboxRecords, "droppedMemory" | "transition" | "withState">;
 	readonly wakes: Pick<Wakes, "wake">;
-	readonly commands: Pick<Commands, "killCommandsOf">;
+	readonly commands: Pick<Commands, "endCommandsOf">;
 	readonly stops: Pick<Stops, "finishOwedDelete">;
 	readonly lostHosts: Pick<LostHosts, "hostLostAfter">;
 	readonly diskHolders: Pick<DiskHolders, "forgetHost" | "recordHoldings">;
@@ -88,7 +88,7 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 	const { closed, keepGoing, pending, track } = options.work;
 	const { droppedMemory, transition, withState } = options.records;
 	const { wake } = options.wakes;
-	const { killCommandsOf } = options.commands;
+	const { endCommandsOf } = options.commands;
 	const { finishOwedDelete } = options.stops;
 	const { hostLostAfter } = options.lostHosts;
 	const { keepCopiesOf } = options.snapshotBytes;
@@ -261,10 +261,7 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		// In the background: each is asked of its host first, which may take a while, and the report (a host's hello) needn't
 		// wait for that.
 		keepGoing(
-			track([sandboxId], async () => {
-				const listed = (await store.unendedCommands(sandboxId)).filter((command) => ranInGoneMemory(command, moved));
-				await killCommandsOf(sandboxId, { listed, note: killedSaying });
-			}),
+			track([sandboxId], () => endCommandsOf(moved)),
 			"kill-commands",
 		);
 		return undefined;

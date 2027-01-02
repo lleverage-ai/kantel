@@ -158,6 +158,8 @@ export class FakeHost {
 	 * answered at once, `hi`.
 	 */
 	keepsCommands = false;
+	/** What a command answered at once exits with. */
+	exitCode = 0;
 	/**
 	 * For a test: where the link drops under a call it answers a point for, the host connecting again `returnsInMs` after:
 	 * `unsent`, before the host has the call; `received`, once it has it, before it is done (a host with
@@ -623,7 +625,7 @@ export class FakeHost {
 					return;
 				}
 				this.send({ type: "event", call: message.id, event: { kind: "exec.output", stdout: btoa("hi\n"), at: 1 } });
-				return answer({ exitCode: 0, stdout: "hi\n", stderr: "", durationMs: 3 });
+				return answer({ exitCode: this.exitCode, stdout: "hi\n", stderr: "", durationMs: 3 });
 			}
 			case "sandbox.exec.get":
 			case "sandbox.exec.kill": {
