@@ -139,17 +139,7 @@ func newBlobs(before, next Manifest, changed []string) []string {
 	if len(out) == 0 {
 		return nil
 	}
-	// A file moved or copied is one before had, at another path. Check the small candidate set against before instead of
-	// allocating a full map over before.
-	if len(out) == 1 {
-		target := out[0]
-		for _, e := range before {
-			if e.Kind == "file" && e.SHA == target {
-				return nil
-			}
-		}
-		return out
-	}
+	// A file moved or copied is one before had, at another path.
 	for _, e := range before {
 		if e.Kind == "file" && seen[e.SHA] {
 			delete(seen, e.SHA)
