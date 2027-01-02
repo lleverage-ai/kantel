@@ -11,7 +11,6 @@ import type { PersonIdentity } from "../src/auth.ts";
 import type { BackendEgress, ExecRequest, ExecResult, SandboxBackend, SandboxSpec } from "../src/backend.ts";
 import { EGRESS_TRIM_MS, MAX_EGRESS_ENTRIES, type ReportedEgress } from "../src/egress/egress-reports.ts";
 import { repoCredential } from "../src/environments/environment-forms.ts";
-import { SET_UP_WRITES_MS } from "../src/environments/environment-setup.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { createEphemeralSealer, createSealer, parseSecretsKey, sealedAt } from "../src/secrets.ts";
 import { PROTECTED_VALUES_UNSUPPORTED } from "../src/service.ts";
@@ -2633,37 +2632,23 @@ describe("a sandbox with several environments", () => {
 		expect((await store.sandboxes.get(sandbox.id))?.pendingProvision).toBeUndefined();
 	});
 
-	it("a set-up whose clones took over a day writes no more files: the next one does", async () => {
+	it("a set-up writes the files that follow its clones however long those took, where no newer one has begun", async () => {
 		let ahead = 0;
-		const written: string[] = [];
 		const { tom } = setup({
 			now: () => Date.now() + ahead,
 			exec: (request) => {
 				if (!request.command.includes("git clone")) return undefined;
-				ahead += SET_UP_WRITES_MS;
+				ahead += 24 * 60 * 60_000;
 				return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
-			},
-			onWrite: async (path) => {
-				written.push(path);
 			},
 		});
 		const code = await tom.createEnvironment({ name: "code" });
 		await tom.putEnvironmentRepos(code.id, { repos: [{ url: "https://github.com/acme/app" }] });
 		await npmEnvironment(tom);
 		const sandbox = await tom.createSandbox({ type: "microvm", environments: ["code", "npm"], wait: true });
-		const reasons = async () =>
-			(await tom.listEvents({ sandboxId: sandbox.id })).items.flatMap((event) =>
-				event.type === "sandbox.degraded" ? [(event.data as { reason?: string }).reason] : [],
-			);
 		await vi.waitFor(async () =>
-			expect(await reasons()).toEqual([
-				"The environment npm's secret file /home/user/.npmrc wasn't written: the set-up took too long. It is written the next time the sandbox starts",
-			]),
+			expect((await tom.readFile(sandbox.id, { path: ".npmrc" })).content).toBe("registry=npm\n"),
 		);
-		expect(written).toEqual([]);
-		await tom.stopSandbox(sandbox.id, { wait: true });
-		await tom.startSandbox(sandbox.id, { wait: true });
-		await vi.waitFor(() => expect(written).toEqual(["/home/user/.npmrc"]));
 	});
 
 	it("a write that fails in flight stays pending for the next set-up", async () => {

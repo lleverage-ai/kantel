@@ -29,8 +29,8 @@ import {
 	shadowedOf,
 	signingVersionOf,
 } from "./environment-resolution.ts";
-import { type EnvironmentSetup, leftForNextStart, pendingWithout, workFor } from "./environment-setup.ts";
-import { FILES_LATE_MS } from "./waiting-clones.ts";
+import type { EnvironmentSetup } from "./environment-setup.ts";
+import { leftForNextStart, pendingWithout, SET_UP_LEASE_MS, workFor } from "./pending-set-up.ts";
 
 /** Whether two lists of IDs are the same, in the same order. */
 const sameIds = (a: readonly string[], b: readonly string[]) =>
@@ -141,13 +141,14 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 			new Set(
 				pieces.flatMap((work) =>
 					work.kind === "paths"
-						? (work.paths ?? []).map((path) => resolution.files.get(path)?.environment.id)
+						? work.paths.map((path) => resolution.files.get(path)?.environment.id)
 						: [work.environmentId],
 				),
 			);
 		const work = sandbox.pendingProvision ?? [];
+		const at = now();
 		const pending = pendingOf(work);
-		const underWay = pendingOf(work.filter((item) => !leftForNextStart(sandbox, item)));
+		const underWay = pendingOf(work.filter((item) => !leftForNextStart(sandbox, item, at)));
 		return {
 			sandboxId: sandbox.id,
 			environments: environments.map((environment) => ({
@@ -251,7 +252,7 @@ export function createSandboxEnvironments(options: SandboxEnvironmentsOptions): 
 					? {}
 					: { waits: { revision, startedAt: current.startedAt, repos: attached.repos } };
 			// Its files are written at once, by this gateway unless it goes first.
-			const late = current.state === "running" ? { lateAt: now() + FILES_LATE_MS } : {};
+			const late = current.state === "running" ? { lateAt: now() + SET_UP_LEASE_MS } : {};
 			const pending = [
 				...(kept ?? []),
 				...work.map((item) => ({ ...item, ...(item.kind === "repos" ? waits : late) })),

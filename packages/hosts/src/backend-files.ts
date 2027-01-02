@@ -326,6 +326,7 @@ export function createBackendFiles({ hosts, now, calls, limits = {} }: BackendFi
 				data: options?.base64 ?? toBase64(content),
 				...(mode === undefined ? {} : { mode }),
 				...(options?.fence === undefined ? {} : { fence: options.fence }),
+				...(options?.piece === undefined ? {} : { piece: options.piece }),
 			});
 			return {
 				name: path.split("/").pop() ?? path,

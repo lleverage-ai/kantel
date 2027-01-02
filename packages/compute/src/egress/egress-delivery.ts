@@ -10,7 +10,7 @@ import type { BackendGitSigning, SandboxBackend } from "../backend.ts";
 import { NEVER } from "../due.ts";
 import { nextSecretsVersion } from "../environments/environment-forms.ts";
 import { environmentIdsOf, signingVersionOf } from "../environments/environment-resolution.ts";
-import { waitingDue, withClaims } from "../environments/waiting-clones.ts";
+import { waitingDue, withClaims } from "../environments/pending-set-up.ts";
 import type { SandboxRecords } from "../sandbox-records.ts";
 import type { ComputeStore, StoredEnvironment, StoredSandbox } from "../store.ts";
 import { createLanes, randomId } from "../util.ts";
@@ -124,7 +124,7 @@ export interface EgressDelivery {
 	pushedEgress(sandbox: StoredSandbox, how?: { readonly signing?: boolean }): Promise<StoredSandbox>;
 	/**
 	 * Has `setUp` called whenever this gateway has given a sandbox's host the rules its clones wait for
-	 * (`waiting-clones.ts`), which are claimed as `by`. `trusts`: the revision its guest is heard to trust the
+	 * (`pending-set-up.ts`), which are claimed as `by`. `trusts`: the revision its guest is heard to trust the
 	 * certificates of; none where it may not yet, as its host has the rules and sees to that.
 	 */
 	whenHeld(setUp: RulesHeld): void;

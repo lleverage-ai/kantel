@@ -131,10 +131,12 @@ export interface SandboxBackend {
 		mode?: number,
 		/**
 		 * `fence`: an environment set-up's (`StoredSandbox.provisionFence`); a host drops a write below one it has taken.
+		 * `piece`: with a fence, the piece of set-up it is part of (`ProvisionWork.id`): a host that has that piece's write of
+		 * the path already leaves the file as it is, and answers as if it had written it. One from before it writes it again.
 		 * `base64`: canonical standard base64 of `content` already validated by the caller, so a host backend can pass it
 		 * straight through without re-encoding.
 		 */
-		options?: { readonly fence?: number; readonly base64?: string },
+		options?: { readonly fence?: number; readonly piece?: string; readonly base64?: string },
 	): Promise<BackendFileEntry>;
 	/** Deletes a file, or a directory and everything in it. */
 	deleteFile(sandboxId: string, path: string): Promise<void>;
