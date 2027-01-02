@@ -388,12 +388,12 @@ When Kantel can't be reached, or a proxy in front of it fails (a 502, 503 or 504
 | --- | --- |
 | Signing in | `login [--key-stdin] [--no-browser] [--wait] [--account-key]`, `logout`, `whoami`, `token list`, `token create [--preset] [--scope]… [--only <account>]…`, `token revoke` |
 | [Accounts and organisations](/accounts/organisations/) | `org list`, `org use <account>`, `org show`, `org create [--visibility] [--use]`, `org join`, `org set`, `org usage [--days]`, `org leave --yes`, `org delete --yes`, `member list`, `member role`, `member rm`, `invite list`, `invite create [--email] [--role]`, `invite revoke` |
-| [Sandboxes](/sandboxes/lifecycle/) | `new [--size S \| --vcpus N --memory GB] [--from <snapshot> \| --template <template>]`, `sizes`, `list [--all] [--mine] [--every-account]`, `info`, `start`, `stop [--pause] [--no-wait]`, `resume`, `recover`, `restart [--latest --yes]`, `fork [--count N]`, `delete --yes`, `extend <sandbox> <minutes>`, `rename <sandbox> <name>`, `usage` |
+| [Sandboxes](/sandboxes/lifecycle/) | `new [--size S \| --vcpus N --memory GB] [--from <snapshot> \| --template <template>]`, `sizes`, `list [--all] [--mine] [--every-account]`, `info`, `start`, `stop [--pause] [--no-wait]`, `resume`, `recover`, `restart [--latest --yes]`, `fork [--count N]`, `delete --yes`, `extend <sandbox> [time\|never]`, `rename <sandbox> <name>`, `usage` |
 | [Commands](/sandboxes/commands-and-files/) | `exec [-d] [--timeout <time>]`, `attach`, `ps`, `kill` |
 | [Files](/sandboxes/commands-and-files/) | `scp [-r]`, `push`, `sync`, `files ls`, `files cat`, `files put`, `files get`, `files rm` |
-| [GitHub Actions runners](/sandboxes/github-runners/) | `runners list`, `runners show [github]`: the queue, the runners and why jobs wait |
-| [Ports](/sandboxes/public-ports/), [SSH](/sandboxes/ssh/), [desktop and browser](/sandboxes/desktop-and-browser/) | `host <sandbox> <port>`, `port list`, `port hide`, `ssh`, `desktop`, `browser` |
-| [Snapshots](/snapshots/history/) | `snapshot list`, `info <id or name>`, `take`, `save <sandboxId> <name> [--label k=v]…`, `files`, `rm <id or name> --yes` |
+| [GitHub Actions runners](/sandboxes/github-runners/) (experimental) | `runners list`, `runners show [github]`: the queue, the runners and why jobs wait |
+| [Ports](/sandboxes/public-ports/), [SSH](/sandboxes/ssh/), [desktop and browser](/sandboxes/desktop-and-browser/) | `port expose <sandbox> <port>`, `port list`, `port hide`, `ssh`, `desktop`, `browser` |
+| [Snapshots](/snapshots/history/) | `snapshot list`, `snapshot info <id or name>`, `snapshot take`, `snapshot save <sandbox> <name> [--label k=v]…`, `snapshot files`, `snapshot rm <id or name> --yes` |
 | [Templates](/concepts/#templates) (experimental) | `template list`: what `kantel new --template` makes microVMs from |
 | [Environments](/sandboxes/environments/) and [egress](/sandboxes/egress-proxy/) | `env list [sandbox]`, `env create`, `env show`, `env delete --yes`, `env set [--protected] [--bind …] [--value-stdin] [--keep-value]`, `env unset`, `env file`, `env file rm`, `env repo add`, `env repo rm`, `env grant`, `env grant rm`, `egress [--denied]`, `grant`, `grant rm` |
 | [API keys](/accounts/api-keys/) | `key list`, `key create`, `key rotate`, `key revoke` |

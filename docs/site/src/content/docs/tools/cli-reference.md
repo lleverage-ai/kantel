@@ -1759,7 +1759,7 @@ kantel runners show octo-org
 
 ### kantel hosts add
 
-Add a Linux machine of your own: only your account's sandboxes will run on it.
+Add a Linux machine to run your sandboxes on.
 
 ```sh
 kantel hosts add [name] [flags]

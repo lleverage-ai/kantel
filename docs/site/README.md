@@ -62,7 +62,9 @@ of that list once its routes have gone.
 
 ## Experimental pages
 
-Mark a page whose feature is behind a switch, or still landing, with a badge in its frontmatter and a note at its top:
+Experimental is the one word for how finished something is. The CLI's help and the console say it too, of what a
+deployment has to turn on, such as hosts of your own. Mark a page whose feature is behind a switch, or still landing,
+with a badge in its frontmatter and a note at its top:
 
 ```md
 ---
@@ -89,7 +91,9 @@ Say what's missing or what turns it on, in a sentence.
   `HARBOUR_*` settings, `harbour` in image, database and Worker names. Write them as they are. Packages are
   `@kantel/*` and settings `KANTEL_*`.
 - Describe what the code does. Where a feature has limits, say so on its page. Every command and example must run
-  against the code as it is: check it against the source or run it.
+  against the code as it is: check it against the source or run it. A test of the CLI's (`docs_test.go` in
+  `apps/cli/internal/kantel`) fails on a `kantel` command, in a shell block or between backticks, that isn't one, goes by
+  an older name or has a flag it doesn't take.
 - Give examples with `curl`, the TypeScript SDK and the `kantel` CLI, as each exists. Shell examples work in bash and
   zsh; where fish differs (`set -x` for `export`), say so.
 - Each page ends with an HTML comment listing the source files and lines it was checked against, and the commit.
