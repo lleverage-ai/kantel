@@ -39,13 +39,15 @@ export interface Collection<T extends { readonly id: string }> {
 	 */
 	list(where?: Partial<T>, anyOf?: AnyOf<T>): Promise<T[]>;
 	/**
-	 * Whether any record matches `where` (and none of `options.exclude`, with no field in `options.absent`
-	 * set). SQL stores run `SELECT 1 ... LIMIT 1` without loading record payloads.
+	 * Whether any record matches `where` (with each field in `options.anyOf` matching one of its listed values, none of
+	 * `options.exclude`, and no field in `options.absent` set). SQL stores run `SELECT 1 ... LIMIT 1` without loading
+	 * record payloads.
 	 */
 	hasAny(where?: Partial<T>, options?: HasAnyOptions<T>): Promise<boolean>;
 	/**
-	 * How many records match `where` (and none of `options.exclude`, with no field in `options.absent` set).
-	 * SQL stores run `SELECT COUNT(*) ...` without loading record payloads.
+	 * How many records match `where` (with each field in `options.anyOf` matching one of its listed values, none of
+	 * `options.exclude`, and no field in `options.absent` set). SQL stores run `SELECT COUNT(*) ...` without loading
+	 * record payloads.
 	 */
 	count(where?: Partial<T>, options?: HasAnyOptions<T>): Promise<number>;
 	/**
@@ -110,6 +112,8 @@ export type AnyOf<T> = { readonly [K in keyof T]?: readonly T[K][] };
 
 /** Additional filters for `Collection.hasAny`. */
 export interface HasAnyOptions<T> {
+	/** Match records whose field equals any of the listed values; an empty list matches nothing. */
+	readonly anyOf?: AnyOf<T>;
 	/** Exclude records whose field equals any of the listed values. */
 	readonly exclude?: AnyOf<T>;
 	/** Fields that aren't to be set: left out, or null. */
@@ -182,7 +186,7 @@ export function matchFilter<T>(where: Partial<T> | undefined, anyOf?: AnyOf<T>):
  * `exclude` lists indexed in `Set`s once.
  */
 export function matchAnyFilter<T>(where: Partial<T> | undefined, options?: HasAnyOptions<T>): (record: T) => boolean {
-	const base = matchFilter(where);
+	const base = matchFilter(where, options?.anyOf);
 	const excludes: [string, ReadonlySet<unknown>][] = [];
 	for (const [key, values] of Object.entries(options?.exclude ?? {}) as [string, readonly unknown[] | undefined][]) {
 		if (values === undefined || values.length === 0) continue;
@@ -222,7 +226,7 @@ export function matches<T>(record: T, where: Partial<T> | undefined, anyOf?: Any
 
 /** Whether `record` passes `where` and `options` (`Collection.hasAny`). */
 export function matchesAny<T>(record: T, where: Partial<T> | undefined, options?: HasAnyOptions<T>): boolean {
-	if (!matches(record, where)) return false;
+	if (!matches(record, where, options?.anyOf)) return false;
 	const fields = record as { readonly [key: string]: unknown };
 	for (const [key, values] of Object.entries(options?.exclude ?? {}) as [string, readonly unknown[] | undefined][]) {
 		if (values?.includes(fields[key])) return false;

@@ -127,6 +127,7 @@ export type { PolicyCollection, StoredPolicyChange } from "./store/policy-change
 export { ACTIVE_SANDBOX_STATES, holdsPlace, takesPlace } from "./store/sandbox-places.ts";
 export { SWEEP_SANDBOX_STATES, type SweepSandboxSummary, sweepSummaryOf } from "./store/sandbox-sweep.ts";
 export {
+	type BaseSandbox,
 	type FilesWork,
 	HOST_ALLOCATED_SANDBOX_STATES,
 	type HostAllocatedSandbox,

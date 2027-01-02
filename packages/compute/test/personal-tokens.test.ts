@@ -11,6 +11,7 @@ import {
 	type Principal,
 } from "../src/auth.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
+import { createSealer } from "../src/secrets.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 
@@ -28,12 +29,13 @@ afterEach(async () => {
 	for (const api of opened.splice(0)) await api.close();
 });
 
-function setup() {
+function setup(options?: { readonly sealed?: boolean }) {
 	let clock = Date.now();
 	const store = createMemoryStore();
 	const api = createComputeApi({
 		backend: createStubBackend(),
 		store,
+		...(options?.sealed === true ? { sealer: createSealer(Buffer.alloc(32, 1).toString("base64")) } : {}),
 		now: () => clock,
 		authenticatePerson: async (request) => {
 			const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
@@ -276,6 +278,70 @@ describe("personal access tokens", () => {
 		await new Promise((done) => setTimeout(done, 10));
 		const [listed] = (await tom.listPersonalTokens()).items;
 		expect(listed?.lastUsedAt).toBeTypeOf("number");
+	});
+
+	it("checks multi-account access in one batched pass and mints a secret once, while still gating idempotent replays", async () => {
+		const { client, store, tom, ann } = setup({ sealed: true });
+		const orgA = await tom.createOrganisation({ name: "Org A" });
+		const orgB = await tom.createOrganisation({ name: "Org B" });
+		const orgC = await tom.createOrganisation({ name: "Org C" });
+		const invite = await tom.createInvite(orgB.id, { role: "member" });
+		await ann.joinOrganisation({ code: invite.code ?? "" });
+		const inviteA = await tom.createInvite(orgA.id, { role: "member" });
+		await ann.joinOrganisation({ code: inviteA.code ?? "" });
+
+		const accountGets = vi.spyOn(store.accounts, "get");
+		const accountLists = vi.spyOn(store.accounts, "list");
+		const memberLists = vi.spyOn(store.members, "list");
+		const digests = vi.spyOn(crypto.subtle, "digest");
+
+		const created = await tom.createPersonalToken(
+			{ name: "multi", accounts: [orgA.id, orgB.id, orgC.id] },
+			{ idempotencyKey: "pat-multi" },
+		);
+		expect(created.token.accounts).toEqual([orgA.id, orgB.id, orgC.id]);
+		// One batched pass over accounts and members (no sequential per-account `get` loop for the named organisations).
+		for (const id of [orgA.id, orgB.id, orgC.id]) {
+			expect(accountGets.mock.calls.flat()).not.toContain(id);
+		}
+		expect(accountLists).toHaveBeenCalledTimes(1);
+		expect(memberLists).toHaveBeenCalledTimes(1);
+		// One digest for the idempotency fingerprint and one for the personal token secret (no discarded secret).
+		expect(digests).toHaveBeenCalledTimes(2);
+
+		accountLists.mockClear();
+		memberLists.mockClear();
+		digests.mockClear();
+		const replayed = await tom.createPersonalToken(
+			{ name: "multi", accounts: [orgA.id, orgB.id, orgC.id] },
+			{ idempotencyKey: "pat-multi" },
+		);
+		expect(replayed).toEqual(created);
+		// Replay still checks current authorisation in one batched pass, and mints no secret (fingerprint digest only).
+		expect(accountLists).toHaveBeenCalledTimes(1);
+		expect(memberLists).toHaveBeenCalledTimes(1);
+		expect(digests).toHaveBeenCalledTimes(1);
+
+		// A caller who loses access to one of the accounts can no longer replay the stored secret.
+		const annCreated = await ann.createPersonalToken(
+			{ name: "ann-multi", accounts: [orgA.id, orgB.id] },
+			{ idempotencyKey: "ann-pat" },
+		);
+		expect(annCreated.secret).toMatch(/^kpt_/);
+		await tom.removeMember(orgB.id, "usr_ann");
+		const refused = await failure(
+			ann.createPersonalToken({ name: "ann-multi", accounts: [orgA.id, orgB.id] }, { idempotencyKey: "ann-pat" }),
+		);
+		expect(refused.code).toBe("forbidden");
+		expect(refused.message).toContain(orgB.id);
+
+		// A personal token blocked by one of the named organisations is refused too.
+		const tomPat = client(created.secret);
+		await tom.updateAccount(orgC.id, { personalTokens: "blocked" });
+		const blocked = await failure(tomPat.createPersonalToken({ name: "child", accounts: [orgA.id, orgC.id] }));
+		expect(blocked.code).toBe("forbidden");
+		expect(blocked.message).toContain(orgC.id);
+		digests.mockRestore();
 	});
 
 	it("are revoked with their person's account", async () => {
