@@ -36,13 +36,7 @@ export const ACTIVITY_WRITE_MS = 15_000;
  */
 export const IDLE_STOP_GRACE_MS = 2 * ACTIVITY_WRITE_MS;
 
-/**
- * How long after a machine ended its host may still be asked how the commands on it did (`memoryDropped.settlesAt`):
- * longer than the gateway that recorded the end takes to ask (`RECONCILE_MS`), and to write what it was told.
- */
-export const ENDED_SETTLES_MS = 10_000;
-
-/** How long after a sandbox's memory went the sweep goes on looking for commands it left running, until none is left. */
+/** How long the sweep goes on looking for the commands a sandbox's memory went with, until none of them is left. */
 export const DROPPED_SWEEP_MS = 60 * 60_000;
 
 /** When each thing a sandbox may be owed falls due. */
@@ -62,7 +56,7 @@ export interface SandboxDue {
 	readonly settleUpgrade: number;
 	/** The delete it is owed (`deleteOwed`). */
 	readonly delete: number;
-	/** The end of the commands that ran in a memory it has let go of (`memoryDropped`), once their host has had its say. */
+	/** The end of the commands that ran in a memory it has let go of (`memoryDropped.at`). */
 	readonly endCommands: number;
 }
 
@@ -109,7 +103,7 @@ export function sandboxDue(
 	const deletes =
 		sandbox.deleteOwedAt !== undefined && !moving && sandbox.hasLosing !== true && sandbox.hasLostEvent !== true;
 	const { memoryDroppedAt = Number.NEGATIVE_INFINITY } = sandbox;
-	const endCommands = context.now - memoryDroppedAt < DROPPED_SWEEP_MS ? memoryDroppedAt + ENDED_SETTLES_MS : NEVER;
+	const endCommands = context.now - memoryDroppedAt < DROPPED_SWEEP_MS ? memoryDroppedAt : NEVER;
 	switch (sandbox.state) {
 		case "running":
 			// Not while it moves: its move stops it on its old host and starts it on its new, where it is stopped once due.

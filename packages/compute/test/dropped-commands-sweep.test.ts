@@ -4,7 +4,7 @@ import type { SqlDriver } from "@kantel/sql";
 import { nodeSqliteDatabase } from "@kantel/sql/testing";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { DetachedWaitEnded, type SandboxBackend } from "../src/backend.ts";
-import { ENDED_SETTLES_MS } from "../src/due.ts";
+import { ENDED_SETTLES_MS } from "../src/commands/command-ends.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import type { ComputeStore } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";

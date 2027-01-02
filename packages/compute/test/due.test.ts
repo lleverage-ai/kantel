@@ -6,7 +6,6 @@ import {
 	createDutyTimer,
 	DROPPED_SWEEP_MS,
 	type Duty,
-	ENDED_SETTLES_MS,
 	evacuationDue,
 	IDLE_STOP_GRACE_MS,
 	NEVER,
@@ -61,8 +60,8 @@ const cases: readonly (readonly [string, Partial<SweepSandboxSummary>, Partial<S
 	["stopping", { state: "stopping", stopClaimedAt: T }, { remakeStop: T + STOP_LEASE_MS }],
 	["stopping with no claim", { state: "stopping" }, { lease: ANY_TIME }],
 	["in error", { state: "error" }, {}],
-	["in error as its machine ended", { state: "error", memoryDroppedAt: T }, { endCommands: T + ENDED_SETTLES_MS }],
-	["running afresh from its disk", { state: "running", memoryDroppedAt: T }, { endCommands: T + ENDED_SETTLES_MS }],
+	["in error as its machine ended", { state: "error", memoryDroppedAt: T }, { endCommands: T }],
+	["running afresh from its disk", { state: "running", memoryDroppedAt: T }, { endCommands: T }],
 	["the same, over an hour ago", { state: "running", memoryDroppedAt: T - DROPPED_SWEEP_MS }, {}],
 	["in error and owed a stop", { ...PLACED, state: "error", stopFor: "unenforced" }, { stop: ANY_TIME }],
 	[
