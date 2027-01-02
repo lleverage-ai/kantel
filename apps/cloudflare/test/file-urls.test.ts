@@ -43,15 +43,17 @@ async function setup(objects: string) {
 	});
 	const made = await worker.api<{ id: string }>("POST", "/v1/sandboxes", { type: "microvm", wait: true });
 	expect(made.status).toBe(201);
-	const mint = async (way: "upload" | "download", path: string) => {
-		const { status, body } = await worker.api<{ url: string }>(
-			"POST",
-			`/v1/sandboxes/${made.body.id}/files/${way}-url`,
-			{
-				path,
+	const mint = async (way: "upload" | "download", path: string, secret?: string) => {
+		const answer = await worker.miniflare.dispatchFetch(`${ORIGIN}/v1/sandboxes/${made.body.id}/files/${way}-url`, {
+			method: "POST",
+			headers: {
+				...(secret === undefined ? worker.headers() : { authorization: `Bearer ${secret}` }),
+				"content-type": "application/json",
 			},
-		);
-		expect(status).toBe(200);
+			body: JSON.stringify({ path }),
+		});
+		const body = (await answer.json()) as { url: string };
+		expect(answer.status).toBe(200);
 		expect(body.url).toMatch(new RegExp(`^${ORIGIN}/v1/file-urls/kfu_[A-Za-z0-9]{40}$`));
 		return new URL(body.url).pathname;
 	};
@@ -76,7 +78,17 @@ async function setup(objects: string) {
 				return answer.status;
 			}),
 		);
-	return { host, mint, send, parts };
+	/** A key of its own, and its end. */
+	const makeKey = async () => {
+		const asked = { name: "uploads", scopes: ["sandboxes:read", "files"] };
+		const { status, body } = await worker.api<{ key: { id: string }; secret: string }>("POST", "/v1/api-keys", asked);
+		expect(status).toBe(201);
+		const revoke = async () => {
+			expect((await worker.api("DELETE", `/v1/api-keys/${body.key.id}`)).status).toBe(200);
+		};
+		return { secret: body.secret, revoke };
+	};
+	return { host, mint, send, parts, makeKey };
 }
 
 const readAll = async (answer: IncomingMessage) => {
@@ -167,5 +179,23 @@ describe.each([
 		const said = JSON.parse(new TextDecoder().decode(await readAll(await answer)));
 		expect(said).toEqual({ path: "/home/user/up", size: file.byteLength });
 		expect(digest(host.files.get("/home/user/up") ?? new Uint8Array())).toBe(digest(file));
+	});
+
+	it("replaces nothing once its maker's key is revoked as it goes up", async () => {
+		const { host, mint, send, makeKey } = await setup(objects);
+		const kept = contents(MiB);
+		host.files.set("/home/user/up", kept);
+		const key = await makeKey();
+		const answer = send("PUT", await mint("upload", "up", key.secret), async (to) => {
+			to.write(contents(MiB).fill(1));
+			await eventually(() => expect(host.streams[0]?.moved).toBeGreaterThan(0));
+			await key.revoke();
+			// Past how long what was asked as it began holds.
+			await new Promise((resolve) => setTimeout(resolve, 1_100));
+			to.end(contents(MiB).fill(2));
+		});
+		expect((await answer).statusCode).toBe(404);
+		await eventually(() => expect(host.streams[0]?.ended).toBe(true));
+		expect(digest(host.files.get("/home/user/up") ?? new Uint8Array())).toBe(digest(kept));
 	});
 });

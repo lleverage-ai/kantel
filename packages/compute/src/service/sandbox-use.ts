@@ -37,7 +37,7 @@ export function createSandboxUse(
 	const { baseView } = imagePatching;
 	const { hostRegistry, diskHolders, snapshotBytes } = groups.hostsAndDisks;
 	const { access, fence, events, failures } = groups.accessAndEvents;
-	const { sandboxFor, requireRunning } = access;
+	const { sandboxFor, sandboxStillFor, requireRunning } = access;
 	const { takesNew } = fence;
 	const { saying, sayingOfSnapshot } = events;
 
@@ -76,6 +76,7 @@ export function createSandboxUse(
 						return sealer;
 					},
 					sandboxFor,
+					sandboxStillFor,
 					requireRunning,
 					accountOpen: takesNew,
 					once,
