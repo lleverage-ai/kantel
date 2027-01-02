@@ -280,9 +280,9 @@ func applyTrailer(state *shellState, t *trailer) {
 func microvmPath(cwd string) string {
 	switch {
 	case cwd == "":
-		return "/home/user/workspace"
-	case cwd == "/workspace" || strings.HasPrefix(cwd, "/workspace/"):
-		return "/home/user" + cwd
+		return microvmHome + isolateHome
+	case cwd == isolateHome || strings.HasPrefix(cwd, isolateHome+"/"):
+		return microvmHome + cwd
 	}
 	return cwd
 }

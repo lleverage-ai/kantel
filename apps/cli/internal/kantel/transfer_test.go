@@ -3,6 +3,7 @@ package kantel
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -15,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/lleverage-ai/kantel/apps/cli/internal/api"
 )
 
 // gitEnv runs git as it comes: no one's global config (signing, hooks, renames), as a test user.
@@ -112,7 +115,7 @@ func TestPushSendsADirectorysFilesKeepingTheExecutableBit(t *testing.T) {
 			defer mu.Unlock()
 			w := bodyOf(c)
 			byPath[w.Path] = w
-			return map[string]any{"path": w.Path, "size": 1}
+			return map[string]any{"path": underHome(isolateHome, w.Path), "size": 1}
 		},
 	}
 	r := run(t, []string{"push", "sbx_test1", "app"}, o)
@@ -291,7 +294,7 @@ func pushedToMicrovm(t *testing.T, overrides routes) microvmPush {
 			mu.Lock()
 			defer mu.Unlock()
 			w = append(w, bodyOf(c).Path)
-			return map[string]any{"path": bodyOf(c).Path, "size": 1}
+			return map[string]any{"path": underHome(microvmHome, bodyOf(c).Path), "size": 1}
 		},
 		commands: func(c call) any {
 			mu.Lock()
@@ -351,6 +354,7 @@ func TestPushGoesFileByFileWhenItCantReadTheSandboxOrWriteTheDestination(t *test
 	})
 	eq(t, "unreadable exit", unreadable.Code, 0)
 	eqList(t, "unreadable written", unreadable.written, want...)
+	contains(t, "unreadable to, as its writes answered", unreadable.Stdout, "to /home/user/app.")
 	eq(t, "unreadable commands", len(unreadable.commands), 0)
 	rootOwned := pushedToMicrovm(t, routes{
 		commands: func(call) any { return command(map[string]any{"exitCode": 1, "stderr": "mkdir: Permission denied"}) },
@@ -397,53 +401,60 @@ func TestPushSendsAFewSmallFilesDirectly(t *testing.T) {
 		eqList(t, "written", written, "/srv/app/a.ts", "/srv/app/b.ts", "/srv/app/c.ts", "/srv/app/d.ts")
 	})
 
-	t.Run("relative target skips shell commands and keeps home path", func(t *testing.T) {
-		base := t.TempDir()
-		files(t, filepath.Join(base, "app"), "a.ts", "b.ts")
-		var mu sync.Mutex
-		var written []string
-		var cmds int
-		o := space(base)
-		o.routes = routes{
-			"GET /v1/sandboxes/sbx_test1": func(call) any { return sandbox(map[string]any{"type": "microvm"}) },
-			"PUT /v1/sandboxes/sbx_test1/files": func(c call) any {
-				mu.Lock()
-				written = append(written, bodyOf(c).Path)
-				mu.Unlock()
-				return map[string]any{"path": bodyOf(c).Path, "size": 1}
-			},
-			commands: func(call) any {
-				mu.Lock()
-				cmds++
-				mu.Unlock()
-				return command(nil)
-			},
+	// Each write answers the file's absolute path, so the summary has where they went from it: the sandbox isn't asked for,
+	// and can't fail a push whose files have all arrived.
+	t.Run("relative target is named as the writes answer it, without asking for the sandbox", func(t *testing.T) {
+		for name, c := range map[string]struct{ home, to, want string }{
+			"a microVM's home":        {"/home/user/", "", "/home/user/app"},
+			"an isolate's":            {"/workspace/", "", "/workspace/app"},
+			"the home itself":         {"/home/user/", "~", "/home/user"},
+			"no absolute path answer": {"", "", "app"},
+		} {
+			base := t.TempDir()
+			files(t, filepath.Join(base, "app"), "a.ts", "src/b.ts")
+			o := space(base)
+			o.routes = routes{
+				"GET /v1/sandboxes/sbx_test1": func(call) any { return kantelError(500, "internal", "The store failed") },
+				"PUT /v1/sandboxes/sbx_test1/files": func(w call) any {
+					return map[string]any{"path": c.home + bodyOf(w).Path, "size": 1}
+				},
+			}
+			argv := []string{"push", "sbx_test1", "app", "--json"}
+			if c.to != "" {
+				argv = append(argv, "--to", c.to)
+			}
+			r := run(t, argv, o)
+			eq(t, name+": exit", r.Code, 0)
+			eq(t, name+": only the writes", len(r.Calls), 2)
+			var said struct {
+				Files int
+				Bytes int64
+				To    string
+			}
+			if err := json.Unmarshal([]byte(r.Stdout), &said); err != nil {
+				t.Fatal(err)
+			}
+			eq(t, name+": files", said.Files, 2)
+			eq(t, name+": to", said.To, c.want)
 		}
-		r := run(t, []string{"push", "sbx_test1", "app"}, o)
-		eq(t, "exit", r.Code, 0)
-		eq(t, "command calls", cmds, 0)
-		contains(t, "stdout", r.Stdout, "to /home/user/app.")
-		sort.Strings(written)
-		eqList(t, "written", written, "app/a.ts", "app/b.ts")
 	})
 
-	t.Run("relative target allows forbidden GetSandbox", func(t *testing.T) {
+	t.Run("one that fails part way fails, and counts what went", func(t *testing.T) {
 		base := t.TempDir()
-		files(t, filepath.Join(base, "app"), "a.ts")
-		var cmds int
-		o := space(base)
-		o.routes = routes{
-			"GET /v1/sandboxes/sbx_test1":       func(call) any { return kantelError(403, "forbidden", "This key can't read sandboxes") },
-			"PUT /v1/sandboxes/sbx_test1/files": func(c call) any { return map[string]any{"path": bodyOf(c).Path, "size": 1} },
-			commands: func(call) any {
-				cmds++
-				return command(nil)
-			},
+		files(t, base, "a.ts", "b.ts")
+		f := newFake(t, routes{"PUT /v1/sandboxes/sbx_1/files": func(w call) any {
+			if bodyOf(w).Path == "app/b.ts" {
+				return kantelError(409, "conflict", "app/b.ts is a directory")
+			}
+			return map[string]any{"path": "/home/user/" + bodyOf(w).Path, "size": 1}
+		}})
+		client := &api.Client{BaseURL: f.server.URL + "/v1", HTTP: f.server.Client(), RetryDelays: []time.Duration{}}
+		done, to, err := uploadTree(t.Context(), client, "sbx_1", base, []string{"a.ts", "b.ts"}, "app", nil)
+		if err == nil {
+			t.Error("it didn't fail")
 		}
-		r := run(t, []string{"push", "sbx_test1", "app"}, o)
-		eq(t, "exit", r.Code, 0)
-		eq(t, "command calls", cmds, 0)
-		contains(t, "stdout", r.Stdout, "to app.")
+		eq(t, "files", done.Files, 1)
+		eq(t, "to", to, "/home/user/app")
 	})
 
 	t.Run("total over 1 MiB still archives into a microVM", func(t *testing.T) {
