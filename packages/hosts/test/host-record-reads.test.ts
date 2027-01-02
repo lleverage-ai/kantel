@@ -3,6 +3,8 @@
 import type { SqlDriver } from "@kantel/sql";
 import { nodeSqliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createBackendCalls } from "../src/backend-calls.ts";
+import { createBackendPlacements } from "../src/backend-placements.ts";
 import { HOST_FEATURES, type HostEgress, type HostGitSigning } from "../src/protocol.ts";
 import { createHostsService } from "../src/service.ts";
 import { createSqlHostStore, migrateHosts } from "../src/store.ts";
@@ -127,4 +129,72 @@ describe("a call to a host", () => {
 			});
 		},
 	);
+});
+
+describe("what backend calls read of a host's features", () => {
+	it("uses the connected host's hello in memory, updates on reconnect, and falls back when absent", async () => {
+		const { service, host, hostId, counted } = await setup();
+		const calls = createBackendCalls({ hosts: service });
+		const placements = createBackendPlacements({ hosts: service });
+
+		// Connected host: 0 SQL reads of `compute_hosts`.
+		let features: readonly string[] = [];
+		expect(
+			await counted(async () => {
+				features = await calls.featuresOf(hostId);
+			}),
+		).toBe(0);
+		expect(features).toContain(HOST_FEATURES.execControl);
+
+		// Placement with known nesting and stamped health also skips `compute_hosts` when connected.
+		const placement = await service.sandboxes.placement("sbx-a");
+		let placedMachineAt: number | undefined;
+		expect(
+			await counted(async () => {
+				const placed = await placements.placed(
+					"sbx-a",
+					{ id: "sbx-a", tier: "microvm", size: "default", state: "running", createdAt: 1, healthAt: 123_456 },
+					hostId,
+					{ placement, nestedVirtualisation: true },
+				);
+				placedMachineAt = placed.machineAt;
+			}),
+		).toBe(0);
+		expect(placedMachineAt).toBe(123_456);
+
+		// Disconnected (or held by another replica): falls back to the stored host record.
+		host.connection.closed(1006, "gone");
+		await vi.waitFor(() => expect(service.hub.connected(hostId)).toBe(false));
+		expect(
+			await counted(async () => {
+				features = await calls.featuresOf(hostId);
+			}),
+		).toBe(1);
+		expect(features).toContain(HOST_FEATURES.execControl);
+
+		// Reconnecting with a different feature set updates what `featuresOf` and `placed` see with 0 SQL reads.
+		const reduced = [HOST_FEATURES.operations];
+		const newer = new FakeHost(service, hostId, reduced);
+		newer.connect();
+		await vi.waitFor(() => expect(newer.welcomed()).toBe(true));
+		expect(
+			await counted(async () => {
+				features = await calls.featuresOf(hostId);
+			}),
+		).toBe(0);
+		expect(features).toEqual(reduced);
+
+		expect(
+			await counted(async () => {
+				const placed = await placements.placed(
+					"sbx-a",
+					{ id: "sbx-a", tier: "microvm", size: "default", state: "running", createdAt: 1, healthAt: 123_456 },
+					hostId,
+					{ placement, nestedVirtualisation: true },
+				);
+				placedMachineAt = placed.machineAt;
+			}),
+		).toBe(0);
+		expect(placedMachineAt).toBeUndefined();
+	});
 });

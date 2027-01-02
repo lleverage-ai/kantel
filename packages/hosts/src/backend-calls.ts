@@ -69,7 +69,9 @@ export { base64ToBytes as fromBase64, bytesToBase64 as toBase64 };
 export function createBackendCalls({
 	hosts,
 }: {
-	readonly hosts: Pick<HostsService, "get" | "sandboxes">;
+	readonly hosts: Pick<HostsService, "get" | "sandboxes"> & {
+		readonly hub?: Pick<HostsService["hub"], "features">;
+	};
 }): BackendCalls {
 	const call = <T>(sandboxId: string, method: string, params: object = {}, options: BackendCallOptions = {}) =>
 		hosts.sandboxes.call<T>(sandboxId, method, params, options);
@@ -86,9 +88,13 @@ export function createBackendCalls({
 		return { tier: placement.tier, hostId: placement.hostId };
 	}
 
-	/** What the host reports doing beyond protocol 1 (`HOST_FEATURES`). */
+	/**
+	 * What the host reports doing beyond protocol 1 (`HOST_FEATURES`): taken from the connected host's last hello in
+	 * memory (`hosts.hub.features`), falling back to its stored record when it isn't connected here (disconnected, or
+	 * held by another replica or host object).
+	 */
 	const featuresOf = async (hostId: string): Promise<readonly string[]> =>
-		(await hosts.get(hostId, { allocations: false })).features;
+		hosts.hub?.features(hostId) ?? (await hosts.get(hostId, { allocations: false })).features;
 
 	/** The host the sandbox is placed on now, if any. */
 	const placedOn = async (sandboxId: string) =>
