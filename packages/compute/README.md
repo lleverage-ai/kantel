@@ -71,7 +71,7 @@ carries out what it says.
 | Upgrading an isolate | `upgrade-plan.ts` | `upgrades.ts` |
 | A lost host's sandboxes | `hosts/lost-hosts.ts`, `losses.ts`, `recreations.ts` | none |
 | What is due, and what a gateway left part way | `due.ts`, `sweep.ts` and its parts in `sweep/`, `claims.ts` | none |
-| A sandbox's record, who may reach it, what to do next | `sandbox-records.ts`, `store/sandbox-rules.ts`, `sandbox-access.ts`, `next-step.ts` | `sandbox-routes.ts` |
+| A sandbox's record, who may reach it, what to do next | `sandbox-records.ts`, `store/sandbox-rules.ts`, `sandbox-access.ts`, `start-waits.ts`, `next-step.ts` | `sandbox-routes.ts` |
 | Commands | `commands/command-runs.ts`, `commands/command-ends.ts`, `commands/command-kills.ts` | `commands/command-routes.ts` |
 | Files, processes, ports, SSH, desktop, browser | `guest-calls.ts` | `guest-calls.ts`, `file-urls.ts` |
 | Snapshots | `snapshots/snapshot-outcomes.ts`, `snapshots/snapshot-pools.ts`, `snapshots/snapshot-copies.ts`, `snapshots/snapshot-expiry.ts` | `snapshots/snapshots.ts` |
