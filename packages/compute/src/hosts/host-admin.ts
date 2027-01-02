@@ -181,7 +181,6 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 	const { withState } = options.records;
 	const {
 		accountHostFor,
-		ensureAccountHosts,
 		ensureHosts,
 		hostFor,
 		hostMemoryOf,
@@ -665,7 +664,7 @@ export function createHostAdmin(options: HostAdminOptions): HostAdmin {
 			requireAccountHosts();
 			const { account, role } = await actingAccount(store, principal, query.account);
 			requireScope(principal, "account:read", role);
-			const owned = await ensureAccountHosts(account.id);
+			const owned = (await ensureHosts()).filter((host) => host.accountId === account.id);
 			return { items: await hostViews(owned, "subset") };
 		},
 

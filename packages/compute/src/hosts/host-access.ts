@@ -18,7 +18,7 @@ export interface HostAccessOptions {
 	readonly sharedHosts?: ComputeServiceOptions["sharedHosts"];
 	/** `KANTEL_ACCOUNT_HOSTS`. Off, a call for an account's own hosts is `not_supported`. */
 	readonly accountHosts?: boolean;
-	readonly ensureHost: HostRefresh["ensureHost"];
+	readonly ensureHosts: HostRefresh["ensureHosts"];
 }
 
 export interface HostAccess {
@@ -47,7 +47,7 @@ export interface HostAccess {
 }
 
 export function createHostAccess(options: HostAccessOptions): HostAccess {
-	const { store, ensureHost } = options;
+	const { store, ensureHosts } = options;
 
 	/**
 	 * Whether `principal` may use the deployment's shared hosts (`ComputeServiceOptions.sharedHosts`). A super-admin
@@ -115,7 +115,7 @@ export function createHostAccess(options: HostAccessOptions): HostAccess {
 
 	async function hostFor(principal: Principal, hostId: string): Promise<StoredHost> {
 		requireScope(principal, "hosts:admin");
-		const host = await ensureHost(hostId);
+		const host = (await ensureHosts()).find((known) => known.id === hostId);
 		if (host === undefined) throw notFound("host");
 		return host;
 	}
@@ -136,7 +136,7 @@ export function createHostAccess(options: HostAccessOptions): HostAccess {
 		scope: "account:read" | "account:admin",
 	): Promise<{ host: StoredHost; acting: Acting }> {
 		requireAccountHosts();
-		const host = await ensureHost(hostId);
+		const host = (await ensureHosts()).find((known) => known.id === hostId);
 		if (host?.accountId === undefined) throw notFound("host");
 		const acting = await accountById(store, principal, host.accountId).catch(() => {
 			throw notFound("host");
