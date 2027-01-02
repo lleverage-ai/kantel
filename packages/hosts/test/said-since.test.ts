@@ -33,3 +33,20 @@ it("isn't known to be where the order isn't, and hears nothing once its call is 
 	since.heard("host-a", "sbx-a", 3);
 	expect([call.ordered, call.overtaken]).toEqual([true, false]);
 });
+
+it("what was answered is waited for until its call is done, and a call not answered yet isn't", async () => {
+	const since = createSaidSince();
+	const [answered, waiting] = [since.follow("host-a", "sbx-a"), since.follow("host-a", "sbx-a")];
+	await since.written("host-a", "sbx-a");
+	answered.answered(1);
+	let over = false;
+	const written = since.written("host-a", "sbx-a").then(() => {
+		over = true;
+	});
+	// Nor is another sandbox's, or one that is answered only from now on.
+	await since.written("host-a", "sbx-b");
+	waiting.answered(2);
+	expect(over).toBe(false);
+	answered.done();
+	await written;
+});

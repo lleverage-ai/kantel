@@ -27,6 +27,8 @@ import type { OpenOptions, PortSink, PortStream } from "./hub-streams.ts";
 import { HOST_CLOSE_REVOKED, type HostWelcome } from "./protocol.ts";
 import { hostIsntSql } from "./store.ts";
 
+export { refusedWith, type SaidRefusal, saidRefusal, sentForIn } from "./send-rules.ts";
+
 export interface ReplicaRecord {
 	readonly id: string;
 	/** Where other replicas reach it, such as `http://10.0.3.7:8080`. */
@@ -249,8 +251,12 @@ export function createSqlClusterStore(driver: SqlDriver): ClusterStore {
 
 /** How a replica reaches another: the gateway's HTTP and WebSocket client, signing what it sends. */
 export interface PeerTransport {
+	/**
+	 * Carries `options.sentFor` to the peer, throws the `KantelError` it refused by that with, and tells `onRecorded` where
+	 * the peer says that it recorded the answer. A peer from before this does none of it.
+	 */
 	call(peer: ReplicaRecord, hostId: string, method: string, params: unknown, options: CallOptions): Promise<unknown>;
-	/** Neither `sink` failing nor its host may throw out of a socket. */
+	/** Carries `opening.sentFor`, as `call` does. Neither `sink` failing nor its host may throw out of a socket. */
 	openPort(
 		peer: ReplicaRecord,
 		hostId: string,
@@ -416,9 +422,9 @@ export interface HostClusterOptions {
 
 export interface HostCluster {
 	readonly replicaId: string;
-	/** This replica's hub, made to reach hosts held by other replicas too. */
-	route(local: HostHub): HostHub;
-	/** This replica's own hub: what a peer's request runs on. */
+	/** This replica's hub, made to reach hosts held by other replicas too. `forPeers`: the hub their requests run on. */
+	route(local: HostHub, forPeers?: HostHub): HostHub;
+	/** What a peer's request runs on: this replica's own hub, which reaches no host held by another (`peer-calls.ts`). */
 	local(): HostHub;
 	/** A host connected here: it is this replica's from then on, whichever held it. Resolves the claim, for `holds`. */
 	claim(hostId: string): Promise<number>;
@@ -469,6 +475,7 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 	const log = options.log ?? ((message: string) => console.error(message));
 	const startedAt = now();
 	let localHub: HostHub | undefined;
+	let peersHub: HostHub | undefined;
 	/** Claims made here, by host: released with their epoch. */
 	const claims = new Map<string, number>();
 	/** Hosts held by other live replicas, as last read. */
@@ -494,8 +501,8 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 	};
 
 	const hub = (): HostHub => {
-		if (localHub === undefined) throw new Error("The cluster has no hub yet");
-		return localHub;
+		if (peersHub === undefined) throw new Error("The cluster has no hub yet");
+		return peersHub;
 	};
 
 	/** The live replica other than this one holding the host, read now. */
@@ -633,8 +640,9 @@ export function createHostCluster(options: HostClusterOptions): HostCluster {
 
 	return {
 		replicaId,
-		route(local) {
+		route(local, forPeers = local) {
 			localHub = local;
+			peersHub = forPeers;
 			return {
 				accept: (hostId, socket) => local.accept(hostId, socket),
 				connected: (hostId) => local.connected(hostId) || remote.has(hostId),

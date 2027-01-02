@@ -13,14 +13,7 @@ import type { HostRoom } from "./host-room.ts";
 import type { LeftCopies } from "./left-copies.ts";
 import { createMoveCopies } from "./move-copies.ts";
 import type { MoveMemoryWay } from "./move-memory.ts";
-import {
-	createMoveRecords,
-	type MoveId,
-	moveLiveVersion,
-	movingBy,
-	requireMoving,
-	switchedBy,
-} from "./move-records.ts";
+import { createMoveRecords, type MoveId, moveLiveVersion, movingBy, switchedBy } from "./move-records.ts";
 import { createMoveTargets, type MovePlanHost, type MovePlanInput, type MoveTarget } from "./move-targets.ts";
 import { asReported, type PlacementRecords } from "./placement-records.ts";
 import type { SandboxPlacement } from "./placing.ts";
@@ -33,6 +26,7 @@ import {
 	type HostSandbox,
 } from "./protocol.ts";
 import { offers } from "./reported-host.ts";
+import { heldTo } from "./send-rules.ts";
 import { admits, type HostRecord, type HostStore, isLeftover, type PlacementRecord } from "./store.ts";
 
 /**
@@ -160,7 +154,7 @@ function requireBoots(target: HostRecord, input: Pick<MoveSandboxInput, "start">
 
 export function createMoves(options: MovesOptions): Moves {
 	const { store, onHost, clock, log } = options;
-	const { placementOf, sendsBy, moment } = options.records;
+	const { placementOf, moment } = options.records;
 	const { reserve } = options.room;
 	const { cleanUpSource, oweCleanup } = options.copies;
 	const { clearMove, moveOn, rollBack, movedTo, settleMove } = createMoveRecords(options);
@@ -355,7 +349,7 @@ export function createMoves(options: MovesOptions): Moves {
 			target.id,
 			intended.memory === true ? HostMethods.resume : HostMethods.start,
 			{ sandboxId, ...boot.params },
-			{ onSend: sendsBy(sent, (latest) => requireMoving(latest, operationId)) },
+			heldTo(options.records, sent, { rule: "moving", operationId }),
 			target,
 		);
 		return { started, mounts: boot.mounts?.(started) };

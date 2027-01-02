@@ -5,6 +5,7 @@
 import { HostCallError } from "./host-call-error.ts";
 import { type Connection, send } from "./hub-connections.ts";
 import type { HostEvent } from "./protocol.ts";
+import type { SentFor } from "./send-rules.ts";
 
 /**
  * What `work` answers, unless `signal` aborts first: for a wait before a call is sent (finding the replica that holds its
@@ -42,6 +43,17 @@ export interface CallOptions {
 	 * sent only to that run, and is `unknown_operation` on any other, which can't say what came of it.
 	 */
 	readonly run?: string;
+	/**
+	 * What must still hold of the sandbox it is for. Judged where another gateway has the host's link, by that one and as
+	 * it sends the call: it refuses with the `KantelError` its caller would have had here. For a host of its own, the
+	 * gateway asked has judged it already (`HostCallOptions.onSend`).
+	 */
+	readonly sentFor?: SentFor;
+	/**
+	 * Told by another gateway that has the host's link, before the answer goes on: that one has seen to recording what the
+	 * answer says of its sandbox (`stated-calls.ts`). Never told by a gateway from before that.
+	 */
+	readonly onRecorded?: () => void;
 }
 
 /** What an operation its host can't speak for is answered with (`HostErrorCode`). */

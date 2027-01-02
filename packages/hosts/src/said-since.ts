@@ -5,6 +5,11 @@
  * It goes by the order the host's frames came in (`HostHubOptions.onEvent`, `CallOptions.onAnswer`), never by a clock:
  * an answer and the event after it may come in the same millisecond. Nor by when they are heard of here, as an answer is
  * waited for on its way, and comes by another way than events from whoever holds the host's link (`link-holder.ts`).
+ *
+ * The two are written in that order as well. An answer isn't written over an event that came after it (`overtaken`). And an
+ * event waits for the answers that came before it to be written (`written`). For example, a start answers "running" and the
+ * machine then crashes, on a placement that says `stopped` still: the crash changes nothing there, so without the wait the
+ * answer, on its way to the store, would land over it.
  */
 
 /** One call about a sandbox, from before it is sent until what it answered is written. */
@@ -22,25 +27,40 @@ export interface AnsweredCall {
 export interface SaidSince {
 	/** Follows what `hostId` says of a sandbox, until the call is `done`. */
 	follow(hostId: string, sandboxId: string): AnsweredCall;
+	/** Settles once what `hostId` has answered by now about a sandbox is written, or isn't to be. */
+	written(hostId: string, sandboxId: string): Promise<void>;
 	/** An event of a sandbox came, as `frame`. */
 	heard(hostId: string, sandboxId: unknown, frame: number | undefined): void;
 }
 
+interface Followed {
+	hear(frame: number): void;
+	/** Settles once the call is done: undefined until it is answered, as there is nothing to write before. */
+	writing(): Promise<void> | undefined;
+}
+
 export function createSaidSince(): SaidSince {
 	/** The calls under way, by host and sandbox: nothing is kept of any other. */
-	const calls = new Map<string, Set<(frame: number) => void>>();
+	const calls = new Map<string, Set<Followed>>();
 	const keyOf = (hostId: string, sandboxId: string) => `${hostId} ${sandboxId}`;
 	return {
 		follow(hostId, sandboxId) {
 			const key = keyOf(hostId, sandboxId);
 			let answer: number | undefined;
 			let event: number | undefined;
-			const hear = (frame: number) => {
-				event = frame;
+			let settle: () => void = () => undefined;
+			const over = new Promise<void>((resolve) => {
+				settle = resolve;
+			});
+			const call: Followed = {
+				hear(frame) {
+					event = frame;
+				},
+				writing: () => (answer === undefined ? undefined : over),
 			};
 			const following = calls.get(key) ?? new Set();
 			calls.set(key, following);
-			following.add(hear);
+			following.add(call);
 			return {
 				answered(frame) {
 					answer = frame;
@@ -52,14 +72,18 @@ export function createSaidSince(): SaidSince {
 					return answer !== undefined && event !== undefined && event > answer;
 				},
 				done() {
-					following.delete(hear);
+					settle();
+					following.delete(call);
 					if (following.size === 0 && calls.get(key) === following) calls.delete(key);
 				},
 			};
 		},
+		async written(hostId, sandboxId) {
+			await Promise.all([...(calls.get(keyOf(hostId, sandboxId)) ?? [])].map((call) => call.writing()));
+		},
 		heard(hostId, sandboxId, frame) {
 			if (frame === undefined || typeof sandboxId !== "string") return;
-			for (const hear of calls.get(keyOf(hostId, sandboxId)) ?? []) hear(frame);
+			for (const call of calls.get(keyOf(hostId, sandboxId)) ?? []) call.hear(frame);
 		},
 	};
 }
