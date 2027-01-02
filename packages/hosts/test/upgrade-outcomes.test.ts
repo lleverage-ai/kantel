@@ -134,6 +134,24 @@ describe("the host an isolate's files move to", () => {
 			["exhausted", "no_host", expect.stringContaining("No host can make a microVM from this isolate")],
 		],
 		[
+			"its own, full, which makes them itself",
+			undefined,
+			[up(host("own", [isolateUpgrade], 100))],
+			["exhausted", "insufficient_capacity", "No host can take a microVM of size default (full)"],
+		],
+		[
+			"its own, full, and another away",
+			undefined,
+			[up(host("own", [isolateUpgrade], 100)), up(extracts, false)],
+			["exhausted", "insufficient_capacity", "No host can take a microVM of size default (full, not connected)"],
+		],
+		[
+			"its own, with room as it last said, that refused it",
+			undefined,
+			[up(host("own", [isolateUpgrade]))],
+			["exhausted", "insufficient_capacity", expect.stringContaining("no room for the microVM after all")],
+		],
+		[
 			"one that is away",
 			undefined,
 			[up(extracts, false)],
