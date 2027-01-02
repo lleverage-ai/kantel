@@ -532,7 +532,8 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 
 	/**
 	 * The wait behind `requireRunning`. `may` refuses who may not use the sandbox: `hosted` by the host it is on, each time
-	 * it is read, and `waited` by all else, once, where anything was waited for.
+	 * it is read, and `waited` by all else, once, where anything was waited for. That comes before the call is told
+	 * anything, a refusal included: what became of the sandbox isn't for someone who may no longer see it.
 	 */
 	async function runningOnce(
 		read: StoredSandbox,
@@ -543,7 +544,9 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		const until = Date.now() + startHoldMs;
 		const start = startWaits.begin(latest);
 		let waited = false;
-		try {
+
+		/** Waits until `latest` can take the call, or refuses it. */
+		const untilUsable = async (): Promise<void> => {
 			for (;;) {
 				// Its host isn't connected: refused at once, before waiting for its start (a placed sandbox starting again on a
 				// host that went), behind what's queued on it (a stop waits up to minutes for the host), or on anything its guest
@@ -553,10 +556,10 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 					await requireHostReachable(latest);
 				}
 				if (latest.state === "starting") {
+					waited = true;
 					const next = await start.next(latest, until);
 					if (next === "held") throw sandboxNotRunning(latest, apiBasePath, startHoldMs);
 					latest = next;
-					waited = true;
 					continue;
 				}
 				// Whatever is queued on it here (a stop, a fork of it) ends first, however long that takes. A running sandbox's
@@ -564,22 +567,28 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 				const moving = latest.state === "running" && latest.moving?.from === "running";
 				const queued = pending.has(latest.id) && !moving;
 				if (queued) {
+					waited = true;
 					await settledOn(latest.id);
 					latest = await mustGetSandbox(latest.id);
-					waited = true;
 					// By what was queued (a start behind a stop): waited for as any start.
 					if (latest.state === "starting") continue;
 				}
-				// Before it is told anything of what the sandbox has become.
-				if (waited && latest.state !== "deleted") await may?.waited(latest);
-				await refuseUnusable(latest, queued);
-				// A call that needs it running (a command, its files, a port, SSH, the desktop) is a use of it.
-				noteActivity(latest.id);
-				return latest;
+				return refuseUnusable(latest, queued);
 			}
+		};
+
+		try {
+			await untilUsable();
+		} catch (error) {
+			if (waited) await may?.waited(latest);
+			throw error;
 		} finally {
 			start.end();
 		}
+		if (waited) await may?.waited(latest);
+		// A call that needs it running (a command, its files, a port, SSH, the desktop) is a use of it.
+		noteActivity(latest.id);
+		return latest;
 	}
 
 	/** Refuses a call on `sandbox` unless it runs and can take it. `queued`: its host is to be asked after again. */

@@ -1107,6 +1107,33 @@ describe("signed file URLs", () => {
 		expect(opens).toEqual(["/home/user/kept"]);
 	});
 
+	it("say what became of a sandbox that didn't start only while they still hold", async () => {
+		let fail: () => void = () => {};
+		let clock = Date.now();
+		const { tom, client, fetchApi } = setup({
+			mounts: false,
+			now: () => clock,
+			backend: () => ({
+				resume: () =>
+					new Promise((_resolve, reject) => {
+						fail = () => reject(new Error("Its disk is full"));
+					}),
+			}),
+		});
+		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
+		const key = await tom.createApiKey({ name: "k", preset: "agent" });
+		const revoked = await client(key.secret).createDownloadUrl(sandbox.id, { path: "f", ttlSeconds: 3600 });
+		const kept = await tom.createDownloadUrl(sandbox.id, { path: "f", ttlSeconds: 3600 });
+		await tom.stopSandbox(sandbox.id, { wait: true });
+		await tom.resumeSandbox(sandbox.id, { wait: false });
+		const held = [fetchApi(revoked.url), fetchApi(kept.url)];
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		await tom.revokeApiKey(key.key.id);
+		clock += 10_000;
+		fail();
+		expect((await Promise.all(held)).map(({ status }) => status)).toEqual([404, 409]);
+	});
+
 	/** What is sent `first` and, once `between` is over, the rest: a body that keeps moving meanwhile, for all anyone sees. */
 	const sentAround = (between: () => Promise<unknown>, bytes: Uint8Array) => {
 		const half = Math.floor(bytes.byteLength / 2);

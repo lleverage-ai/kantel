@@ -9,7 +9,7 @@ import { createStubBackend } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
 
 /** What only asks the backend what it is, or how a host does, and does nothing to a sandbox. */
-const ASKS = new Set(["hostConnected", "available", "sharedHosts", "hosts", "capabilities"]);
+const ASKS = new Set(["hostConnected", "hostReached", "available", "sharedHosts", "hosts", "capabilities"]);
 
 /** The stub, with parts and screens, which notes each call made to it and holds resumes until `release`. */
 function watchedBackend() {
@@ -34,6 +34,8 @@ function watchedBackend() {
 		});
 	const backend: SandboxBackend = {
 		...stub,
+		hostConnected: async (hostId) => hostId !== "host_away",
+		hostReached: async (hostId) => hostId !== "host_away",
 		resume: async (sandboxId, options) => {
 			await gate;
 			return stub.resume(sandboxId, options);
@@ -85,9 +87,9 @@ const WAIT_THEIR_TURN: Record<string, (client: KantelClient, sandboxId: string) 
 const waiting = () => new Promise((resolve) => setTimeout(resolve, 60));
 
 /** An organisation's stopped microVM, which Ann, a member, may use too, and a key that may do everything with it. */
-async function shared() {
+async function shared(extra: { readonly startHoldMs?: number } = {}) {
 	const watched = watchedBackend();
-	const { api, client, tom, ann } = setup(watched.backend, { startPollMs: 10 });
+	const { api, client, tom, ann } = setup(watched.backend, { startPollMs: 10, ...extra });
 	const org = await tom.createOrganisation({ name: "Shared" });
 	await ann.listAccounts();
 	const membership = { id: `${org.id}:usr_ann`, accountId: org.id, userId: "usr_ann", role: "member" as const };
@@ -159,16 +161,22 @@ describe("a call that waited for a sandbox", () => {
 		expect((await call).code).toBe("not_found");
 	});
 
-	it("isn't told what became of the sandbox once its caller may no longer see it", async () => {
-		const { api, ann, membership, sandbox, running } = await shared();
+	it.each([
+		["failed to start", "conflict", "Its disk is full", { state: "error", reason: "Its disk is full" }],
+		["never started", "conflict", "still starting", {}],
+		["lost its host", "unavailable", "connected", { hostId: "host_away" }],
+	] as const)("is told that the sandbox %s only if its caller may still see it", async (_what, code, told, became) => {
+		const { api, tom, ann, membership, sandbox, running } = await shared({ startHoldMs: 250 });
 		await api.store.sandboxes.put({ ...running, state: "starting" });
-		const call = failure(ann.readFile(sandbox.id, { path: "f.txt" }));
+		const calls = [ann, tom].map((caller) => failure(caller.listFiles(sandbox.id)));
 		await waiting();
 		await api.store.members.delete(membership.id);
-		await api.store.sandboxes.put({ ...running, state: "error", reason: "Its disk is full" });
-		const refused = await call;
-		expect(refused.code).toBe("not_found");
-		expect(refused.message).not.toContain("disk");
+		await api.store.sandboxes.put({ ...running, state: "starting", ...became });
+		const [left, still] = await Promise.all(calls);
+		expect(left?.code).toBe("not_found");
+		expect(left?.message).not.toContain(told);
+		expect(still?.code).toBe(code);
+		expect(still?.message).toContain(told);
 	});
 
 	it("goes on for a caller who still may", async () => {
