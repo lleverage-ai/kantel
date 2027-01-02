@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
@@ -167,21 +166,11 @@ func TestReapUnpublished(t *testing.T) {
 	}
 }
 
-// A copy where the file system has no reflinks (tmpfs here, ext4 on most hosts: FICLONE refused) falls back to cp's
-// sparse copy of the whole disk, over a part-written file it can't write to, and says so. The clone is tried in the
-// host's own process, so cp runs only for the copy.
+// A copy where the file system has no reflinks (tmpfs here, ext4 on most hosts: FICLONE refused) falls back to Go's
+// sparse copy of the whole disk without executing cp, over a part-written file it can't write to, and says so.
 func TestCopySparseFallsBackFromAReflink(t *testing.T) {
-	realCp, err := exec.LookPath("cp")
-	if err != nil {
-		t.Skip("no cp")
-	}
-	bin := t.TempDir()
-	log := filepath.Join(bin, "log")
-	script := "#!/bin/sh\necho \"$1\" >> " + log + "\nexec " + realCp + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "cp"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Empty PATH proves no external cp binary is executed.
+	t.Setenv("PATH", "")
 
 	dir := t.TempDir()
 	if d, err := os.MkdirTemp("/dev/shm", "kantel-reflink"); err == nil {
@@ -207,9 +196,8 @@ func TestCopySparseFallsBackFromAReflink(t *testing.T) {
 	if err != nil || !bytes.Equal(got, data) {
 		t.Fatalf("the copy differs from its disk (%v)", err)
 	}
-	tried, _ := os.ReadFile(log)
-	if how != proto.DiskCopy || string(tried) != "--sparse=always\n" {
-		t.Fatalf("made as %q, cp ran as %q: want a sparse copy", how, tried)
+	if how != proto.DiskCopy {
+		t.Fatalf("made as %q, want %q", how, proto.DiskCopy)
 	}
 	if err := copySparse(filepath.Join(dir, "missing"), filepath.Join(dir, "none")); err == nil {
 		t.Fatal("copying a missing disk worked")
