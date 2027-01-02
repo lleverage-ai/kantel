@@ -70,12 +70,149 @@ async function held(page: Page, work: () => Promise<void>): Promise<void> {
 	await page.clock.resume();
 }
 
+/** Goes to one of a sandbox's tabs, or to `via` and back to Logs. */
+const toTab = (page: Page, name: string) =>
+	page
+		.getByRole("link", { name, exact: true })
+		.or(page.getByRole("tab", { name, exact: true }))
+		.first()
+		.click();
+async function awayAndBack(page: Page, via: "tab" | "page", meanwhile?: () => Promise<void>): Promise<void> {
+	const field = page.getByRole("textbox", { name: "Run a command" });
+	if (via === "tab") await toTab(page, "Snapshots");
+	else await page.getByRole("button", { name: "Leave the page" }).click();
+	await field.waitFor({ state: "detached" });
+	await meanwhile?.();
+	if (via === "tab") await toTab(page, "Logs");
+	else await page.getByRole("button", { name: "Come back" }).click();
+	if (via === "page") await toTab(page, "Logs");
+	await field.waitFor();
+}
+
 /** Puts the page's tab on screen, or off it. */
 const show = (page: Page, state: "visible" | "hidden") =>
 	page.evaluate((visibility) => {
 		Object.defineProperty(document, "visibilityState", { configurable: true, value: visibility });
 		document.dispatchEvent(new Event("visibilitychange"));
 	}, state);
+
+/**
+ * What someone typed and sent, as it is once Logs has been left for another tab, or the whole page has, and come back to:
+ * at each point a run goes through, and while one is being stopped.
+ */
+const leavingLogs = (via: "tab" | "page"): Flow[] => {
+	const story = "compute--sandbox-page--logs-held";
+	const where = `after another ${via}`;
+	const on = (page: Page) => ({
+		field: page.getByRole("textbox", { name: "Run a command" }),
+		folder: page.getByRole("textbox", { name: "Folder" }),
+		run: page.getByRole("button", { name: "Run", exact: true }),
+		row: page.getByRole("button", { name: "make deploy", exact: true }),
+		mayHave: page.getByText("make deploy may have started"),
+		sent: (text: string) => page.getByText(`Runs sent: ${text}`, { exact: true }).waitFor(),
+		press: (name: string) => page.getByRole("button", { name, exact: true }).click(),
+	});
+	return [
+		{
+			name: `a command and its folder, half typed, are as they were ${where}`,
+			story,
+			run: async (page) => {
+				const { field, folder } = on(page);
+				await folder.fill("/home/user/app");
+				await field.fill("make dep");
+				await awayAndBack(page, via);
+				is("the command", await field.inputValue(), "make dep");
+				is("the folder", await folder.inputValue(), "/home/user/app");
+			},
+		},
+		{
+			name: `a run on its way is still on its way ${where}, takes no second press, and shows once it is answered`,
+			story,
+			run: async (page) => {
+				const { field, run, row, sent, press } = on(page);
+				await field.fill("make deploy");
+				await field.press("Enter");
+				await sent("1, under keys: 1");
+				await awayAndBack(page, via);
+				is("the command", await field.inputValue(), "make deploy");
+				is("Run", await run.getAttribute("aria-busy"), "true");
+				await field.press("Enter");
+				await press("Answer it");
+				await row.waitFor();
+				await settles("the field", () => field.inputValue(), "");
+				await sent("1, under keys: 1");
+				is("its rows", await row.count(), 1);
+			},
+		},
+		{
+			name: `a run answered while Logs was away is in the list ${where}, and isn't left in the field`,
+			story,
+			run: async (page) => {
+				const { field, run, row, sent, press } = on(page);
+				await field.fill("make deploy");
+				await field.press("Enter");
+				await sent("1, under keys: 1");
+				await awayAndBack(page, via, () => press("Answer it"));
+				await row.waitFor();
+				is("the field", await field.inputValue(), "");
+				is("Run", await run.getAttribute("aria-busy"), null);
+				is("its rows", await row.count(), 1);
+			},
+		},
+		{
+			name: `a run that got no answer can still be found out about ${where}, and runs once`,
+			story,
+			run: async (page) => {
+				const { field, row, mayHave, sent, press } = on(page);
+				await field.fill("make deploy");
+				await field.press("Enter");
+				await sent("1, under keys: 1");
+				await press("Lose the answer");
+				await mayHave.waitFor();
+				await awayAndBack(page, via);
+				await mayHave.waitFor();
+				await press("Try again");
+				await sent("2, under keys: 1");
+				// Lost again, this time with nobody there to see it.
+				await awayAndBack(page, via, () => press("Lose the answer"));
+				await mayHave.waitFor();
+				// The same line typed again is another try at the same run too.
+				await field.fill("make deploy");
+				await field.press("Enter");
+				await sent("3, under keys: 1");
+				await press("Answer it");
+				await mayHave.waitFor({ state: "detached" });
+				is("its rows", await row.count(), 1);
+			},
+		},
+		{
+			name: `a run refused while Logs was away says why ${where}, with what was typed`,
+			story,
+			run: async (page) => {
+				const { field, sent, press } = on(page);
+				await field.fill("make deploy");
+				await field.press("Enter");
+				await sent("1, under keys: 1");
+				await awayAndBack(page, via, () => press("Refuse it"));
+				await page.getByText("as many commands as it may").waitFor();
+				is("the command", await field.inputValue(), "make deploy");
+			},
+		},
+		{
+			name: `a command being stopped is still being stopped ${where}, and says how it ended`,
+			story,
+			run: async (page) => {
+				const { press } = on(page);
+				const stop = page.getByRole("button", { name: "Stop npm run dev", exact: true });
+				await stop.click();
+				await awayAndBack(page, via);
+				is("Stop", await stop.getAttribute("aria-busy"), "true");
+				await press("Answer it");
+				await stop.waitFor({ state: "detached" });
+			},
+		},
+	];
+};
 
 /** A sandbox 140 seconds from its auto-stop, `said` somewhere, counts down by minutes and then each second. */
 const countsDown = (
@@ -220,6 +357,8 @@ const FLOWS: readonly Flow[] = [
 			await page.keyboard.press("n");
 			const made = page.getByRole("dialog", { name: "New sandbox" });
 			await made.waitFor();
+			// Enter does nothing until what it can be made with has been read.
+			await made.locator("button[type=submit]:enabled").waitFor();
 			await page.keyboard.type("My box");
 			await page.keyboard.press("Enter");
 			await made.waitFor({ state: "hidden" });
@@ -369,6 +508,9 @@ const FLOWS: readonly Flow[] = [
 			await page.getByText("No saved snapshots match.").waitFor();
 			await page.getByRole("button", { name: "Clear search" }).click();
 			is("focus", await search.evaluate((element) => element === document.activeElement), true);
+			// Clearing the search mounts the first rows alone, and the rest as they are scrolled to.
+			await settles("first window mounted", () => rows.count(), 100);
+			await rows.last().scrollIntoViewIfNeeded();
 			await settles("all of them", async () => (await rows.count()) > 200, true);
 			await search.blur();
 			await page.keyboard.press("/");
@@ -380,8 +522,11 @@ const FLOWS: readonly Flow[] = [
 		story: "compute--snapshots-page--saved-many",
 		run: async (page) => {
 			const search = page.getByRole("searchbox", { name: "Search saved snapshots" });
-			const last = page.locator("[data-snapshot]").last();
-			await settles("all of them", async () => (await page.locator("[data-snapshot]").count()) > 200, true);
+			const rows = page.locator("[data-snapshot]");
+			await settles("first window mounted", () => rows.count(), 100);
+			await rows.last().scrollIntoViewIfNeeded();
+			await settles("all of them", async () => (await rows.count()) > 200, true);
+			const last = rows.last();
 			await last.scrollIntoViewIfNeeded();
 			const box = await last.boundingBox();
 			is("the last is on screen", box !== null && box.y + box.height <= 901, true);
@@ -826,24 +971,24 @@ const FLOWS: readonly Flow[] = [
 			is("the folder, emptied", await folder.inputValue(), "/home/user");
 		},
 	},
+	...(["tab", "page"] as const).flatMap((via) => leavingLogs(via)),
 	{
-		name: "the folder is as it was after a look at another tab",
-		story: "compute--sandbox-page--logs",
+		name: "a command half typed in the console is there again after its list of sandboxes, and no other sandbox has it",
+		story: "compute--console--sandboxes",
 		run: async (page) => {
-			const folder = page.getByRole("textbox", { name: "Folder" });
-			await folder.fill("/home/user/app");
-			await page
-				.getByRole("link", { name: "Snapshots" })
-				.or(page.getByRole("tab", { name: "Snapshots" }))
-				.first()
-				.click();
-			await folder.waitFor({ state: "detached" });
-			await page
-				.getByRole("link", { name: "Logs" })
-				.or(page.getByRole("tab", { name: "Logs" }))
-				.first()
-				.click();
-			is("the folder", await folder.inputValue(), "/home/user/app");
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			const openLogs = async (sandbox: string) => {
+				await page.getByRole("link", { name: sandbox, exact: true }).click();
+				await toTab(page, "Logs");
+			};
+			await openLogs("api-server");
+			await field.fill("make dep");
+			await page.getByRole("link", { name: "Sandboxes" }).first().click();
+			await openLogs("dev-stack");
+			is("another sandbox's", await field.inputValue(), "");
+			await page.getByRole("link", { name: "Sandboxes" }).first().click();
+			await openLogs("api-server");
+			is("its own", await field.inputValue(), "make dep");
 		},
 	},
 	{
@@ -1090,16 +1235,20 @@ const FLOWS: readonly Flow[] = [
 	{
 		name: "an upload goes on while another tab shows, and Cancel lets go of it",
 		story: "compute--sandbox-page--files",
+		before: (page) => page.clock.install(),
 		run: async (page) => {
-			const chooser = page.waitForEvent("filechooser");
-			await page.getByRole("button", { name: "Upload", exact: true }).click();
-			await (await chooser).setFiles([
-				{ name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("1") },
-				{ name: "two.txt", mimeType: "text/plain", buffer: Buffer.from("2") },
-			]);
-			await page.getByRole("button", { name: "Cancel two.txt" }).press("Enter");
-			is("rows", await page.locator("[data-upload]").count(), 1);
-			await page.getByRole("link", { name: "Overview" }).click();
+			await page.locator('[data-entry="home/user/notes.md"]').waitFor();
+			await held(page, async () => {
+				const chooser = page.waitForEvent("filechooser");
+				await page.getByRole("button", { name: "Upload", exact: true }).click();
+				await (await chooser).setFiles([
+					{ name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("1") },
+					{ name: "two.txt", mimeType: "text/plain", buffer: Buffer.from("2") },
+				]);
+				await page.getByRole("button", { name: "Cancel two.txt" }).press("Enter");
+				await settles("rows", () => page.locator("[data-upload]").count(), 1);
+				await page.getByRole("link", { name: "Overview" }).click();
+			});
 			await page.getByRole("link", { name: "Files" }).click();
 			await page.locator('[data-entry="home/user/one.txt"]').waitFor();
 			await page.locator("[data-upload=done]").waitFor();
@@ -1109,15 +1258,20 @@ const FLOWS: readonly Flow[] = [
 	{
 		name: "an upload cancelled on its way says it may be there until its folder has been read again",
 		story: "compute--sandbox-page--files",
+		before: (page) => page.clock.install(),
 		run: async (page) => {
-			const chooser = page.waitForEvent("filechooser");
-			await page.getByRole("button", { name: "Upload", exact: true }).click();
-			await (await chooser).setFiles([{ name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("1") }]);
-			await page.locator("[data-upload=sending]").waitFor();
-			await page.getByRole("button", { name: "Cancel one.txt" }).press("Enter");
-			await page
-				.getByText("It may have arrived before it was cancelled: look in /home/user.", { exact: true })
-				.waitFor();
+			await page.locator('[data-entry="home/user/notes.md"]').waitFor();
+			// Neither the upload's end nor the read of its folder comes before what is said has been seen.
+			await held(page, async () => {
+				const chooser = page.waitForEvent("filechooser");
+				await page.getByRole("button", { name: "Upload", exact: true }).click();
+				await (await chooser).setFiles([{ name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("1") }]);
+				await page.locator("[data-upload=sending]").waitFor();
+				await page.getByRole("button", { name: "Cancel one.txt" }).press("Enter");
+				await page
+					.getByText("It may have arrived before it was cancelled: look in /home/user.", { exact: true })
+					.waitFor();
+			});
 			await page.locator("[data-upload]").waitFor({ state: "detached" });
 			is("the file", await page.locator('[data-entry="home/user/one.txt"]').count(), 0);
 		},

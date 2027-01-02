@@ -5,6 +5,7 @@
 // address (`view` and `onViewChange`), as the Environments page's is.
 
 import { type ReactNode, useCallback, useState } from "react";
+import { useNow } from "../../primitives/clock.ts";
 import { SegmentedControl, SelectField } from "../../primitives/controls.tsx";
 import { PageHeader } from "../../primitives/form-layout.tsx";
 import { agoText } from "../../primitives/format.ts";
@@ -148,7 +149,9 @@ export function SnapshotsPage({
 		[onViewChange],
 	);
 	const [notice, setNotice] = useState<SandboxNotice>();
-	const now = fixedNow ?? Date.now();
+	// Not the time of each render, which would redraw every memoised snapshot row on every search keystroke.
+	const clock = useNow(30_000, fixedNow === undefined);
+	const now = fixedNow ?? clock;
 
 	if (view.name === "files") {
 		const back = view.back ?? { name: "saved" };

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -30,6 +31,10 @@ type Arg struct {
 	Optional bool
 	// Variadic takes the rest of the words.
 	Variadic bool
+	// Choices are the values it takes, where its name doesn't say them: for completion, and for the refusal without one.
+	Choices []string
+	// Secret is one whose value is never said again, as it lets in whoever has it.
+	Secret bool
 }
 
 // Example is one of a command's examples: what it does, and the line to type.
@@ -53,7 +58,13 @@ type Command struct {
 	Examples     []Example
 	// PassesCode is whether, as it was typed, it exits with the code of a command it runs or follows; nil never does.
 	PassesCode func(*Context) bool
-	Run        func(*Context) error
+	// Check says what is wrong with the line it was given that its table can't, before anything is asked or done; nil says
+	// nothing.
+	Check func(*Context) error
+	// Meant is what was most likely meant by a line it can't take (an argument too many or missing, a flag it doesn't have),
+	// as the lines to type: none where there is no telling. c has the line as far as it could be read.
+	Meant func(c *Context) []Guess
+	Run   func(*Context) error
 }
 
 // Section is a heading in the help and the commands under it.
@@ -97,8 +108,10 @@ type Program struct {
 	Hint func(*api.Error) string
 	// Complete answers the candidates for an argument, such as sandbox IDs, from Kantel; nil offers none.
 	Complete func(c *Context, arg Arg) []Candidate
-	// Instead are words people try that aren't commands, with the command to suggest: `shell` for `ssh`.
-	Instead map[string]string
+	// Instead are words people try that aren't commands, one or two of them, with what each most likely meant: the words of
+	// commands or groups, such as ssh for shell, which what was typed after them is then put to. Two words may also be a
+	// command and its first argument, such as `egress allow`, and count only once that command has refused the line.
+	Instead map[string][]Guess
 	// Before, when set, runs just before a command's Run, once its flags are parsed (c.Command, c.Parsed and c.JSON
 	// are set), and After once the command has finished and any failure has been reported, with its exit code. After
 	// runs only for a command that ran: not for help, --version, __complete or a usage mistake. They are for work around
@@ -147,8 +160,9 @@ type Context struct {
 	Style, ErrStyle Styler
 	// Values holds what a program keeps for one run, such as its settings and client.
 	Values map[string]any
-	// argv is what the command was given, as it was typed.
+	// argv is what the command was given, as it was typed, and line the same with whose each word is.
 	argv []string
+	line Line
 	// began is whether the command's Run started, so Program.After runs.
 	began bool
 }
@@ -189,45 +203,27 @@ func (c *Context) List(name string) []string { return c.Parsed.List(name) }
 // AfterDashes is what was typed with a -- before the command it is to run, for one whose arguments but the last name what
 // it runs in: kantel exec web -- ls -la. A flag of the program's own typed after that command, by its whole name, is read
 // as the program's and so goes before the --, where a letter such as -d or -e stays with the command, whose it mostly is.
-// A secret flag's value isn't shown. It is "" where there is no telling where the command starts: none was given before any
-// --, or what comes before it has a mistake of its own, such as a mistyped flag, whose value would be taken for it.
-func (c *Context) AfterDashes() string {
-	first := 0
-	for _, a := range c.Command.Args {
-		if !a.Variadic {
-			first++
-		}
+// It is false where there is no telling where the command starts: none was given before any --, or what comes before it has
+// a mistake of its own, such as a mistyped flag, whose value would be taken for it.
+func (c *Context) AfterDashes() (Line, bool) {
+	at := c.commandAt()
+	if at == len(c.argv) {
+		return Line{}, false
 	}
-	if first >= len(c.Parsed.ArgAt) {
-		return ""
-	}
-	at := c.Parsed.ArgAt[first]
 	if _, err := Parse(c.argv[:at], c.Program.flagsOf(c.Command)); err != nil {
-		return ""
+		return Line{}, false
 	}
-	argv := slices.Clone(c.argv)
-	var own, command []string
-	next := 0
-	for _, given := range c.Parsed.long {
-		if last := given.to - 1; given.flag.Secret {
-			if name, _, inline := strings.Cut(argv[last], "="); inline && last == given.from {
-				argv[last] = name + "=" + given.flag.Value
-			} else {
-				argv[last] = given.flag.Value
-			}
-		}
-		if given.from >= at {
-			command = append(command, argv[max(next, at):given.from]...)
-			own = append(own, argv[given.from:given.to]...)
+	var own, command Line
+	next := at
+	for _, given := range c.Parsed.given {
+		if given.from >= at && !given.letter {
+			command = command.Then(c.line.part(next, given.from))
+			own = own.Then(c.line.part(given.from, given.to))
 			next = given.to
 		}
 	}
-	command = append(command, argv[max(next, at):]...)
-	words := append([]string{c.Program.Name}, strings.Fields(c.Command.Name)...)
-	for _, word := range slices.Concat(argv[:at], own, []string{"--"}, command) {
-		words = append(words, ShellQuote(word))
-	}
-	return strings.Join(words, " ")
+	command = command.Then(c.line.part(next, len(c.argv)))
+	return Ours(c.Command.Name).Then(c.line.part(0, at), own, Ours("--"), command), true
 }
 
 // Out writes a line to stdout.
@@ -327,6 +323,8 @@ func (p *Program) flag(name string) *Flag { return findFlag(p.GlobalFlags, name)
 type resolution struct {
 	kind    string // command, group, moved, unknown
 	command *Command
+	// named is where in what was resolved the command's own words are.
+	named []int
 	// argv is what its command is given, or the flags before a word that isn't a command, all there are where there is none.
 	argv       []string
 	deprecated string
@@ -334,15 +332,12 @@ type resolution struct {
 	unknown    string
 	word       string
 	moved      string
-	// next is the word after an unknown first one, for a two-word "did you mean" (`hots list`).
-	next string
 }
 
-// resolve finds the command argv names in its first one, two or three words (flags may come before them), and the
-// rest of argv. The longest name wins: `env file rm` over `env file`, and `grant rm` over `grant`.
-func (p *Program) resolve(argv []string) resolution {
+// wordsAt is where argv's first words are, at most this many: those that are no flag, nor a flag's value, before any --.
+func (p *Program) wordsAt(argv []string, most int) []int {
 	var words []int
-	for i := 0; i < len(argv) && len(words) < 3; i++ {
+	for i := 0; i < len(argv) && len(words) < most; i++ {
 		token := argv[i]
 		if token == "--" {
 			break
@@ -358,32 +353,29 @@ func (p *Program) resolve(argv []string) resolution {
 		}
 		words = append(words, i)
 	}
+	return words
+}
+
+// groupNamed is the group word is another name for (Program.GroupAliases), or word itself.
+func (p *Program) groupNamed(word string) string {
+	if group, ok := p.GroupAliases[word]; ok {
+		return group
+	}
+	return word
+}
+
+// resolve finds the command argv names in its first one, two or three words (flags may come before them), and the
+// rest of argv. The longest name wins: `env file rm` over `env file`, and `grant rm` over `grant`.
+func (p *Program) resolve(argv []string) resolution {
+	words := p.wordsAt(argv, 3)
 	if len(words) == 0 {
 		return resolution{kind: "unknown", argv: argv}
-	}
-	without := func(drop ...int) []string {
-		var out []string
-		for i, w := range argv {
-			skip := false
-			for _, d := range drop {
-				if i == d {
-					skip = true
-				}
-			}
-			if !skip {
-				out = append(out, w)
-			}
-		}
-		return out
 	}
 	typed := argv[words[0]]
 	if to, ok := p.Moved[typed]; ok && len(words) == 1 {
 		return resolution{kind: "moved", word: typed, moved: to}
 	}
-	first := typed
-	if a, ok := p.GroupAliases[typed]; ok {
-		first = a
-	}
+	first := p.groupNamed(typed)
 	second, pair := "", ""
 	if len(words) > 1 {
 		second = argv[words[1]]
@@ -403,31 +395,31 @@ func (p *Program) resolve(argv []string) resolution {
 	}
 	if len(words) > 2 {
 		if c := sub(pair, argv[words[2]]); c != nil {
-			return resolution{kind: "command", command: c, argv: without(words[0], words[1], words[2])}
+			return resolution{kind: "command", command: c, named: words, argv: without(argv, words...)}
 		}
 	}
 	if single := p.byName(first); single != nil {
 		if len(words) > 1 {
 			if double := sub(first, second); double != nil {
-				return resolution{kind: "command", command: double, argv: without(words[0], words[1])}
+				return resolution{kind: "command", command: double, named: words[:2], argv: without(argv, words[:2]...)}
 			}
 		}
-		r := resolution{kind: "command", command: single, argv: without(words[0])}
+		r := resolution{kind: "command", command: single, named: words[:1], argv: without(argv, words[0])}
 		if _, ok := p.Deprecated[first]; ok {
 			r.deprecated = first
 		}
 		return r
 	}
 	if _, ok := p.group(first); !ok {
-		return resolution{kind: "unknown", argv: argv[:words[0]], word: typed, next: second}
+		return resolution{kind: "unknown", argv: argv[:words[0]], word: typed}
 	}
 	if len(words) < 2 {
-		return resolution{kind: "group", argv: without(words[0]), group: first}
+		return resolution{kind: "group", argv: without(argv, words[0]), group: first}
 	}
 	if c := sub(first, second); c != nil {
-		return resolution{kind: "command", command: c, argv: without(words[0], words[1])}
+		return resolution{kind: "command", command: c, named: words[:2], argv: without(argv, words[:2]...)}
 	}
-	return resolution{kind: "group", argv: without(words[0])[:words[1]-1], group: first, unknown: second}
+	return resolution{kind: "group", argv: without(argv, words[0])[:words[1]-1], group: first, unknown: second}
 }
 
 // Run runs the program with argv (the words after its name) and answers its exit code.
@@ -459,8 +451,63 @@ func (p *Program) report(c *Context, err error, usage string) int {
 	if c.Command != nil && c.Command.PassesCode != nil && c.Command.PassesCode(c) {
 		f.Exit = ExitOwn
 	}
+	f.Message = c.withoutValues(f.Message)
+	if failed := (*Error)(nil); !errors.As(err, &failed) || !failed.clean {
+		f.Hint = c.withoutValues(f.Hint)
+	}
 	fmt.Fprint(c.IO.Stderr, FailureText(p.Name, f, c.JSON, usage, c.ErrStyle))
 	return f.Exit
+}
+
+// withoutValues is text, a failure's, with no value in it of a NAME=value the command was given, wherever it was given: a
+// command that refuses one of its arguments mostly repeats it. Those of a command to run stay, as its line has them.
+func (c *Context) withoutValues(text string) string {
+	if c.Command == nil || c.Parsed == nil {
+		return text
+	}
+	for i, said := range c.Program.sayable(c.Command, c.argv) {
+		given := c.argv[i]
+		if _, value, inline := strings.Cut(given, "="); inline && strings.HasPrefix(given, "--") {
+			_, said, _ = strings.Cut(said, "=")
+			given = value
+		}
+		if name, value, is := strings.Cut(given, "="); is && said != given {
+			text = withoutValueOf(text, name, value)
+		}
+	}
+	return text
+}
+
+// quotes are what a shell or Go quotes a word with, and what either has in a quoted word for one of them.
+const quotes = `'"\`
+
+// withoutValueOf is text with each name=value in it without its value, quoted in any way. Every quote stays where it is, the
+// value's own too, and what takes its place means nothing to a shell: the text may have a command line in it, whose other
+// words' quotes the same letters may run into.
+func withoutValueOf(text, name, value string) string {
+	isQuote := func(r rune) bool { return strings.ContainsRune(quotes, r) }
+	anyQuotes := "[" + regexp.QuoteMeta(quotes) + "]*"
+	quoted := func(s string) string {
+		parts := strings.FieldsFunc(s, isQuote)
+		for i := range parts {
+			parts[i] = regexp.QuoteMeta(parts[i])
+		}
+		return strings.Join(parts, anyQuotes)
+	}
+	hidden := quoted(value)
+	if hidden == "" {
+		return text
+	}
+	given := regexp.MustCompile("(" + quoted(name) + anyQuotes + "=)(" + anyQuotes + hidden + ")")
+	return given.ReplaceAllStringFunc(text, func(found string) string {
+		parts := given.FindStringSubmatch(found)
+		return parts[1] + "…" + strings.Map(func(r rune) rune {
+			if isQuote(r) {
+				return r
+			}
+			return -1
+		}, parts[2])
+	})
 }
 
 func (p *Program) movedText(r resolution) string {
@@ -515,47 +562,24 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 			}
 			return 0, UsageHint("give a command", p.helpHint())
 		}
-		if r.next != "" {
-			// Two words that are nearly a two-word command (`hots list`) suggest it, not just its first word.
-			phrase := r.word + " " + r.next
-			var names, near []string
-			for _, c := range visible(p.Commands()) {
-				if strings.Contains(c.Name, " ") {
-					names = append(names, c.Name)
-				}
-			}
-			for _, n := range Nearest(phrase, names, 3) {
-				near = append(near, p.Name+" "+n)
-			}
-			if len(near) > 0 {
-				return 0, UsageHint(`there is no command "`+phrase+`".`+DidYouMean(near), p.helpHint())
-			}
-		}
-		var near []string
-		if instead, ok := p.Instead[r.word]; ok {
-			near = append(near, p.Name+" "+instead)
-		} else {
-			for _, w := range Nearest(r.word, p.firstWords(), 3) {
-				near = append(near, p.Name+" "+w)
-			}
-		}
+		guesses := p.guessCommand(c, argv)
 		// What follows a mistyped flag is its value, not a command: --ulr http://127.0.0.1:58090 list.
-		if len(near) == 0 && mistake != nil {
+		if len(guesses) == 0 && mistake != nil {
 			return 0, UsageHint(mistake.Error(), p.helpHint())
 		}
-		return 0, UsageHint(`there is no command "`+r.word+`".`+DidYouMean(near), p.helpHint())
+		return 0, p.noCommand([]string{r.word}, guesses, p.helpHint())
 	case "group":
 		_, mistake := Parse(r.argv, p.GlobalFlags)
 		if r.unknown == "" && mistake == nil {
 			c.Out(p.groupHelp(r.group, c.Style, c.IO.Columns))
 			return ExitOK, nil
 		}
-		var near []string
-		for _, w := range Nearest(r.unknown, p.subcommands(r.group), 3) {
-			near = append(near, p.Name+" "+r.group+" "+w)
+		guesses := p.guessCommand(c, argv)
+		if len(guesses) > 0 {
+			return 0, p.noCommand([]string{r.group, r.unknown}, guesses, `"`+p.Name+" help "+r.group+`" lists its commands.`)
 		}
-		if mistake == nil || len(near) > 0 {
-			mistake = Usage(`there is no command "` + r.group + " " + r.unknown + `".` + DidYouMean(near))
+		if mistake == nil {
+			mistake = p.noCommand([]string{r.group, r.unknown}, nil, "")
 		}
 		code := p.report(c, mistake, "")
 		if !c.JSON {
@@ -566,62 +590,123 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 	if r.deprecated != "" {
 		c.Note(fmt.Sprintf(`%s: "%s %s" is going: use %s`, p.Name, p.Name, r.deprecated, p.Deprecated[r.deprecated]))
 	}
-	code, err := p.execute(c, r.command, r.argv)
-	var usage *Error
-	if errors.As(err, &usage) && usage.Exit == ExitUsage {
+	code, err := p.execute(c, r.command, Typed(r.argv...))
+	var failed *Error
+	if !errors.As(err, &failed) {
+		return code, err
+	}
+	refused := failed.Exit == ExitUsage
+	if (refused && !c.began) || failed.Code == "not_found" {
+		// The second word may be no sandbox's name but what to do: egress allow, get snapshots.
+		if guesses := p.insteadOf(c, Typed(argv...)); len(guesses) > 0 {
+			said := *failed
+			said.Hint = p.guessText(guesses)
+			if !refused && failed.Hint != "" {
+				said.Hint = c.withoutValues(failed.Hint) + "\n" + said.Hint
+			}
+			said.clean = true
+			err = &said
+		}
+	}
+	if refused {
 		return p.report(c, err, p.usageLine(r.command)), nil
 	}
 	return code, err
 }
 
+// noCommand is the refusal of words that are no command, with what was most likely meant, and where the commands are listed.
+func (p *Program) noCommand(words []string, guesses []Guess, listed string) *Error {
+	hint := strings.TrimPrefix(p.guessText(guesses)+"\n"+listed, "\n")
+	said := make([]string, len(words))
+	for i, word := range words {
+		said[i] = withoutValue(word)
+	}
+	refused := UsageHint(`there is no command "`+strings.Join(said, " ")+`".`, strings.TrimSuffix(hint, "\n"))
+	refused.clean = true
+	return refused
+}
+
 // flagsOf are the flags cmd takes.
 func (p *Program) flagsOf(cmd *Command) []Flag { return slices.Concat(p.GlobalFlags, cmd.Flags) }
 
-func (p *Program) execute(c *Context, cmd *Command, argv []string) (int, error) {
-	c.Command, c.argv = cmd, argv
+// read makes line, what cmd was given, c's: or says what is wrong with it, and what was most likely meant.
+func (p *Program) read(c *Context, cmd *Command, line Line) error {
+	argv := line.Words()
 	parsed, err := Parse(argv, p.flagsOf(cmd))
-	c.Parsed = parsed
-	if err != nil {
-		c.Rest = parsed.Rest
-		var mistake *Error
-		if cmd.Rest != "" && errors.As(err, &mistake) && strings.HasPrefix(mistake.Message, "unknown flag") {
-			mistake.Hint = "A flag of the " + strings.TrimSuffix(cmd.Rest, "…") + "'s own goes after --, and " + cmd.Name + "'s before it"
-			if line := c.AfterDashes(); line != "" {
-				mistake.Hint += ": " + line
-			} else {
-				mistake.Hint += "."
-			}
-		}
-		return 0, err
-	}
-	if parsed.Bool("help") {
-		c.Out(p.commandHelp(cmd, c.Style, c.IO.Columns))
-		return ExitOK, nil
-	}
-	args := parsed.Args
+	c.Command, c.line, c.argv, c.Parsed = cmd, line, argv, parsed
+	c.Args, c.Rest = parsed.Args, parsed.Rest
 	if cmd.Rest == "" && parsed.HasRest {
 		// A command that takes nothing after -- gets what follows as more arguments.
-		args = append(args, parsed.Rest...)
-	} else {
-		c.Rest = parsed.Rest
+		c.Args, c.Rest = slices.Concat(parsed.Args, parsed.Rest), nil
 	}
+	c.Typed = slices.Clone(c.Args)
+	// A flag without its value leaves no telling what the words around it are.
+	wrongValue := err != nil && len(parsed.untaken) == 0
+	if err == nil {
+		if parsed.Bool("help") {
+			return nil
+		}
+		err = c.countArgs()
+	}
+	if err == nil && cmd.Check != nil {
+		err = cmd.Check(c)
+	}
+	if wrongValue {
+		return err
+	}
+	if err = p.guessed(c, err); len(parsed.untaken) == 0 || cmd.Rest == "" {
+		return err
+	}
+	var mistake *Error
+	if errors.As(err, &mistake) && mistake.Hint == "" && strings.HasPrefix(mistake.Message, "unknown flag") {
+		whose := "A flag of the " + strings.TrimSuffix(cmd.Rest, "…") + "'s own goes after --, and " + cmd.Name + "'s before it"
+		if line, ok := c.AfterDashes(); ok {
+			return c.RunAs(mistake.Message, whose, line)
+		}
+		return UsageHint(mistake.Message, whose+".")
+	}
+	return err
+}
+
+// countArgs says what is wrong with how many arguments the command was given.
+func (c *Context) countArgs() error {
+	cmd := c.Command
 	var missing []string
 	for i, a := range cmd.Args {
-		if i >= len(args) && !a.Optional {
-			missing = append(missing, argUsage(a))
+		if i >= len(c.Args) && !a.Optional {
+			wanted := argUsage(a)
+			if len(a.Choices) > 0 {
+				wanted += ": " + oneOf(a.Choices)
+			}
+			missing = append(missing, wanted)
 		}
 	}
 	if len(missing) > 0 {
-		return 0, Usage(cmd.Name + " needs " + strings.Join(missing, " "))
+		return Usage(cmd.Name + " needs " + strings.Join(missing, " "))
 	}
 	variadic := len(cmd.Args) > 0 && cmd.Args[len(cmd.Args)-1].Variadic
-	if !variadic && len(args) > len(cmd.Args) {
-		if cmd.Rest != "" {
-			return 0, UsageHint("put the "+cmd.Rest+" after --", "Run it as: "+c.AfterDashes())
-		}
-		return 0, Usage(fmt.Sprintf(`%s takes no "%s"`, cmd.Name, args[len(cmd.Args)]))
+	if variadic || len(c.Args) <= len(cmd.Args) {
+		return nil
 	}
-	c.Args, c.Typed = args, slices.Clone(args)
+	if cmd.Rest != "" {
+		line, _ := c.AfterDashes()
+		return c.RunAs("put the "+cmd.Rest+" after --", "Run it as", line)
+	}
+	stray, at := len(cmd.Args), slices.Clone(c.Parsed.ArgAt)
+	for n := range c.Parsed.Rest {
+		at = append(at, len(c.argv)-len(c.Parsed.Rest)+n)
+	}
+	return Usage(fmt.Sprintf(`%s takes no "%s"`, cmd.Name, c.Program.sayable(cmd, c.argv)[at[stray]]))
+}
+
+func (p *Program) execute(c *Context, cmd *Command, line Line) (int, error) {
+	if err := p.read(c, cmd, line); err != nil {
+		return 0, err
+	}
+	if c.Parsed.Bool("help") {
+		c.Out(p.commandHelp(cmd, c.Style, c.IO.Columns))
+		return ExitOK, nil
+	}
 	if p.Before != nil {
 		p.Before(c)
 	}
@@ -647,6 +732,19 @@ func (p *Program) firstWords() []string {
 	for _, g := range p.Groups {
 		words = append(words, g.Name)
 	}
+	return append(words, p.aliasesIn("")...)
+}
+
+// aliasesIn is every other name of a command that begins with prefix, without it, where the rest is one word: none that is
+// going or has moved.
+func (p *Program) aliasesIn(prefix string) []string {
+	var words []string
+	for alias := range p.Aliases {
+		word, ok := strings.CutPrefix(alias, prefix)
+		if p.Deprecated[alias] == "" && p.Moved[alias] == "" && ok && !strings.Contains(word, " ") {
+			words = append(words, word)
+		}
+	}
 	return words
 }
 
@@ -657,7 +755,7 @@ func (p *Program) subcommands(group string) []string {
 			words = append(words, strings.Fields(rest)[0])
 		}
 	}
-	return words
+	return append(words, p.aliasesIn(group+" ")...)
 }
 
 // DefaultIO is the process's own streams and environment.

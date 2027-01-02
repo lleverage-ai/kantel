@@ -193,6 +193,7 @@ func snapshots() cli.Section {
 		},
 		{
 			Name: "snapshot take", Summary: "Add a snapshot of a sandbox's disk to its history now", Args: SandboxArg,
+			Meant: cli.StrayFor("snapshot save"),
 			Flags: []cli.Flag{snapshotDescriptionFlag, snapshotLabelFlag, snapshotMemoryFlag},
 			Run: func(c *cli.Context) error {
 				labels, err := Pairs(c.List("label"), "--label")

@@ -29,7 +29,7 @@ const whichToRun = "Which one to use:\n" +
 func lifecycle(verb, summary, details string, flags []cli.Flag, examples []cli.Example,
 	call func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error)) *cli.Command {
 	return &cli.Command{
-		Name: verb, Summary: summary, Args: SandboxArgs, Flags: flags, Details: details, Examples: examples,
+		Name: verb, Summary: summary, Args: SandboxArgs, Flags: flags, Details: details, Examples: examples, Meant: eachByName,
 		Run: func(c *cli.Context) error {
 			if _, err := waits(c); err != nil {
 				return err
@@ -128,7 +128,7 @@ func recoverCommand() *cli.Command {
 
 func deleteCommand() *cli.Command {
 	return &cli.Command{
-		Name: "delete", Summary: "Delete sandboxes for good", Args: SandboxArgs,
+		Name: "delete", Summary: "Delete sandboxes for good", Args: SandboxArgs, Meant: eachByName,
 		Flags:   []cli.Flag{yesFlag("delete it: this can't be undone")},
 		Details: "It erases the sandbox and its automatic snapshots; saved snapshots of it stay.",
 		Examples: []cli.Example{

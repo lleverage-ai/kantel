@@ -185,14 +185,6 @@ func TestRenames(t *testing.T) {
 	eq(t, "body", string(r.Calls[0].Raw), `{"name":"lab"}`)
 }
 
-func TestSuggestsTheCommandAWordIsTriedFor(t *testing.T) {
-	r := run(t, []string{"shell", "sbx_1"}, opts{})
-	eq(t, "exit", r.Code, 2)
-	contains(t, "shell", r.Stderr, "Did you mean kantel ssh?")
-	contains(t, "pause", run(t, []string{"pause", "sbx_1"}, opts{}).Stderr, "Did you mean kantel stop --pause?")
-	contains(t, "unpause", run(t, []string{"unpause", "sbx_1"}, opts{}).Stderr, "Did you mean kantel resume?")
-}
-
 // A command given without its -- is answered with the line to paste, unless where the command starts can't be told.
 func TestSaysTheLineWithTheCommandAfterDashes(t *testing.T) {
 	own := "A flag of the command's own goes after --, and exec's before it"

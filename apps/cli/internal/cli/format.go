@@ -138,14 +138,19 @@ func Timestamp(at int64) string {
 	return time.UnixMilli(at).UTC().Format("2006-01-02 15:04") + " UTC"
 }
 
-var plainWord = regexp.MustCompile(`^[\w@%+=:,./-]+$`)
+// plainWord is one no shell makes anything else of. One that starts with = is a command's path to zsh.
+var plainWord = regexp.MustCompile(`^[\w@%+:,./-][\w@%+=:,./-]*$`)
 
-// ShellQuote is one word for a POSIX shell, quoted only when it needs to be.
+// inQuotes is what a quoted word has for what quotes don't keep: a quote ends them, and fish takes a backslash in them for
+// the start of an escape.
+var inQuotes = strings.NewReplacer("'", `'\''`, `\`, `'\\'`)
+
+// ShellQuote is one word for a POSIX shell, or fish, quoted only when it needs to be.
 func ShellQuote(word string) string {
 	if plainWord.MatchString(word) {
 		return word
 	}
-	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
+	return "'" + inQuotes.Replace(word) + "'"
 }
 
 // CommandFor is the command to give someone that does command to each of refs, as they were typed: each stays the one

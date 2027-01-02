@@ -148,12 +148,21 @@ export type StoredSandbox = Omit<
 	 */
 	readonly envRevision?: number;
 	/**
-	 * The last time a boot let go of the memory its commands ran in, so they were ended though it runs again (a start or
-	 * a restart on the latest base from paused, a move that restarted it): `generation` counts these (absent: 0), and
-	 * `why` is what each command killed so says (`StoredCommand.memoryGeneration`). Written as its new machine is
-	 * published (`boot`), once the host has booted it fresh.
+	 * The last time the memory its commands ran in went, so they were ended though it may run again: a boot let it go (a
+	 * start or a restart on the latest base from paused, a move that restarted it), or its machine ended on its host.
+	 * `generation` counts these (absent: 0), and `why` is what each command killed so says
+	 * (`StoredCommand.memoryGeneration`). Written as its new machine is published (`boot`), once the host has booted it
+	 * fresh, or with the `error` its machine's end puts it in (`reportExit`, `reportGone`).
+	 *
+	 * `settlesAt`, of a machine that ended: until then its host may still say that a command succeeded before that, and
+	 * whoever hasn't been told how one ended leaves it as it is (`endedWithMemory`).
 	 */
-	readonly memoryDropped?: { readonly at: number; readonly generation: number; readonly why: string };
+	readonly memoryDropped?: {
+		readonly at: number;
+		readonly generation: number;
+		readonly why: string;
+		readonly settlesAt?: number;
+	};
 	/**
 	 * A boot from its disk under way that lets go of the memory it was paused with once it has booted fresh: `why`, as
 	 * `memoryDropped.why` becomes when it is published. Only while it is `starting`: a boot that fails leaves the memory

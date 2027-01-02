@@ -556,7 +556,7 @@ func TestHelp(t *testing.T) {
 	eq(t, "unknown", tt.run([]string{"nope"}, opts{}).Code, 2)
 	typo := tt.run([]string{"hots", "list"}, opts{})
 	eq(t, "typo exit", typo.Code, 2)
-	contains(t, "typo", typo.Err, "Did you mean kantel-admin host list?")
+	contains(t, "typo", typo.Err, "Did you mean: kantel-admin host list\n")
 	contains(t, "flag typo", tt.run([]string{"host", "add", "--nmae", "x"}, opts{}).Err, "Did you mean --name?")
 	contains(t, "group", tt.run([]string{"host"}, opts{}).Out, "kantel-admin host: The machines that run sandboxes.")
 }

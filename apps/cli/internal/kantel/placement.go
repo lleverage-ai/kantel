@@ -31,9 +31,9 @@ var placementSteps = map[api.PlacementReason]struct{ why, person, agent string }
 		"No host offers that size or resources. Ask for a smaller size or other resources.",
 	},
 	api.PlacementReasonNoHostEnforcesEgress: {
-		"no host enforces its egress grants",
+		"no host enforces its egress rules",
 		"Its hosts need a newer kantel-host: ask whoever runs them to update it.",
-		"No host that could take it enforces egress grants. Tell the user to upgrade kantel-host.",
+		"No host that could take it enforces egress rules. Tell the user to upgrade kantel-host.",
 	},
 	api.PlacementReasonNoHostForTemplate: {
 		"no host runs its template",

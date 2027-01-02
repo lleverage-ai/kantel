@@ -616,6 +616,7 @@ Ctrl-C stops following; the command carries on. Its output from the start, or it
 
 | Flag | What it does |
 | --- | --- |
+| `-f, --follow` | Go on printing it while the command runs: the default, so this changes nothing |
 | `--no-follow` | Print what there is now and stop |
 | `--tail <n>` | Start from the last n lines of its stdout, and of its stderr (at most 1 MiB of each) |
 
@@ -633,6 +634,7 @@ kantel ps lists a sandbox's commands. As kantel attach does, it prints the outpu
 
 | Flag | What it does |
 | --- | --- |
+| `-f, --follow` | Go on printing it while the command runs: the default, so this changes nothing |
 | `--no-follow` | Print what there is now and stop |
 | `--tail <n>` | Start from the last n lines of its stdout, and of its stderr (at most 1 MiB of each) |
 

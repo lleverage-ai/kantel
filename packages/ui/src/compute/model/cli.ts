@@ -5,6 +5,9 @@ import type { Sandbox } from "./sandbox.ts";
 /** The one line that installs the Kantel CLI (`kantel`), from kantel.dev: it pastes the same into bash, zsh and fish. */
 export const CLI_INSTALL_COMMAND = "curl -fsSL https://kantel.dev/cli.sh | sh";
 
+/** Teaches the coding agents of the project it is run in to use Kantel. It can be run again after an update. */
+export const CLI_AGENT_COMMAND = "kantel agent setup";
+
 /** The hosted gateway, where `kantel login` signs in when it isn't given `--url`. */
 const HOSTED_ORIGIN = "https://app.kantel.dev";
 

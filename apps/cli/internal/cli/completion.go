@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -160,6 +162,11 @@ func (p *Program) completions(c *Context, words []string, current string) []Cand
 	if last := len(cmd.Args) - 1; count > last && last >= 0 && cmd.Args[last].Variadic {
 		count = last
 	}
+	if count < len(cmd.Args) {
+		for _, choice := range cmd.Args[count].Choices {
+			out = append(out, Candidate{Value: choice})
+		}
+	}
 	if count < len(cmd.Args) && p.Complete != nil {
 		c.Parsed = p.GlobalValues(words)
 		out = append(out, p.Complete(c, cmd.Args[count])...)
@@ -228,7 +235,13 @@ func CompletionCommand(p *Program, what string) *Command {
 	return &Command{
 		Name:    "completion",
 		Summary: "The script that completes " + what + " in bash, zsh or fish",
-		Args:    []Arg{{Name: "shell"}},
+		Args:    []Arg{{Name: "shell", Choices: Shells}},
+		Meant: func(c *Context) []Guess {
+			if shell := filepath.Base(c.IO.Env.Get("SHELL")); len(c.Args) == 0 && slices.Contains(Shells, shell) {
+				return c.turned("completion "+shell, Line{})
+			}
+			return nil
+		},
 		Details: strings.Join([]string{
 			"Prints the script that completes " + what + " in your shell. Load it:",
 			fmt.Sprintf("  bash: echo 'source <(%s completion bash)' >> ~/.bashrc", p.Name),
