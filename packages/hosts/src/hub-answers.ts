@@ -5,6 +5,7 @@
  * them through `secrets`, `env`, `bucketSource` and `diskLocate`, naming the host the connection was checked against,
  * never one the host names, so a host is given only its own sandboxes' values and bucket sources, and grants naming it.
  */
+import type { BackendPlaced } from "@kantel/compute";
 import { isKantelError } from "@kantel/contracts";
 import { loggedAs } from "@kantel/contracts/failure-log";
 import { type Connection, send } from "./hub-connections.ts";
@@ -53,10 +54,11 @@ export interface HubAnswersOptions {
 	 */
 	bucketSource?(hostId: string, sandboxId: string, bucketSourceId: string): Promise<HostBucketSource | undefined>;
 	/**
-	 * Whether the sandbox is placed on `hostId` now, and may be sent what is for it (`requirePlaced`): asked by whoever
-	 * holds the host's link elsewhere (`link-holder.ts`), which has no placements to read.
+	 * Whether the sandbox is placed on `hostId` now, as `placed` where that is given, and may be sent what is for it
+	 * (`requirePlaced`): asked by whoever holds the host's link elsewhere (`link-holder.ts`), which has no placements to
+	 * read.
 	 */
-	placedOn?(hostId: string, sandboxId: string): Promise<boolean>;
+	placedOn?(hostId: string, sandboxId: string, placed?: BackendPlaced): Promise<boolean>;
 	/**
 	 * A host's `disk.locate`: where the version is, and a grant to fetch it naming `hostId`. A `KantelError` it throws
 	 * (`not_found`, `not_supported`, `invalid`) is answered with its code and message, anything else `unavailable`.

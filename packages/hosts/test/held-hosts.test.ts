@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostComputeLink } from "../src/compute-link.ts";
 import { createHeldHosts } from "../src/held-hosts.ts";
-import { createPump, type HeldLink } from "../src/held-link.ts";
+import { createPump, type HeldLink, type SentTo } from "../src/held-link.ts";
 import type { HostSocket } from "../src/hub-connections.ts";
 import { createLinkHolder, type LinkHolderOptions } from "../src/link-holder.ts";
 import {
@@ -14,9 +14,10 @@ import {
 	HOST_FEATURES,
 	type HostCapacity,
 	HostMethods,
+	type HostSandbox,
 } from "../src/protocol.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
-import { createMemoryHostStore } from "../src/store.ts";
+import { createMemoryHostStore, type PlacementRecord } from "../src/store.ts";
 import { FakeHost, facts } from "./fake-host.ts";
 import { HeldPlane } from "./held.ts";
 
@@ -436,6 +437,118 @@ describe("a client's stream on the holder", () => {
 		host.connect();
 		await expect(opening).rejects.toThrow("no longer has it");
 		expect(host.calls.slice(before).map(({ method }) => method)).not.toContain(HostMethods.portOpen);
+	});
+});
+
+describe("a client sent to the holder by where its sandbox was placed", () => {
+	const SINK = { data: () => undefined, end: () => undefined };
+	async function sent() {
+		const made = await setup();
+		const { plane, store, service, hostId, host } = made;
+		await service.sandboxes.create({ tier: "microvm", sandboxId: "sbx" });
+		const running = host.sandboxes.get("sbx") as HostSandbox;
+		/** As the control plane's way there says it (`host-ways.ts` on Cloudflare). */
+		const way = async (): Promise<SentTo> => {
+			const moment = plane.hosts.moment();
+			const { createdAt, admission } = (await store.getPlacement("sbx")) as PlacementRecord;
+			const placed = { hostId, createdAt, ...(admission === undefined ? {} : { admission }) };
+			const seat = plane.hosts.seat(hostId, moment);
+			return { placed, ...(seat === undefined ? {} : { seat }) };
+		};
+		const reads = vi.spyOn(store, "getPlacement");
+		const opened = () => host.calls.filter(({ method }) => method === HostMethods.portOpen).length;
+		const welcomed = async (...sandboxes: HostSandbox[]) => {
+			const before = welcomes(host);
+			host.sandboxes.clear();
+			host.connect(sandboxes);
+			await vi.waitFor(() => expect(welcomes(host)).toBeGreaterThan(before));
+			await vi.waitFor(() => expect(plane.hosts.hub.connected(hostId)).toBe(true));
+		};
+		const open = (by?: SentTo) => plane.holder(hostId).openPort("sbx", 22, SINK, by);
+		return { ...made, running, way, reads, opened, welcomed, open };
+	}
+
+	it.each([
+		{ as: "without it", to: undefined },
+		{ as: "with another made under its ID", to: { admission: "adm_next", createdAt: 5 } },
+		{ as: "with it, which has moved", to: { hostId: "host_other" } },
+		{ as: "with it, which was fenced", to: { fenced: 1 } },
+	])("is opened nothing where its host connected again $as before it came", async ({ to }) => {
+		const { store, running, way, opened, welcomed, open } = await sent();
+		const by = await way();
+		if (to !== undefined) await store.updatePlacement("sbx", (latest) => ({ ...latest, ...to }));
+		await welcomed(...(to === undefined ? [] : [{ ...running, ...(to.admission ? { admission: to.admission } : {}) }]));
+		await expect(open(by)).rejects.toThrow("no longer has it");
+		expect(opened()).toBe(0);
+	});
+
+	it("is opened it with nothing asked while its host stays, and asked once where it connected again with it", async () => {
+		const { running, way, reads, opened, welcomed, open } = await sent();
+		const by = await way();
+		expect(by.seat).toBeDefined();
+		reads.mockClear();
+		await open(by);
+		expect([opened(), reads.mock.calls.length]).toEqual([1, 0]);
+		await welcomed(running);
+		reads.mockClear();
+		await open(by);
+		expect([opened(), reads.mock.calls.length]).toEqual([2, 1]);
+		// Sent anew, by what was read since.
+		const again = await way();
+		reads.mockClear();
+		await open(again);
+		expect([opened(), reads.mock.calls.length]).toEqual([3, 0]);
+	});
+
+	it("is asked about again where its host connects again as the control plane answers", async () => {
+		const { store, running, way, reads, opened, welcomed, open } = await sent();
+		const by = await way();
+		await welcomed(running);
+		const { getPlacement } = store;
+		reads.mockImplementationOnce(async (id) => {
+			const before = await getPlacement(id);
+			reads.mockRestore();
+			await welcomed();
+			return before;
+		});
+		await expect(open(by)).rejects.toThrow("no longer has it");
+		expect(opened()).toBe(0);
+	});
+
+	it("is asked about of the control plane there is now, where the one that sent it was reset", async () => {
+		const { plane, start, way, host, hostId, opened, open } = await sent();
+		const by = await way();
+		plane.reset();
+		host.sandboxes.clear();
+		const again = start();
+		await back(again, hostId);
+		await expect(open(by)).rejects.toThrow("no longer has it");
+		expect(opened()).toBe(0);
+	});
+
+	it("names no seat for what was read before its host's hello was taken", async () => {
+		const { plane, hostId, running, welcomed } = await sent();
+		const before = plane.hosts.moment();
+		await welcomed(running);
+		expect(plane.hosts.seat(hostId, before)).toBeUndefined();
+		expect(plane.hosts.seat(hostId, plane.hosts.moment())).toBeDefined();
+	});
+
+	it("is asked about where it was sent by a placement read on no seat", async () => {
+		const { store, way, opened, open } = await sent();
+		const { placed } = await way();
+		await open({ placed });
+		await store.updatePlacement("sbx", (latest) => ({ ...latest, state: "lost" }));
+		await expect(open({ placed })).rejects.toThrow("no longer has it");
+		expect(opened()).toBe(1);
+	});
+
+	it("is opened it as before by a control plane from before it said by what it was sent", async () => {
+		const { running, reads, opened, welcomed, open } = await sent();
+		await welcomed(running);
+		reads.mockClear();
+		await open();
+		expect([opened(), reads.mock.calls.length]).toEqual([1, 0]);
 	});
 });
 

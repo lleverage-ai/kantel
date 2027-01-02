@@ -7,6 +7,7 @@
  */
 import { desktopSocketPath, HOSTS_DESKTOP_PATH, viewerMessage } from "@kantel/hosts/desktop";
 import { createFairBudget } from "@kantel/hosts/fair-budget";
+import type { SentTo } from "@kantel/hosts/held-link";
 import { closeQuietly, type PortSink, type PortStream } from "@kantel/hosts/hub";
 import { openPortWebSocket, type PortWebSocket, PortWebSocketCloseError } from "@kantel/hosts/port-websocket";
 import {
@@ -56,6 +57,8 @@ export interface SocketGrant {
 
 /** A WebSocket to pass through to a sandbox's port. */
 export interface SocketTarget extends SocketGrant {
+	/** By what its client was sent to the object holding the host's link (`HostWay.sent`). */
+	readonly sent?: SentTo;
 	/** Path and query on the port. */
 	readonly path: string;
 	/** The Host it is opened with: an exposed port's public name; absent, `127.0.0.1:{port}` (DevTools wants that). */
@@ -94,6 +97,8 @@ export interface TunnelTarget {
 	readonly sandboxId: string;
 	readonly port: number;
 	readonly grantee?: string;
+	/** As `SocketTarget.sent`. */
+	readonly sent?: SentTo;
 }
 
 /** The client's side of a raw tunnel. */
@@ -162,8 +167,8 @@ export function onMessages(
 }
 
 export interface RelaysOptions {
-	/** Opens a byte stream to a sandbox's port, over its host's connection. */
-	readonly openPort: (sandboxId: string, port: number, sink: PortSink) => Promise<PortStream>;
+	/** Opens a byte stream to a sandbox's port, over its host's connection: `sent` is its target's. */
+	readonly openPort: (sandboxId: string, port: number, sink: PortSink, sent?: SentTo) => Promise<PortStream>;
 	/** What each is held in while it is open, and ended by. */
 	readonly access: Pick<RelayAccess, "track" | "start" | "stop" | "size">;
 	/** What an exposed port's WebSocket is told when opening the port fails because its sandbox isn't running. */
@@ -231,7 +236,7 @@ export function createRelays({ openPort, access, notRunning }: RelaysOptions): R
 			inner = openPortWebSocket(
 				async (sink) => {
 					try {
-						return await openPort(target.sandboxId, target.port, sink);
+						return await openPort(target.sandboxId, target.port, sink, target.sent);
 					} catch (error) {
 						if (target.exposure !== undefined) {
 							const stopped = await notRunning?.(target.sandboxId).catch(() => undefined);
@@ -294,22 +299,27 @@ export function createRelays({ openPort, access, notRunning }: RelaysOptions): R
 				stream?.close();
 			});
 			try {
-				stream = await openPort(target.sandboxId, target.port, {
-					// Never throws into the host's connection: a client that can't take bytes is closed instead.
-					data: (bytes) => {
-						try {
-							client.send(bytes);
-						} catch {
-							closeQuietly(client, 1011, "The tunnel's client is gone");
-							stream?.close();
-						}
+				stream = await openPort(
+					target.sandboxId,
+					target.port,
+					{
+						// Never throws into the host's connection: a client that can't take bytes is closed instead.
+						data: (bytes) => {
+							try {
+								client.send(bytes);
+							} catch {
+								closeQuietly(client, 1011, "The tunnel's client is gone");
+								stream?.close();
+							}
+						},
+						// The host's reason, ended or refused with: cut to fit and never thrown (`closeQuietly`).
+						end: (reason) => {
+							release();
+							closeQuietly(client, 1000, reason);
+						},
 					},
-					// The host's reason, ended or refused with: cut to fit and never thrown (`closeQuietly`).
-					end: (reason) => {
-						release();
-						closeQuietly(client, 1000, reason);
-					},
-				});
+					target.sent,
+				);
 			} catch (error) {
 				release();
 				closeQuietly(client, 1011, error instanceof Error ? error.message : String(error));
