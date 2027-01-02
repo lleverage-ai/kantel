@@ -102,9 +102,9 @@ export interface StackComputeOptions extends GatewaySettings {
 	readonly authenticator: Authenticator;
 	/**
 	 * Who holds which role: an organisation admin who signs in is the compute plane's super-admin, and a member of the
-	 * deployment's organisation may use the stub.
+	 * deployment's organisation may use the stub. With `roleOf`, deleting an account knows the deployment's admins
+	 * whichever organisation a call names.
 	 */
-	/** With `roleOf`, deleting an account knows the deployment's admins whichever organisation a call names. */
 	readonly identity: Pick<IdentityDirectory, "authorize" | "getUser"> & Partial<Pick<IdentityDirectory, "roleOf">>;
 	/**
 	 * The deployment's own organisation: only its admins are super-admins, and only its members may use the stub here.

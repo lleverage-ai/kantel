@@ -17,16 +17,16 @@ export function Spinner({ size = "md", label }: { size?: "sm" | "md"; label?: st
 }
 
 /**
- * A placeholder bar while content loads. Use it where the content's shape is known (a list row, a card's title);
- * use nothing at all for loads under about 300ms.
- */
-/**
  * A placeholder's fill: the active ground, shimmering (kt-shimmer is in base.css). For a placeholder of another shape
  * than a line (an image's frame), with its own size; keeps the `kt-skeleton` hook.
  */
 export const skeletonClass =
 	"kt-skeleton block rounded-xs bg-skeleton animate-[kt-shimmer_var(--kt-duration-shimmer)_ease-in-out_infinite]";
 
+/**
+ * A placeholder bar while content loads. Use it where the content's shape is known (a list row, a card's title);
+ * use nothing at all for loads under about 300ms.
+ */
 export function Skeleton({ width = "100%", lines = 1 }: { width?: string; lines?: number }) {
 	return (
 		<span className="kt-skeleton-group flex w-full flex-col gap-1.5" aria-hidden="true">

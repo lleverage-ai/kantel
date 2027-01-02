@@ -80,8 +80,8 @@ curl -s http://127.0.0.1:58090/v1/whoami -H "authorization: Bearer kts_…"
 
 Codes last 10 minutes and sessions 12 hours, both on Postgres (`identity_otp_codes`, `identity_sessions`). Sign-in and
 sign-out are audited. Beside the identity package's limit of 5 codes per email an hour, the gateway allows 30 sign-in
-requests per client address per 15 minutes (429 past it). Behind a reverse proxy every client shares its address, so
-limit there instead.
+requests per client address per 15 minutes (429 past it), an IPv6 client by its /64. Behind a reverse proxy every client
+has the proxy's address: name the proxy in `KANTEL_TRUSTED_PROXIES`, and the client's is taken from `X-Forwarded-For`.
 
 The gateway sends codes through `KANTEL_SMTP_URL` from `KANTEL_MAIL_FROM`: `smtps://` (TLS from the start),
 `smtp://` (STARTTLS required), or `smtp://…?starttls=off` (in the clear, for a relay on a private network),

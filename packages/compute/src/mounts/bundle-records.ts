@@ -100,10 +100,9 @@ export function createBundles(
 	/**
 	 * Publishes an upload's record with bytes of its own: kept as a fresh generation first, so the record is never without
 	 * them, and removed again unless the record is published. Nothing else ever reads or removes that generation, so no
-	 * other upload or delete, however it interleaves or stalls, can take bytes from a record. Answers whether the record
-	 * was new; when the account had the digest already, the copy goes and that record stays as it was.
+	 * other upload or delete, however it interleaves or stalls, can take bytes from a record. Answers that generation, or
+	 * undefined where the account had the digest already: then the copy goes and that record stays as it was.
 	 */
-	/** Publishes an upload's bytes as `record`, unless the account has the digest already: the generation it kept, if so. */
 	async function publishBundle(staged: StagedBlob, record: StoredBundle): Promise<number | undefined> {
 		if ((await store.bundles.get(record.id)) !== undefined) return undefined;
 		const generation = freshGeneration();

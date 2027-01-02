@@ -258,12 +258,9 @@ export function createMemoryIdentity(options: MemoryIdentityOptions = {}): Ident
 	}
 
 	/**
-	 * The user `identity` signs in as, and whether signing in links them to its subject; undefined when `signIn` would
-	 * refuse it. Malformed identities match no one.
-	 */
-	/**
 	 * Who `identity` is, and how they are linked to it: `false` already, `"subject"` the user's own subject (an invited
-	 * user's first sign-in), `"another"` one more of Kantel's own sign-ins beside the one they have.
+	 * user's first sign-in), `"another"` one more of Kantel's own sign-ins beside the one they have. Undefined
+	 * where it is nobody, or malformed.
 	 */
 	function signInMatch(
 		identity: ExternalIdentity,

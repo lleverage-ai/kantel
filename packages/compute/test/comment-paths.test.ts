@@ -1,4 +1,5 @@
-// Comments name files by hand, and a bare name stops saying which once two folders have one: each is caught here.
+// What goes wrong with comments as code moves. They name files by hand, and a bare name stops saying which once two folders
+// have one; and a declaration that moves leaves its comment behind, over whatever came next.
 import { existsSync, globSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { expect, it } from "vitest";
@@ -27,4 +28,16 @@ it("names one file wherever a comment names one; give its path from src/", () =>
 	);
 	expect(named.length).toBeGreaterThan(200);
 	expect(named.filter(({ file, name }) => !namesOne(name, file)).map(({ at }) => at)).toEqual([]);
+});
+
+it("has no doc comment left over another, in any package or app", () => {
+	const root = resolve(PACKAGE, "../..");
+	const files = globSync("{packages,apps}/*/src/**/*.{ts,tsx}", { cwd: root });
+	expect(files.length).toBeGreaterThan(1000);
+	const stray = files.flatMap((file) =>
+		[...readFileSync(join(root, file), "utf8").matchAll(/\*\/[ \t]*\n[ \t]*\/\*\*/g)].map(
+			({ index, input }) => `${file}:${input.slice(0, index).split("\n").length}`,
+		),
+	);
+	expect(stray).toEqual([]);
 });

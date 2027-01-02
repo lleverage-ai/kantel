@@ -3,8 +3,10 @@
 //
 // Fixed windows, in memory, as each deployment has one count: hosted, one stack object answers every request, by
 // Cloudflare's `CF-Connecting-IP`; self-hosted, one gateway process does. An evicted object or a restarted process starts
-// counting again, which the daily mail cap still bounds. Behind a reverse proxy every client shares the proxy's address,
-// so a deployment there limits at the proxy instead and raises this one.
+// counting again, which the daily mail cap still bounds. Behind a reverse proxy every client has the proxy's address,
+// unless the gateway is told which proxies to take the client's from (self-hosted, `KANTEL_TRUSTED_PROXIES`).
+
+import { formatIpAddress, parseIpAddress } from "@kantel/contracts/ip-address";
 
 export interface AddressLimitOptions {
 	/** Requests one address may make in a window. */
@@ -16,8 +18,19 @@ export interface AddressLimitOptions {
 }
 
 export interface AddressLimit {
-	/** Counts a request from `address`: undefined when it may go ahead, or the seconds until it may. */
+	/**
+	 * Counts a request from `address`: undefined when it may go ahead, or the seconds until it may. An IPv6 address counts
+	 * with every other in its /64, as one client is given at least that many to choose from.
+	 */
 	take(address: string): number | undefined;
+}
+
+/** What an address is counted as: itself, or an IPv6 one's /64. Anything else counts as it is written. */
+function limitedAs(from: string): string {
+	const address = parseIpAddress(from);
+	if (address === undefined) return from;
+	if (address.length === 4) return formatIpAddress(address);
+	return `${formatIpAddress([...address.slice(0, 8), 0, 0, 0, 0, 0, 0, 0, 0])}/64`;
 }
 
 export function createAddressLimit(options: AddressLimitOptions): AddressLimit {
@@ -32,7 +45,8 @@ export function createAddressLimit(options: AddressLimitOptions): AddressLimit {
 	// Insertion order is window-start order: a window is deleted and re-added when it starts again.
 	const windows = new Map<string, { start: number; count: number }>();
 	return {
-		take(address) {
+		take(from) {
+			const address = limitedAs(from);
 			const at = now();
 			let window = windows.get(address);
 			if (window === undefined || at - window.start >= windowMilliseconds) {

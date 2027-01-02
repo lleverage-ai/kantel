@@ -10,10 +10,6 @@ import { Notice, Panel } from "./surface.tsx";
 const codeFrame =
 	"m-0 min-w-0 flex-1 rounded-control border border-border bg-sunken px-2.5 py-2 font-mono text-code leading-normal text-fg select-all whitespace-pre-wrap wrap-anywhere";
 
-/**
- * A command's text inside its field: all of it on screen, wrapping only between words and after a slash (a URL's
- * parts), never inside a token unless one is longer than the line.
- */
 /** A command's field: one frame for every command in the console, an install line or a sandbox's SSH. */
 const commandFrameClass =
 	"flex min-w-0 items-start gap-2 rounded-control border border-border bg-sunken py-1 pr-1 pl-2.5";
@@ -21,6 +17,10 @@ const commandFrameClass =
 /** The shell's "$" before a command, quieter than the command and never copied. */
 const commandPromptClass = "flex-none py-1.5 font-mono text-code leading-normal text-faint select-none";
 
+/**
+ * A command's text inside its field: all of it on screen, wrapping only between words and after a slash (a URL's
+ * parts), never inside a token unless one is longer than the line.
+ */
 const commandTextClass =
 	"m-0 min-w-0 flex-1 py-1.5 font-mono text-code leading-normal text-fg whitespace-pre-wrap wrap-break-word";
 

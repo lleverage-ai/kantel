@@ -22,6 +22,7 @@
  * host agent judges those as it dials (apps/host/internal/egress/destinations.go), which this follows.
  */
 import { KantelError } from "@kantel/contracts";
+import { type IpAddress, type IpRange, inIpRange, parseIpAddress, parseIpRange } from "@kantel/contracts/ip-address";
 import type { ComputeStore } from "./store.ts";
 
 /** The self-hosted gateway's setting: the destinations allowed besides public HTTPS ones (`parseOutboundAllow`). */
@@ -33,59 +34,29 @@ const CHECK_RESOLVE_MS = 3_000;
 const STAGGER_MS = 250;
 const MAX_TRIED = 6;
 
-/** An IP address's bytes: 4 of them, or 16. */
-type Address = readonly number[];
-interface Range {
-	readonly base: Address;
-	readonly bits: number;
-}
+/** IPv4 addresses a network gives out as IPv6 ones (`64:ff9b::/96`, NAT64). */
+const NAT64: IpRange = { base: [0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], bits: 96 };
 
-const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+/** An address as text to its bytes (`parseIpAddress`), a NAT64 one as the IPv4 address it reaches. */
+export function parseAddress(text: string): IpAddress | undefined {
+	const address = parseIpAddress(text);
+	return address !== undefined && inIpRange(address, NAT64) ? address.slice(12) : address;
+}
 
 /**
- * An address as text to its bytes, an IPv4 one inside IPv6 (mapped, `::ffff:a.b.c.d`, or NAT64's `64:ff9b::/96`) as the
- * IPv4 address it reaches. Undefined for anything else, an address with a zone included.
+ * A range as text (`parseIpRange`), a NAT64 one as the IPv4 range it reaches. Undefined for one that begins there and is
+ * wider than all of them: an IPv4 range's length on a NAT64 address, which would allow far more than was meant.
  */
-export function parseAddress(text: string): Address | undefined {
-	const four = IPV4.exec(text);
-	if (four !== null) {
-		const bytes = four.slice(1).map(Number);
-		return bytes.every((byte) => byte <= 255) ? bytes : undefined;
-	}
-	if (!text.includes(":") || !/^[0-9a-f:.]+$/i.test(text)) return undefined;
-	let canonical: string;
-	try {
-		// The URL parser reads every spelling of an IPv6 address, and writes one.
-		canonical = new URL(`http://[${text}]/`).hostname.slice(1, -1);
-	} catch {
-		return undefined;
-	}
-	const [head = "", tail] = canonical.split("::");
-	const words = (part: string) => (part === "" ? [] : part.split(":").map((word) => Number.parseInt(word, 16)));
-	const before = words(head);
-	const after = tail === undefined ? [] : words(tail);
-	const all = [...before, ...new Array<number>(8 - before.length - after.length).fill(0), ...after];
-	const bytes = all.flatMap((word) => [word >> 8, word & 0xff]);
-	return inRange(bytes, MAPPED) || inRange(bytes, NAT64) ? bytes.slice(12) : bytes;
+function parseRange(text: string): IpRange | undefined {
+	const range = parseIpRange(text);
+	if (range === undefined || !inIpRange(range.base, NAT64)) return range;
+	return range.bits < NAT64.bits ? undefined : { base: range.base.slice(12), bits: range.bits - NAT64.bits };
 }
 
-function inRange(address: Address, { base, bits }: Range): boolean {
-	if (address.length !== base.length) return false;
-	for (let index = 0; index * 8 < bits; index++) {
-		const mask = bits - index * 8 >= 8 ? 0xff : (0xff << (8 - (bits - index * 8))) & 0xff;
-		if (((address[index] ?? 0) & mask) !== ((base[index] ?? 0) & mask)) return false;
-	}
-	return true;
-}
-
-const MAPPED: Range = { base: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 0, 0], bits: 96 };
-const NAT64: Range = { base: [0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], bits: 96 };
-
-function range(text: string): Range {
-	const [address = "", bits] = text.split("/");
-	const base = parseAddress(address);
-	if (base === undefined) throw new Error(`${text} is not a range`);
-	return { base, bits: Number(bits) };
+function range(text: string): IpRange {
+	const parsed = parseRange(text);
+	if (parsed === undefined) throw new Error(`${text} is not a range`);
+	return parsed;
 }
 
 /** IPv4 ranges that aren't public unicast (RFC 6890 and its updates). */
@@ -130,37 +101,32 @@ const METADATA = [
 	"fd20:ce::254/128",
 ].map(range);
 
-const isMetadata = (address: Address): boolean => METADATA.some((each) => inRange(address, each));
+const isMetadata = (address: IpAddress): boolean => METADATA.some((each) => inIpRange(address, each));
 
 /**
  * Whether an address is on the public internet: a public unicast one, and no cloud's metadata service. The host's
  * egress proxy judges alike (`public` in destinations.go): test/addresses.json holds both to the same cases.
  */
-export function isPublicAddress(address: Address): boolean {
+export function isPublicAddress(address: IpAddress): boolean {
 	if (isMetadata(address)) return false;
-	if (address.length === 4) return !RESERVED_4.some((each) => inRange(address, each));
+	if (address.length === 4) return !RESERVED_4.some((each) => inIpRange(address, each));
 	// An ISATAP address carries an IPv4 one in its last bytes, under any prefix.
 	const isatap = ((address[8] ?? 0) & 0xfd) === 0 && address[9] === 0 && address[10] === 0x5e && address[11] === 0xfe;
-	return inRange(address, GLOBAL_6) && !isatap && !RESERVED_6.some((each) => inRange(address, each));
+	return inIpRange(address, GLOBAL_6) && !isatap && !RESERVED_6.some((each) => inIpRange(address, each));
 }
 
 /** A destination a deployment allows: a host by its name (`*.` before it, any name under it), or a range. */
 type AllowEntry =
 	| { readonly name: string; readonly under: boolean; readonly port?: number }
-	| { readonly range: Range; readonly port?: number };
+	| { readonly range: IpRange; readonly port?: number };
 export type OutboundAllow = readonly AllowEntry[];
 
 const NAME = /^(?=.{1,253}$)[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?(?:\.[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?)*$/;
 
 function allowEntry(text: string): AllowEntry | undefined {
-	const slash = text.indexOf("/");
-	if (slash >= 0) {
-		const base = parseAddress(text.slice(0, slash));
-		const bits = text.slice(slash + 1);
-		if (base === undefined || !/^\d{1,3}$/.test(bits)) return undefined;
-		// A mapped range is the IPv4 range it maps.
-		const length = text.includes(":") && base.length === 4 ? Number(bits) - 96 : Number(bits);
-		return length >= 0 && length <= base.length * 8 ? { range: { base, bits: length } } : undefined;
+	if (text.includes("/")) {
+		const range = parseRange(text);
+		return range === undefined ? undefined : { range };
 	}
 	const bare = parseAddress(text);
 	if (bare !== undefined) return { range: { base: bare, bits: bare.length * 8 } };
@@ -313,7 +279,7 @@ export function createOutbound(options: OutboundOptions = {}): Outbound {
 			named(hostOf(url), port) ||
 			allow.some(
 				(entry) =>
-					"range" in entry && (entry.port === undefined || entry.port === port) && inRange(address, entry.range),
+					"range" in entry && (entry.port === undefined || entry.port === port) && inIpRange(address, entry.range),
 			) ||
 			(url.protocol === "https:" && isPublicAddress(address))
 		);

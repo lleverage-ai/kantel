@@ -152,10 +152,25 @@ describe("KANTEL_OUTBOUND_ALLOW", () => {
 		expect(await sentTo("*.internal", "http://metadata.internal/")).toEqual([]);
 	});
 
+	it("takes an IPv4 range written as an IPv6 one, mapped or through NAT64, as the range it is", () => {
+		const ten = [{ range: { base: [10, 0, 0, 0], bits: 8 } }];
+		for (const text of ["10.0.0.0/8", "::ffff:10.0.0.0/104", "64:ff9b::10.0.0.0/104"]) {
+			expect(parseOutboundAllow(text), text).toEqual(ten);
+		}
+		expect(parseOutboundAllow("64:ff9b::/96")).toEqual([{ range: { base: [0, 0, 0, 0], bits: 0 } }]);
+		// With the IPv4 range's own length it isn't that range, nor anything anyone meant.
+		for (const text of ["64:ff9b::10.0.0.0/8", "64:ff9b::/95", "::ffff:10.0.0.0/8"]) {
+			expect(() => parseOutboundAllow(text), text).toThrow(/KANTEL_OUTBOUND_ALLOW/);
+		}
+		expect(parseOutboundAllow("fd00::/8")).toEqual([{ range: { base: [0xfd, ...new Array(15).fill(0)], bits: 8 } }]);
+	});
+
 	it("stops on an entry that is none of these", () => {
 		for (const bad of ["http://collector", "10.0.0.0/33", "10.0/8", "10.1", "a b:0", "host:99999", "[::1", "*"]) {
 			expect(() => parseOutboundAllow(bad), bad).toThrow(/KANTEL_OUTBOUND_ALLOW/);
 		}
+		// Octal to some, decimal to others.
+		expect(() => parseOutboundAllow("010.0.0.0/8")).toThrow(/KANTEL_OUTBOUND_ALLOW/);
 		expect(parseOutboundAllow(undefined)).toEqual([]);
 		expect(parseOutboundAllow(" , ")).toEqual([]);
 	});
