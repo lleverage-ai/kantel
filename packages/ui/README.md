@@ -130,7 +130,7 @@ and what it leaves to others. Words, rules and sums are in `.ts` files, apart fr
 | A sandbox's page | `sandboxes/sandbox-page.tsx`, `sandboxes/sandbox-header.tsx`, `sandboxes/sandbox-overview.tsx`, `sandboxes/sandbox-screen.tsx` | `sandboxes/sandbox-view.ts`, `stop-clock.ts` |
 | What can be done to a sandbox | `sandboxes/sandbox-actions.tsx`, `sandboxes/sandbox-dialogs.tsx`, `sandboxes/sandbox-stops.tsx`, `sandboxes/sandbox-controls.tsx`, `sandboxes/sandbox-move.tsx`, `sandboxes/sandbox-rename.tsx` | `sandboxes/sandbox-acting.ts`, `sandboxes/sandbox-fork.ts` |
 | Its ports, SSH, environments and mounts | `sandboxes/sandbox-ports.tsx`, `sandboxes/sandbox-ssh.tsx`, `sandboxes/sandbox-environments.tsx`, `sandboxes/sandbox-mounts.tsx` | `mounts.ts` |
-| Its logs and commands | `sandboxes/sandbox-logs.tsx`, `command-output-view.tsx` | `command-output.ts` |
+| Its logs and commands | `sandboxes/sandbox-logs.tsx`, `sandboxes/run-command.tsx`, `command-output-view.tsx` | `command-output.ts` |
 | Usage and its graphs | `metrics-dialog.tsx`, `usage-metrics.tsx`, `usage-sparkline.tsx` | `live-usage.ts` |
 | Snapshots and their files | `snapshots/snapshots-page.tsx`, `snapshots/saved-snapshots.tsx`, `sandboxes/sandbox-history.tsx`, `snapshots/snapshot-hosts.tsx`, `snapshots/snapshot-files.tsx`, `sandboxes/sandbox-files.tsx` | `snapshots/snapshot-delete.ts` |
 | Egress: the log, rules and grants | `egress/account-egress-page.tsx`, `egress/account-egress-log.tsx`, `egress/egress-policy.tsx`, `egress/egress-settings.tsx`, `egress/egress-page.tsx`, `egress/egress-log.tsx`, `egress/egress-rules-table.tsx`, `grants-section.tsx` | `egress/egress-overview.ts`, `egress/egress-editor.ts`, `egress/egress-filters.ts`, `egress/egress-rules.ts`, `use-egress-log.ts` |

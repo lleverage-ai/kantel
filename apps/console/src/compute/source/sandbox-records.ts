@@ -302,6 +302,7 @@ export function sandboxOf(sandbox: Sandbox, context: Context): UiSandbox {
 					// Its host isn't connected: its state is only the last known, and nothing reaches its machine.
 					...(sandbox.hostReachable === false ? { hostUnreachable: true } : {}),
 					...(sandbox.capabilities.pause ? { pausable: true } : {}),
+					...(sandbox.capabilities.exec ? {} : { noCommands: true }),
 					...baseFieldOf(sandbox),
 					...mountsOf(sandbox, context),
 					...imageOf(sandbox),

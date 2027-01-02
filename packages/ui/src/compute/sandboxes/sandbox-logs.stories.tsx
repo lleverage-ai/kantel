@@ -63,6 +63,58 @@ function Scenario({
 /** Every outcome, closed: running, passed, failed, killed, and one from before Kantel kept who ran it. */
 export const Default: Story = () => <Scenario />;
 
+/** Every outcome on a phone, with Run a command over them. */
+export const RunMobile: Story = () => <Scenario narrow />;
+RunMobile.meta = { width: 390 };
+
+/** One that has just been made: what is run waits for it to be up, and is its first. */
+export const RunFirst: Story = () => (
+	<Scenario
+		sandbox={{ ...API_SERVER, state: "starting" }}
+		change={(source) => ({
+			...source,
+			history: async (id, newer) => {
+				const read = await source.history(id, newer);
+				return {
+					items: read.items.filter((command) => command.by === "Tom Davies" && command.startedAt === FIXTURE_NOW),
+				};
+			},
+			events: async () => ({ items: [] }),
+		})}
+		snapshots={async () => ({ items: [] })}
+	/>
+);
+
+/** Kantel takes its time to start it: Run is busy, and takes no second press. */
+export const RunSlow: Story = () => (
+	<Scenario change={(source) => ({ ...source, runCommand: () => new Promise<never>(() => {}) })} />
+);
+
+/** Its first run is refused: why is said, and what was typed is kept. */
+export const RunRefused: Story = () => (
+	<Scenario
+		change={(source) => {
+			let asked = 0;
+			return {
+				...source,
+				runCommand: (id, command) => {
+					asked += 1;
+					if (asked === 1) return Promise.reject(new Error("The sandbox is running as many commands as it may."));
+					return source.runCommand?.(id, command) as Promise<SandboxCommand>;
+				},
+			};
+		}}
+	/>
+);
+
+/** Its first run gets no answer: it may have started, and the page says so. */
+export const RunUnanswered: Story = () => (
+	<Scenario change={(source) => ({ ...source, runCommand: () => Promise.reject(new TypeError("Failed to fetch")) })} />
+);
+
+/** One that runs no commands, or whose host is away: nothing is offered. */
+export const RunsNone: Story = () => <Scenario sandbox={{ ...API_SERVER, noCommands: true }} />;
+
 /** A running one, open: its output as it comes. */
 export const Running: Story = () => <Scenario open={["cmd_6"]} />;
 

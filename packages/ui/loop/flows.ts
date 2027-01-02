@@ -714,6 +714,75 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a command run from Logs is its newest row at once, open, and the field is ready for the next",
+		story: "compute--sandbox-logs--default",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			await field.fill("echo one");
+			// Two lines are one command, not run until Enter alone.
+			await field.press("Shift+Enter");
+			await field.pressSequentially("echo two");
+			is("the draft", await field.inputValue(), "echo one\necho two");
+			await field.press("Enter");
+			await settles("the field", () => field.inputValue(), "");
+			const row = page.locator("[data-log]").first().locator("button[aria-expanded]");
+			is("the newest row", await row.getAttribute("title"), "echo one\necho two");
+			is("it is open", await row.getAttribute("aria-expanded"), "true");
+			is("focus", await field.evaluate((element) => element === document.activeElement), true);
+			await page.getByText("You ran: echo one").waitFor();
+			await page.getByRole("status").filter({ hasText: "has ended with exit 0" }).waitFor({ state: "attached" });
+			// Pressed rather than entered: focus goes back to the field, as Run has nothing left to press.
+			await field.fill("ls");
+			await page.getByRole("button", { name: "Run", exact: true }).click();
+			await settles("the field", () => field.inputValue(), "");
+			is("focus", await field.evaluate((element) => element === document.activeElement), true);
+			is("its rows", await page.getByRole("button", { name: "ls", exact: true }).count(), 1);
+		},
+	},
+	{
+		name: "a command run while Logs shows events shows all, with it there",
+		story: "compute--sandbox-logs--default",
+		run: async (page) => {
+			await page
+				.getByRole("radio", { name: "Events" })
+				.or(page.getByRole("button", { name: "Events" }))
+				.first()
+				.click();
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			await field.fill("uptime");
+			await field.press("Enter");
+			await page.getByRole("button", { name: "uptime", exact: true }).waitFor();
+		},
+	},
+	{
+		name: "a command that is refused says why, keeps what was typed, and runs when pressed again",
+		story: "compute--sandbox-logs--run-refused",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			await field.fill("make all");
+			await field.press("Enter");
+			await page.getByText("as many commands as it may").waitFor();
+			is("the draft", await field.inputValue(), "make all");
+			await field.press("Enter");
+			await page.getByRole("button", { name: "make all", exact: true }).waitFor();
+			is("the refusal", await page.getByText("as many commands as it may").count(), 0);
+		},
+	},
+	{
+		name: "a command on its way isn't run twice",
+		story: "compute--sandbox-logs--run-slow",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			await field.fill("make all");
+			await field.press("Enter");
+			const button = page.getByRole("button", { name: "Run", exact: true });
+			await settles("busy", () => button.getAttribute("aria-busy"), "true");
+			await field.press("Enter");
+			await button.click({ force: true });
+			is("the draft", await field.inputValue(), "make all");
+		},
+	},
+	{
 		name: "Refresh, and coming back to the tab, read a live folder again and leave the person where they were",
 		story: "compute--sandbox-page--files-changing",
 		run: async (page) => {

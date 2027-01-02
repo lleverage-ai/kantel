@@ -149,6 +149,30 @@ describe("a create whose answer was lost", () => {
 		await expect(source.sandboxes.create({ accountId, kind: "isolate" })).rejects.toThrow(said);
 	});
 
+	it("is answered the command it started when run again, and the next press runs another", async () => {
+		const { source, accountId, lose } = await setup();
+		const { id } = await source.sandboxes.create({ accountId, kind: "isolate" });
+		const run = (command: string) => source.sandboxes.runCommand?.(id, command);
+		const ran = async () => (await source.sandboxes.history(id)).items.map(({ command }) => command).sort();
+		lose();
+		await expect(run("echo one")).rejects.toThrow("Failed to fetch");
+		const again = await run("echo one");
+		expect(await ran()).toEqual(["echo one"]);
+		expect((await run("echo one"))?.id).not.toBe(again?.id);
+		// Another command in between is another's go, and not the lost one's.
+		lose();
+		await expect(run("echo two")).rejects.toThrow("Failed to fetch");
+		await run("echo three");
+		expect(await ran()).toEqual(["echo one", "echo one", "echo three", "echo two"]);
+		const error = {
+			code: "conflict",
+			message: "A call with this Idempotency-Key",
+			details: { idempotencyKey: "held" },
+		};
+		lose(Response.json({ error }, { status: 409 }));
+		await expect(run("echo four")).rejects.toThrow("it may have run. Check the list before you run it again");
+	});
+
 	it("is answered it too where the answer came but can't be read", async () => {
 		const { source, accountId, lose } = await setup();
 		const input = { accountId, name: "lab", kind: "isolate" as const };

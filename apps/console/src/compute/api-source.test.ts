@@ -920,6 +920,11 @@ describe("sandboxes", () => {
 			signal,
 		);
 		expect(end).toMatchObject({ offset: 5, size: 5, truncated: false });
+		// Run from the console: answered as it starts, a row of the history from then on, and left to run.
+		const run = await source.sandboxes.runCommand?.(made.id, "echo from here");
+		expect(run).toMatchObject({ command: "echo from here", state: "running", by: "Ada" });
+		expect((await sdk.getCommand(made.id, run!.id)).id).toBe(run!.id);
+		expect((await source.sandboxes.history(made.id)).items.map(({ id }) => id)).toContain(run!.id);
 		// Stopped: how it ended, and whether it may still run, by what the API says of it now and not by what it printed.
 		const held = await sdk.runCommand(made.id, { command: "sleep 60", detached: true });
 		const killed = expect.objectContaining({ state: "killed", exitCode: 137 });

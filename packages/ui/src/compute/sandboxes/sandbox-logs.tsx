@@ -1,7 +1,8 @@
 // A sandbox's Logs tab: one timeline, newest first, of the commands that ran in it and what happened to it (made,
 // snapshots taken, stopped, short of memory, lost). A command opens in place with its output, followed while it runs. A
 // table on a wide screen, rows on a phone. One that runs has Stop on its row. Follow, on from the start while the sandbox runs, asks every few seconds,
-// while the page is on screen, for the commands started since the newest it has and those it last saw running.
+// while the page is on screen, for the commands started since the newest it has and those it last saw running. Run a
+// command, over them (`run-command.tsx`), starts one, which is then a row like any other, opened.
 
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../primitives/button.tsx";
@@ -31,6 +32,7 @@ import { FOLLOWED_MAX, useFollow } from "../follow.ts";
 import { type HistoryRead, ShowMore, useHistory } from "../history.tsx";
 import { useKeepPlace } from "../keep-place.ts";
 import { messageOf, table, tableFrame } from "../parts.tsx";
+import { RunCommand, runFailure } from "./run-command.tsx";
 import type { SandboxNotice } from "./sandbox-actions.tsx";
 
 export type LogFilter = "all" | "commands" | "events";
@@ -395,6 +397,10 @@ function Outcome({ command, named = false }: { command: SandboxCommand; named?: 
 	return named ? null : <span className="text-faint">0</span>;
 }
 
+/** How a command ended, as it is said aloud. */
+const endedText = ({ command, state, exitCode }: SandboxCommand): string =>
+	state === "exited" && exitCode !== undefined ? `${command} has ended with exit ${exitCode}` : `${command} has ended`;
+
 /** What happened, whole: its reason is what says what to do. */
 function EventText({ entry }: { entry: Extract<LogEntry, { kind: "event" }> }) {
 	const Icon = entry.bad === true ? AlertIcon : EventIcon;
@@ -445,7 +451,7 @@ export function SandboxLogs({
 	narrow = false,
 	initialOpen,
 }: {
-	source: Pick<SandboxesSource, "history" | "events" | "commandOutput" | "stopCommand">;
+	source: Pick<SandboxesSource, "history" | "events" | "commandOutput" | "runCommand" | "stopCommand">;
 	snapshots: Pick<SnapshotsSource, "history">;
 	sandbox: Sandbox;
 	now: number;
@@ -540,7 +546,10 @@ export function SandboxLogs({
 			live={followed.some(({ id }) => id === command.id)}
 			stops={stops.get(command.id) ?? 0}
 			onScreen={shown}
-			onEnded={(ended) => take([ended])}
+			onEnded={(ended) => {
+				take([ended]);
+				if (ranHere.current.has(ended.id)) setSaid(endedText(ended));
+			}}
 		/>
 	);
 	const canStop = source.stopCommand !== undefined && sandbox.state === "running";
@@ -565,6 +574,31 @@ export function SandboxLogs({
 			setStopping((current) => new Set([...current].filter((id) => id !== command.id)));
 		}
 	};
+	/** Those run from here, whose end is said to who can't see it come. */
+	const ranHere = useRef(new Set<string>());
+	const { runCommand } = source;
+	const runsCommands =
+		runCommand !== undefined &&
+		sandbox.noCommands !== true &&
+		(sandbox.state === "starting" || (sandbox.state === "running" && sandbox.unresponsive === undefined)) &&
+		sandbox.hostUnreachable !== true;
+	const run = async (line: string): Promise<boolean> => {
+		setNotice(undefined);
+		try {
+			const command = await runCommand?.(sandbox.id, line);
+			if (command === undefined) return false;
+			ranHere.current.add(command.id);
+			take([command]);
+			// Where it can be seen, whatever was shown.
+			setFilter((current) => (current === "events" ? "all" : current));
+			setOpened((current) => new Set([...(current ?? startsOpen.current ?? []), command.id]));
+			setSaid(`${line} has started`);
+			return true;
+		} catch (caught) {
+			setNotice({ level: "error", text: runFailure(caught) });
+			return false;
+		}
+	};
 	const stopOf = (command: SandboxCommand) =>
 		canStop && !settled(command) ? (
 			<StopCommand command={command} busy={stopping.has(command.id)} onStop={() => void stop(command)} />
@@ -577,6 +611,7 @@ export function SandboxLogs({
 
 	return (
 		<div ref={list} className="flex min-w-0 flex-col gap-3 [overflow-anchor:none]">
+			{runsCommands ? <RunCommand run={run} starting={sandbox.state === "starting"} /> : null}
 			<div className="flex flex-wrap items-center justify-between gap-3">
 				<SegmentedControl label="Show" options={FILTERS} value={filter} onChange={setFilter} />
 				<Switch label="Follow" checked={following} onChange={setFollow} disabled={sandbox.state !== "running"} />
