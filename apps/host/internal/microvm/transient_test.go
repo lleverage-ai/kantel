@@ -3,6 +3,7 @@ package microvm
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -182,6 +183,30 @@ func TestAdoptMappedMemory(t *testing.T) {
 	}
 }
 
+// Spooled memory is deleted only where nothing is known to link to it: with a sandbox's link that can't be read, none is.
+func TestSpooledMemoryIsntDeletedOnDoubt(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads what nobody may")
+	}
+	root, spool := t.TempDir(), t.TempDir()
+	m := &Manager{cfg: Config{Root: root, SpoolDir: spool}, log: slog.New(slog.DiscardHandler), sandboxes: map[string]*sandbox{}}
+	m.spool = newSpool(spool, 1<<30, m.log)
+	vm := filepath.Join(root, "sandboxes", "sbx_paused", "vm")
+	paused := filepath.Join(spool, "paused.mem")
+	if err := errors.Join(os.MkdirAll(vm, 0o700), os.WriteFile(paused, []byte("mem"), 0o600), os.Symlink(paused, filepath.Join(vm, "mem")), os.Chmod(vm, 0)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(vm, 0o700) })
+	m.adoptMappedMemory()
+	present(t, paused)
+	// Read again, and then gone.
+	if err := errors.Join(os.Chmod(vm, 0o700), os.Remove(filepath.Join(vm, "mem"))); err != nil {
+		t.Fatal(err)
+	}
+	m.adoptMappedMemory()
+	absent(t, paused)
+}
+
 // A live fork's own snapshot is in no history: a stopped source forks from its newest other one. One a previous run
 // left (its fork cut short, perhaps after taking its disk) is deleted when the host starts; the others stay.
 func TestTransientSnapshots(t *testing.T) {
@@ -209,7 +234,7 @@ func TestTransientSnapshots(t *testing.T) {
 	if _, err := m.readSnapshot("snap_fork"); err != nil {
 		t.Fatal(err)
 	}
-	m.reapTransientSnapshots()
+	m.reapTransientSnapshots(leftOn(t, m).snapshots)
 	if _, err := os.Stat(filepath.Join(root, "snapshots", "snap_fork")); !os.IsNotExist(err) {
 		t.Fatalf("a live fork's leftover snapshot is still there: %v", err)
 	}

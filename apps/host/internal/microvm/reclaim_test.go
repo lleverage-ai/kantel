@@ -155,7 +155,7 @@ func TestReapUnpublished(t *testing.T) {
 	write(filepath.Join(root, "snapshots", "snap_file"), nil)
 	odd := mkdir(filepath.Join(root, "snapshots", "not.an.id"))
 
-	m.reapUnpublished()
+	m.reapUnpublished(leftOn(t, m))
 
 	absent(t, filepath.Join(root, "sandboxes", "sbx_copied"))
 	present(t, filepath.Join(torn, "meta.json"))

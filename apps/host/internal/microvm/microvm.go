@@ -175,17 +175,21 @@ func New(cfg Config) (*Manager, error) {
 		_ = os.RemoveAll(dir)
 	}
 	_ = os.Remove(filepath.Join(cfg.Root, "pool"))
-	// Before anything reads them: disk copies the previous run left with no record (a crash, or a full disk).
-	m.reapUnpublished()
-	if err := m.adopt(); err != nil {
+	left, err := m.findLeftovers()
+	if err != nil {
 		return nil, err
 	}
+	// Waited for only once the rest is done (below): a guest that doesn't answer holds up no sandbox's taking over.
+	unreadGone := m.endUnread(left)
+	m.adopt(left.sandboxes)
+	// Disk copies the previous run left with no record (a crash, or a full disk).
+	m.reapUnpublished(left)
 	// After adopt, which takes the running sandboxes' network slots: a build's or an unfinished create's is freed only if
 	// no sandbox has it.
 	m.reapInterruptedBuilds()
-	m.reapInterruptedCreates()
+	m.reapInterruptedCreates(left.sandboxes)
 	// After adopt: a fork it found running has its disk already, and keeps the memory it has mapped.
-	m.reapTransientSnapshots()
+	m.reapTransientSnapshots(left.snapshots)
 	m.adoptMappedMemory()
 	if err := m.PinBases(); err != nil {
 		// Retried before each image update and prune, which wait for it.
@@ -194,11 +198,6 @@ func New(cfg Config) (*Manager, error) {
 	// A template from before its base was recorded is on a version now it is pinned: its report is that version's.
 	for _, size := range cfg.Sizes {
 		m.loadGuest(filepath.Join(cfg.Root, "templates", size.Name))
-	}
-	if m.shared != nil && cfg.Budget == nil {
-		// Made now, on disk, so the first create restores one rather than booting: they cost disk, not memory. With a
-		// budget, once it can say what is free (PrepareTemplates).
-		m.PrepareTemplates()
 	}
 	// Memory files a previous run spooled and hadn't yet moved to disk.
 	m.spool.adopt(spoolLinks(cfg.Root))
@@ -210,6 +209,13 @@ func New(cfg Config) (*Manager, error) {
 	// And of saved snapshots.
 	m.mapOldSnapshots()
 	m.wakeAllAdopted()
+	// From here slots and memory are given to others.
+	unreadGone()
+	if m.shared != nil && cfg.Budget == nil {
+		// Made now, on disk, so the first create restores one rather than booting: they cost disk, not memory. With a
+		// budget, once it can say what is free (PrepareTemplates).
+		m.PrepareTemplates()
+	}
 	return m, nil
 }
 

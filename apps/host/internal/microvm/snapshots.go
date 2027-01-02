@@ -78,19 +78,25 @@ func (m *Manager) readSnapshot(id string) (snapshotMeta, error) {
 	if !validID(id) {
 		return snapshotMeta{}, &proto.Error{Code: proto.ErrInvalid, Message: "bad snapshot ID"}
 	}
-	raw, err := os.ReadFile(filepath.Join(m.snapshotDir(id), "meta.json"))
+	out, err := readSnapshotRecord(m.snapshotDir(id))
 	if errors.Is(err, fs.ErrNotExist) {
 		return snapshotMeta{}, proto.NoSnapshotError(id)
-	}
-	var out snapshotMeta
-	if err == nil {
-		err = json.Unmarshal(raw, &out)
 	}
 	if err != nil {
 		// Never not_found, which Kantel takes as proof that its bytes are gone.
 		return snapshotMeta{}, fmt.Errorf("the record of snapshot %s can't be read: %w", id, err)
 	}
 	return out, nil
+}
+
+// readSnapshotRecord is readRecord for a snapshot's directory.
+func readSnapshotRecord(dir string) (snapshotMeta, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	if err != nil {
+		return snapshotMeta{}, err
+	}
+	var out snapshotMeta
+	return out, json.Unmarshal(raw, &out)
 }
 
 // SaveSnapshot keeps a sandbox's current state under a name, until it is deleted: live for a running sandbox, from its
