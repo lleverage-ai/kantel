@@ -321,8 +321,10 @@ export function Sparkline({
 	/** What it shows, for assistive tech: "CPU over the last hour, peak 82%". */
 	label: string;
 	tone?: LineTone;
-	/** `sm`, a row's: 64 by 16. `lg`, a sandbox page's: as wide as its column, 28 high. */
-	/** xs: under a phone row's state, a short line so the row's words keep the width. */
+	/**
+	 * `sm`, a row's: 64 by 16. `lg`, a sandbox page's: as wide as its column, 28 high. `xs`, under a phone row's state: a
+	 * short line, so the row's words keep the width.
+	 */
 	size?: "xs" | "sm" | "lg";
 	/** How many values fill it, so a line still filling ends at the right. Default: as many as there are. */
 	slots?: number;
@@ -553,7 +555,6 @@ export function CodeWell({ label, className = "", children }: { label: string; c
 	);
 }
 
-/** A heading over a section of a page, with its own actions on the right. */
 /**
  * A label and its value side by side, in a `<dl>`: a phone card's facts, each named, two or so to a line rather than
  * a row per fact. The value is a weight heavier than its label, so the pairs don't read as one run of grey.
@@ -614,6 +615,7 @@ export function FoldSection({
 	);
 }
 
+/** A heading over a section of a page, with its own actions on the right. */
 export function SectionHeading({ title, actions, id }: { title: ReactNode; actions?: ReactNode; id?: string }) {
 	return (
 		<div className="flex min-w-0 flex-wrap items-center justify-between gap-2">

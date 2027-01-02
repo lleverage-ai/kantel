@@ -103,6 +103,6 @@ and prints `KANTEL_URL=…` and `KANTEL_API_KEY=ksk_…` (`KANTEL_COMPUTE_BOOTST
 (`apps/cli`) and its MCP server work against it:
 
 ```sh
-kantel login --url http://127.0.0.1:58190 --key ksk_…
+printf %s "$KANTEL_API_KEY" | kantel login --key-stdin --url http://127.0.0.1:58190
 kantel new
 ```

@@ -485,10 +485,6 @@ export function createMemoryBrowser(options: MemoryBrowserOptions = {}): Browser
 		return grants.get(stored.session.grantId)!.grant;
 	}
 
-	/**
-	 * Audits a page off the grant's sites as `browser.site.refused`, naming only the host (a URL may hold a token), and
-	 * returns the `refused` error to throw.
-	 */
 	/** A URL's host only (a whole URL may hold a token), or `""`. */
 	function hostOf(url: string): string {
 		try {
@@ -498,6 +494,10 @@ export function createMemoryBrowser(options: MemoryBrowserOptions = {}): Browser
 		}
 	}
 
+	/**
+	 * Audits a page off the grant's sites as `browser.site.refused`, naming only the host (a URL may hold a token), and
+	 * returns the `refused` error to throw.
+	 */
 	async function refuseSite(
 		ctx: CallContext,
 		stored: StoredSession,

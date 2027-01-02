@@ -52,12 +52,12 @@ export interface MountsDeps {
 	readonly sandboxStillFor: SandboxAccess["sandboxStillFor"];
 	/** The sandbox, as just read, once its queued work ends, refused (`conflict`) unless it is running. */
 	readonly requireRunning: (principal: Principal, read: StoredSandbox) => Promise<StoredSandbox>;
-	/** Does `work` once for the call's `Idempotency-Key` and request, answering a retry the first answer (`idempotency.ts`). */
 	/**
 	 * Whether an account still takes new records: it exists, and no account deletion holds it (`holdAccount` in the
 	 * service). An upload asks once its bundle is published, so one that overlaps a deletion is found or refused.
 	 */
 	readonly accountOpen: (accountId: string) => Promise<boolean>;
+	/** Does `work` once for the call's `Idempotency-Key` and request, answering a retry the first answer (`idempotency.ts`). */
 	readonly once: <T>(
 		principal: Principal,
 		operation: string,
