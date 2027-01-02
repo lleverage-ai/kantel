@@ -174,6 +174,7 @@ export function FormField({
 	id,
 	label,
 	hint,
+	hintAction,
 	error,
 	htmlFor,
 	extra,
@@ -185,6 +186,8 @@ export function FormField({
 	id: string;
 	label: ReactNode;
 	hint?: ReactNode;
+	/** A button beside the help. It is no part of it, so the control's description doesn't read it out. */
+	hintAction?: ReactNode;
 	error?: ReactNode;
 	htmlFor?: string | undefined;
 	extra?: ReactNode;
@@ -206,16 +209,25 @@ export function FormField({
 				{label}
 			</label>
 		);
+	const help =
+		hint === undefined ? null : (
+			<p id={`${id}-hint`} className={`kt-form-field-hint ${fieldNote} text-faint`}>
+				{hint}
+			</p>
+		);
 	const note =
 		error !== undefined ? (
 			<p id={`${id}-error`} className={`kt-form-field-error ${fieldNote} text-status-error`}>
 				{error}
 			</p>
-		) : hint !== undefined ? (
-			<p id={`${id}-hint`} className={`kt-form-field-hint ${fieldNote} text-faint`}>
-				{hint}
-			</p>
-		) : null;
+		) : hintAction !== undefined ? (
+			<div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+				{help}
+				{hintAction}
+			</div>
+		) : (
+			help
+		);
 	const control =
 		htmlFor === undefined ? (
 			// biome-ignore lint/a11y/useSemanticElements: a group of controls inside a form that may have its own fieldset.
