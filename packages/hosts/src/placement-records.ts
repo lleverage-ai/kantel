@@ -1,6 +1,6 @@
 /**
- * The registry's records as they are read for a call (`not_found` without one), and a placement as its host reports it:
- * what a report changes of one, and nothing else, is decided here.
+ * The registry's records as a call reads them (`not_found` where there is none), and what a host's report changes of a
+ * placement, which is decided here and nowhere else.
  */
 import { type BackendPlaced, goneFromHost } from "@kantel/compute";
 import { type Clock, KantelError } from "@kantel/contracts";
@@ -8,15 +8,16 @@ import type { HostSandbox } from "./protocol.ts";
 import { hostSizeNamed } from "./scheduler.ts";
 import { BOOKING_STATES, type HostRecord, type HostStore, type PlacementRecord, type SaidOn } from "./store.ts";
 
-/** States that hold the sandbox's vCPUs and memory on its host; a stopped one holds only its disk. */
+/** The states in which a sandbox holds vCPUs and memory on its host. A stopped one holds only its disk. */
 export const LIVE = new Set(BOOKING_STATES);
 
 /**
- * A placement as its host reports it, however the report comes (a create's or fork's answer, an event, a hello, a
- * call's result): its state, and the size the host made where that isn't the one placement chose (a memory snapshot
- * restores as its own size, another name for the same vCPUs and memory, whose disk may differ), resolved by the
- * host's own sizes or a custom size's name, so its resources are what the host made. The one place a report changes
- * a placement.
+ * A placement as its host reports it now, however the report came: a create's or fork's answer, an event, a hello or a
+ * call's result. This is the one place where a report changes a placement.
+ *
+ * The state changes, and so does the size where the host made another than placement chose. A memory snapshot is
+ * restored at its own size, which may be another name for the same vCPUs and memory, with another disk. The name is
+ * looked up among the host's own sizes and custom ones, so that the placement counts the resources the host gave.
  */
 export const asReported = (
 	placement: PlacementRecord,
@@ -43,22 +44,26 @@ export const asReported = (
 };
 
 /**
- * Whether what a host says of a sandbox is of the one `placement` had made: not where it names another
- * (`HOST_FEATURES.admissions`), which an earlier attempt under the same ID made.
+ * Whether what a host says of a sandbox is about the one that `placement` had made. A host with
+ * `HOST_FEATURES.admissions` says which admission it made the sandbox for. Where that is another than the placement's,
+ * an earlier attempt made it under the same ID.
  */
 export const madeFor = (placement: PlacementRecord, sandbox: { readonly admission?: unknown }): boolean =>
 	typeof sandbox.admission !== "string" ||
 	placement.admission === undefined ||
 	sandbox.admission === placement.admission;
 
-/** Whether a placement is still the one read as `read`: on that host, by the name it was admitted with, and then. */
+/**
+ * Whether a placement is still the one that was read as `read`: on the same host, made at the same time and under the
+ * same admission. A sandbox that has moved or been made again since has another.
+ */
 export const samePlacement = (latest: PlacementRecord, read: BackendPlaced): boolean =>
 	latest.hostId === read.hostId && latest.createdAt === read.createdAt && latest.admission === read.admission;
 
 /**
- * What a call to a sandbox's host is made for: its placement as the caller read it, or, from one that has read no more,
- * the host alone. `waited`: the caller has waited for something since (the rest of a file, its reader), so the sandbox may
- * have moved, been made again or been lost meanwhile.
+ * Which placement a call to a sandbox's host is for: `placed`, as the caller read it, or `hostId` alone from a caller
+ * that has read no more than that. `waited` says that the caller has waited for something since then, such as the rest
+ * of a file or its reader. The sandbox may have moved, been made again or been lost meanwhile.
  */
 export interface SandboxAt {
 	readonly hostId?: string;
@@ -67,9 +72,12 @@ export interface SandboxAt {
 }
 
 /**
- * Refuses what is to be sent of a sandbox to the host `at` names, unless its placement as it is now (`latest`) is the one
- * it is sent for: there, by that admission, neither lost there nor held by a lost host's fence. `asks`: one that only asks
- * whether the host has it, which a lost one's is asked too. The one rule for whatever is sent of a placed sandbox.
+ * Refuses to send something to a sandbox's host unless the sandbox is still placed as `at` says. Its placement now
+ * (`latest`) must be on that host, under that admission, and neither lost there nor held by a lost host's fence.
+ * Otherwise a call could reach a sandbox made since under the same ID, or a copy that is only there to be deleted.
+ *
+ * `asks` is for a call that only asks whether the host has the sandbox, which may be asked of a lost one too. This is
+ * the one rule for everything sent to a placed sandbox.
  */
 export function requirePlaced(
 	latest: PlacementRecord | undefined,
@@ -86,13 +94,19 @@ export function requirePlaced(
 	if (!asks && !isPlaced(latest, latest)) throw goneFromHost();
 }
 
-/** Whether a placement is on a host that has the sandbox, as far as is known: neither lost there nor held by a fence. */
+/**
+ * Whether, as far as is known, `hostId` has the sandbox of a placement: placed there, and neither lost nor held by a
+ * fence.
+ */
 export const isPlaced = (
 	placement: Pick<PlacementRecord, "hostId" | "state" | "fenced">,
 	{ hostId }: { readonly hostId: string },
 ): boolean => placement.hostId === hostId && placement.state !== "lost" && placement.fenced === undefined;
 
-/** The connection a host is on as it is asked, for its answer to be said on. `known` is its record, just read. */
+/**
+ * Reads which connection a host is on as it is asked something, so that its answer counts only while that is its last
+ * (`SaidOn`). `known` is the host's record where the caller has just read it.
+ */
 export type SpokenOn = (hostId: string, known?: HostRecord) => Promise<SaidOn>;
 
 export interface PlacementRecordsOptions {
@@ -103,18 +117,27 @@ export interface PlacementRecordsOptions {
 export interface PlacementRecords {
 	hostOf(hostId: string): Promise<HostRecord>;
 	placementOf(sandboxId: string): Promise<PlacementRecord>;
-	/** A sandbox's placement, as `sendsBy` takes it: what its host says in a hello from then on is known to be newer. */
+	/**
+	 * A sandbox's placement. When it was read is remembered (`readAt`), so that `sendsBy` can tell whether its host has
+	 * said hello since.
+	 */
 	placement(sandboxId: string): Promise<PlacementRecord | undefined>;
-	/** A moment among the hellos hosts are welcomed for here, for `sendsBy`. */
+	/**
+	 * How many hellos hosts have been welcomed for here so far. `sendsBy` takes it as `since`, to tell whether a host
+	 * has said another one after it.
+	 */
 	moment(): number;
-	/** When `read` was read (`placement`): never, of a record read any other way. */
+	/** The `moment` at which `placement` read `read`. Undefined for a record that was read any other way. */
 	readAt(read: object): number | undefined;
+	/** Counts a hello that a host has been welcomed for here. */
 	hostWelcomed(hostId: string): void;
 	/**
-	 * `HostCallOptions.onSend` for what is sent of a sandbox to a host: has `stands` refuse it by the placement as it is
-	 * then, read right before the send. That is read only where it may have changed since its caller read it, or decided
-	 * on it: where the call waited for its host to be back, or that was welcomed here `since`; and wherever the caller
-	 * itself `waited`, as a move, or a sandbox made again, changes it while its host stays connected.
+	 * Makes the `HostCallOptions.onSend` of something sent to a sandbox's host. Right before each send, it has `stands`
+	 * refuse the send by the placement as it is then.
+	 *
+	 * The placement is read for that only where it may have changed since the caller read it. That is so where the call
+	 * waited for its host to be back, where the host has been welcomed here after `since`, and where the caller itself
+	 * `waited`: a sandbox can move, or be made again, while its host stays connected.
 	 */
 	sendsBy(
 		sent: { readonly sandboxId: string; readonly hostId: string; readonly since: number; readonly waited?: boolean },
@@ -140,8 +163,9 @@ export interface PlacementRecords {
 		},
 	): Promise<boolean>;
 	/**
-	 * Writes what a sandbox's placement `becomes`, with what its host answered of it, judged on the placement as it is in
-	 * that write: undefined where it becomes nothing, or there is none.
+	 * Writes what a sandbox's placement becomes, along with what its host answered of it (`sandbox`). `becomes` is
+	 * given the placement as it is in that same write, and answers undefined to leave it. Resolves to what was written,
+	 * or undefined where nothing was.
 	 */
 	settle(
 		sandboxId: string,
@@ -160,9 +184,10 @@ export function createPlacementRecords(options: PlacementRecordsOptions): Placem
 		return host;
 	};
 
-	/** How many times a host here was welcomed, and which of those was each host's last. */
+	/** How many hellos hosts have been welcomed for here, and what that count was at each host's last one. */
 	let welcomes = 0;
 	const welcomed = new Map<string, number>();
+	/** What `welcomes` was when each placement was read. */
 	const reads = new WeakMap<object, number>();
 
 	const placement = async (sandboxId: string): Promise<PlacementRecord | undefined> => {
@@ -182,7 +207,8 @@ export function createPlacementRecords(options: PlacementRecordsOptions): Placem
 		const { sandboxId, hostId, since } = sent;
 		const heardSince = (at: number) => (welcomed.get(hostId) ?? 0) > at;
 		if (!waited && sent.waited !== true && !heardSince(since)) return;
-		// Again where the host says hello as it is read: what is sent then goes to a host that has said otherwise since.
+		// The placement is read again where the host says hello during the read. What is sent then goes to a host that
+		// may have said something newer than what was read.
 		for (let at = -1; at < 0 || heardSince(at); ) {
 			at = welcomes;
 			stands(await store.getPlacement(sandboxId));
@@ -190,12 +216,15 @@ export function createPlacementRecords(options: PlacementRecordsOptions): Placem
 	};
 
 	/**
-	 * A host's report of a sandbox (an event, its hello, a call's answer), applied to its placement as it is now, never to
-	 * the one read before: only while it is still that placement (`samePlacement`), and of the tier reported (`tier`, or
-	 * the one read for a report that doesn't say), so a report read before an upgrade's handover can't write back the
-	 * isolate, its host or its upgrade, and one of an earlier attempt's machine never touches a later one's. Nor is it
-	 * taken of one a lost host's fence holds, or from a connection (`on`) its host has said hello since on another: what
-	 * it said there is newer. Only its state and size change. Answers whether it was taken.
+	 * Applies a host's report of a sandbox (an event, its hello, a call's answer) to its placement as it is now, never
+	 * to the one read before. Answers whether it was taken.
+	 *
+	 * The placement must still be the same one (`samePlacement`), and of the tier reported: `tier`, which is the one
+	 * read where the report doesn't say. A report read before an upgrade's handover can't then write back the isolate,
+	 * its host or its upgrade, and one about an earlier attempt's machine never touches a later one's.
+	 *
+	 * Nothing is taken of a sandbox that a lost host's fence holds, or from a connection (`on`) once its host has said
+	 * hello on another, as what it says there is newer. Only the placement's state and size change.
 	 */
 	const applyReport = async (
 		read: PlacementRecord,

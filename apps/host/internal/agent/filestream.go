@@ -176,8 +176,11 @@ var _ net.Conn = (*fileConn)(nil)
 // file's size once it is open, a write {} once its stream takes frames. The transfer outlives the call, so it runs on
 // the session's context; start, called once the call is answered, runs it, so neither the bytes nor the stream.close
 // that ends it come before the answer. When it ends, the stream goes from the session's and a stream.close says how
-// it went, unless Kantel closed the stream itself.
-func (s *session) openFile(ctx context.Context, raw json.RawMessage) (any, func(), error) {
+// it went, unless Kantel closed the stream itself. Kantel closing it while it is opened (o) ends that too, as a guest
+// that doesn't answer would otherwise hold it for as long as the session lasts.
+func (s *session) openFile(ctx context.Context, o *opening, raw json.RawMessage) (any, func(), error) {
+	defer o.cancel()
+	defer s.endOpening(o)
 	var p proto.FileOpenParams
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, nil, invalid("bad sandbox.files.open: %v", err)
@@ -196,6 +199,9 @@ func (s *session) openFile(ctx context.Context, raw json.RawMessage) (any, func(
 	}
 	fp := proto.FileParams{SandboxID: p.SandboxID, Path: p.Path, Mode: p.Mode, IfAbsent: p.IfAbsent}
 	tctx, cancel := context.WithCancel(ctx)
+	// Of its own, so the transfer goes on past the opening, and ended with it where that is given up on.
+	stop := context.AfterFunc(o.ctx, cancel)
+	defer stop()
 	conn := &fileConn{cancel: cancel}
 	var result any
 	var transfer func() (int64, error)
@@ -225,6 +231,11 @@ func (s *session) openFile(ctx context.Context, raw json.RawMessage) (any, func(
 		finish = func() { _ = pr.CloseWithError(errors.New("the file stream has ended")) }
 	}
 	st := s.addStream(p.Stream, conn)
+	if !s.endOpening(o) {
+		s.endStream(st)
+		finish()
+		return nil, nil, errOpeningGivenUp
+	}
 	start := func() {
 		go func() {
 			n, err := transfer()

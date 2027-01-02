@@ -1,8 +1,9 @@
 // Cross-site writes and cookies on the self-hosted gateway (TASK-4842), over a real socket. A sandbox's exposed port
 // lives under KANTEL_COMPUTE_PORTS_DOMAIN; on a domain that isn't on the Public Suffix List, its page can be the same
 // site as the console, so SameSite stops nothing. These show what does: a cookie alone is never a Kantel session,
-// whatever its name, the console's session needs the key only its own page has beside its cookie, and a write that carries no bearer must come from the console's own origin. Bearer calls (the CLI, the SDK, MCP)
-// pass unchanged, and the console's own sign-in, device approval and sandbox actions still work.
+// whatever its name, the console's session needs the key only its own page has beside its cookie, and a write that
+// carries no bearer must come from the console's own origin. Bearer calls (the CLI, the SDK, MCP) pass unchanged, and
+// the console's own sign-in, device approval and sandbox actions still work.
 
 import { SESSION_COOKIE_PATH, SESSION_KEY_HEADER } from "@kantel/contracts";
 import { createAuthenticator } from "@kantel/identity/authenticator";

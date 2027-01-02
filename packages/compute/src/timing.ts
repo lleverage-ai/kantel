@@ -7,7 +7,7 @@
  *
  * Unsampled fast successful requests allocate no log string and perform only numeric checks.
  */
-// biome-ignore lint/correctness/noNodejsModules: node:async_hooks (AsyncLocalStorage) is provided by Node, Bun and Cloudflare Workers with nodejs_compat.
+// biome-ignore lint/correctness/noNodejsModules: Node, Bun and Workers (nodejs_compat) have AsyncLocalStorage.
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { SqlDriver, SqlRow, SqlStatement, SqlValue } from "@kantel/sql";
 

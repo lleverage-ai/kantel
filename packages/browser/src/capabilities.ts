@@ -2,9 +2,9 @@
  * The browser as capabilities, so a session's model (or a code-mode script) drives a brokered browser through the one
  * capability registry: `browser.request`, `browser.open`, `browser.act`, `browser.screenshot` and `browser.close` (a Pi
  * host shows them as `browser_open` and so on), and `browser.run`, a whole goal handed to the browser's fast loop
- * (Reflex's goal mode), offered only where a project has goal mode on (`browserRunCapability`). Each call runs as the invoking agent, so the broker's own rules apply:
- * the agent never names a context, opens only under its own session's grants, and sees only pages on the grant's
- * sites. Portable: no storage and no Node APIs.
+ * (Reflex's goal mode), offered only where a project has goal mode on (`browserRunCapability`). Each call runs as the
+ * invoking agent, so the broker's own rules apply: the agent never names a context, opens only under its own session's
+ * grants, and sees only pages on the grant's sites. Portable: no storage and no Node APIs.
  */
 import {
 	type Browser,

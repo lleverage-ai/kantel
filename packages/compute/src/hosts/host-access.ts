@@ -67,8 +67,9 @@ export function createHostAccess(options: HostAccessOptions): HostAccess {
 
 	/**
 	 * The host `ref` (an ID or a name) names, for a sandbox of `accountId` to be pinned to (or, with `revoked`, for its
-	 * sandboxes to be listed by): one of the account's own hosts, or for a super-admin a shared one. Another account's host, and for anyone else a shared host, is `not_found`,
-	 * as `accountHostFor` answers, so a host's existence isn't given away.
+	 * sandboxes to be listed by): one of the account's own hosts, or for a super-admin a shared one. Another account's
+	 * host, and for anyone else a shared host, is `not_found`, as `accountHostFor` answers, so a host's existence isn't
+	 * given away.
 	 */
 	function pinnableHost(
 		principal: Principal,

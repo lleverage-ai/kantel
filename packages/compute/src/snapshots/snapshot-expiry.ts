@@ -5,17 +5,17 @@
  * gone; each move a compare-and-set on the record (`update`, which the SQL store writes only over the version it read):
  *
  * - `markExpiring` marks only a ready automatic snapshot past its `expiresAt`, on a host that keeps a saved snapshot's
- *   own copy (`keepsCopies`, `snapshot-keep`), whose ref no other record has, and that nothing depends on as it looks. On such a host nothing newly shares a
- *   ref (only a save on a host without `snapshot.keep` does), so expiry never touches bytes another record names. A
- *   host without it prunes its automatic snapshots itself, as before.
+ *   own copy (`keepsCopies`, `snapshot-keep`), whose ref no other record has, and that nothing depends on as it looks.
+ *   On such a host nothing newly shares a ref (only a save on a host without `snapshot.keep` does), so expiry never
+ *   touches bytes another record names. A host without it prunes its automatic snapshots itself, as before.
  * - `settleMarked` is the only way from a mark to settling: by the mark's owner (or another process once the mark
  *   is past `RETIRE_LEASE_MS`, taking it over with a new token, `takeOver`), after reading what depends on the snapshot
  *   (`snapshotDependents`: what a sandbox resumes from, its pause, what a never-placed one is to be made from) since that
  *   very token was written; something does, or the read still fails when tried again, and the mark is put back. A pass
  *   makes one read for all it has taken over, then one for all it has newly marked, each after the last of those marks: a
  *   delete goes by the read after its own mark, and no other. What is put back is before any bytes are deleted, as a
- *   marked snapshot is hidden from every caller, and a delete may wait for its host. Only the snapshots' accounts are read, as a sandbox is made from, and names,
- *   none but its own account's (`snapshotFrom`, `forkedFrom`).
+ *   marked snapshot is hidden from every caller, and a delete may wait for its host. Only the snapshots' accounts are
+ *   read, as a sandbox is made from, and names, none but its own account's (`snapshotFrom`, `forkedFrom`).
  * - `adopt` is the only way a create or a fork comes to depend on an existing snapshot: the dependency is written first,
  *   then the snapshot read again, and anything but ready (or a failed read) rolls it back. A mark happens before every
  *   dependents read, so either expiry sees the dependency or the adopter sees the mark. A sandbox's newest moved back to

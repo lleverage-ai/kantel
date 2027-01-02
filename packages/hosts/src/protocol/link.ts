@@ -73,9 +73,9 @@ export interface HostMessage {
 	readonly reason?: string;
 	/**
 	 * For `stream.ack`: the bytes of a file or port stream its receiver has taken so far, the sandbox's of a write or of
-	 * what a port is sent (host → Kantel), Kantel's reader's of a read or of what a port sends (Kantel → host). For `usage.ack` (Kantel → host): the `seq` of the newest
-	 * usage tick taken, which covers every earlier one of the run. For `signing.ack` (Kantel → host): the `signingBatch` of
-	 * the one batch whose decisions are all stored.
+	 * what a port is sent (host → Kantel), Kantel's reader's of a read or of what a port sends (Kantel → host). For
+	 * `usage.ack` (Kantel → host): the `seq` of the newest usage tick taken, which covers every earlier one of the run.
+	 * For `signing.ack` (Kantel → host): the `signingBatch` of the one batch whose decisions are all stored.
 	 */
 	readonly acked?: number;
 	/**

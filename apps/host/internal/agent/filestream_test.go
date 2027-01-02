@@ -352,7 +352,7 @@ func TestAFileStreamIsRefused(t *testing.T) {
 		t.Helper()
 		s := &session{host: h, streams: map[uint32]*stream{}}
 		raw, _ := json.Marshal(p)
-		_, start, err := s.openFile(ctx, raw)
+		_, start, err := s.openFile(ctx, s.beginOpening(ctx, proto.Message{Method: proto.MethodFileOpen, Params: raw}), raw)
 		var pe *proto.Error
 		if !errors.As(err, &pe) || pe.Code != code || start != nil || len(s.streams) != 0 {
 			t.Errorf("%+v: %v, want %s", p, err, code)
@@ -674,4 +674,123 @@ func TestFilesInPartsReachTheTier(t *testing.T) {
 	if _, err := call(plain, proto.MethodFilePart, part); !errors.As(err, &pe) || pe.Code != proto.ErrUnsupported {
 		t.Fatalf("a tier without parts: %v", err)
 	}
+}
+
+// slowOpenTier opens a file only when it is let, or not at all once its caller has gone, as a guest that is slow to answer.
+type slowOpenTier struct {
+	*streamTier
+	// asked gets each opening's context, and let has one go on.
+	asked chan context.Context
+	let   chan struct{}
+	// heeds says whether an opening ends with its context, as the guest's client does. One that doesn't is open by the
+	// time it is given up on.
+	heeds  bool
+	closed chan struct{}
+}
+
+func newSlowOpenTier(heeds bool) *slowOpenTier {
+	files := newStreamTier(map[string][]byte{"/big": content(3 * proto.FileStreamWindowBytes)})
+	return &slowOpenTier{streamTier: files, asked: make(chan context.Context, 1), let: make(chan struct{}, 1), heeds: heeds, closed: make(chan struct{})}
+}
+
+type closing struct {
+	io.ReadCloser
+	closed chan struct{}
+}
+
+func (c closing) Close() error {
+	close(c.closed)
+	return c.ReadCloser.Close()
+}
+
+func (f *slowOpenTier) ReadFileStream(ctx context.Context, p proto.FileParams) (io.ReadCloser, int64, error) {
+	f.asked <- ctx
+	var over <-chan struct{}
+	if f.heeds {
+		over = ctx.Done()
+	}
+	select {
+	case <-f.let:
+	case <-over:
+		return nil, 0, ctx.Err()
+	}
+	body, size, err := f.streamTier.ReadFileStream(ctx, p)
+	return closing{body, f.closed}, size, err
+}
+
+func (s *session) idle() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.openings) == 0 && len(s.streams) == 0 && len(s.live) == 0
+}
+
+func waitFor(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal(what)
+		}
+	}
+}
+
+// A file Kantel gives up on while it is being opened ends here too, whether its guest heeds that or has opened it by
+// then, and nothing waits for a reader that will never come.
+func TestAFileGivenUpOnAsItOpensEnds(t *testing.T) {
+	for _, heeds := range []bool{true, false} {
+		tier := newSlowOpenTier(heeds)
+		s, cp := connectSession(t, streamHost(t, tier))
+		cp.open("r", proto.FileOpenParams{SandboxID: "sbx_one", Stream: 9, Path: "/big", Op: proto.FileOpRead, Acks: true})
+		opening := <-tier.asked
+		cp.send(proto.Message{Type: "stream.close", Stream: 9, Reason: "given up"})
+		select {
+		case <-opening.Done():
+		case <-time.After(10 * time.Second):
+			t.Fatal("the opening goes on")
+		}
+		tier.let <- struct{}{}
+		if m := cp.result("r"); m.Error == nil {
+			t.Fatalf("heeds %v: answered %s", heeds, m.Result)
+		}
+		if !heeds {
+			<-tier.closed
+		}
+		waitFor(t, "a stream or its opening is left", s.idle)
+	}
+}
+
+// A close that follows its open at once is heeded, however the two are handled.
+func TestAFileClosedAsSoonAsAskedForNeverStays(t *testing.T) {
+	tier := newStreamTier(map[string][]byte{"/big": content(3 * proto.FileStreamWindowBytes)})
+	s, cp := connectSession(t, streamHost(t, tier))
+	const files = 200
+	go func() {
+		for id := uint32(1); id <= files; id++ {
+			cp.open(fmt.Sprintf("r%d", id), proto.FileOpenParams{SandboxID: "sbx_one", Stream: id, Path: "/big", Op: proto.FileOpRead, Acks: true})
+			cp.send(proto.Message{Type: "stream.close", Stream: id, Reason: "given up"})
+		}
+	}()
+	for answered := 0; answered < files; {
+		if m, _, _ := cp.next(); m.Type == "result" {
+			answered++
+		}
+	}
+	waitFor(t, "a stream or its opening is left", s.idle)
+}
+
+// Giving up on one opening leaves another's alone, and one that opens goes on past its opening.
+func TestAnotherFileOpensBesideOneGivenUpOn(t *testing.T) {
+	want := content(1000)
+	s, cp := connectSession(t, streamHost(t, newStreamTier(map[string][]byte{"/small": want})))
+	cp.send(proto.Message{Type: "stream.close", Stream: 7, Reason: "never asked for"})
+	cp.open("r", proto.FileOpenParams{SandboxID: "sbx_one", Stream: 8, Path: "/small", Op: proto.FileOpRead, Acks: true})
+	if m := cp.result("r"); m.Error != nil {
+		t.Fatal(m.Error)
+	}
+	if _, on, got := cp.next(); on != 8 || !bytes.Equal(got, want) {
+		t.Fatalf("%d bytes on %d", len(got), on)
+	}
+	if m, _, _ := cp.next(); m.Type != "stream.close" || m.Reason != "ok 1000" {
+		t.Fatalf("%+v", m)
+	}
+	waitFor(t, "the stream is left", s.idle)
 }
