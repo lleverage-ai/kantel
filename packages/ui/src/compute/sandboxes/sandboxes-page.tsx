@@ -271,7 +271,7 @@ export function SandboxesPage(props: SandboxesPageProps) {
 				</p>
 			) : null}
 			{/* A link to it (`?new`) opens it once there is a host to use. */}
-			<NewSandbox {...props} making={{ ...making, open: making.open && canMake }} now={now} />
+			<NewSandbox {...props} making={making} canMake={canMake} now={now} />
 			{metricsBox === undefined ? null : (
 				<SandboxMetricsDialog sandbox={metricsBox} source={source} onClose={() => setMetricsId(undefined)} />
 			)}

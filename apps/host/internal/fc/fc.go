@@ -126,7 +126,7 @@ type LaunchConfig struct {
 // new one has gone. None is started while that one hasn't gone, for the same reason.
 func Launch(ctx context.Context, cfg LaunchConfig) (*Machine, error) {
 	dir := cfg.Dir
-	if !cfg.Ending.wait(ctx, dir) || !KillLeftover(dir) {
+	if cfg.Ending.Has(dir) || !KillLeftover(dir) {
 		return nil, fmt.Errorf("the VM that ran in %s before was killed and hasn't gone yet", dir)
 	}
 	_ = os.Remove(filepath.Join(dir, APISocket))
@@ -608,26 +608,22 @@ func ReadBalloonStats(ctx context.Context, dir string) (BalloonStats, error) {
 // End kills the process, without waiting for it to have gone (Done).
 func (m *Machine) End() error { return m.proc.Kill() }
 
-// Kill ends the process and waits for it, for killedExit at most: one that hasn't gone by then is counted until it has
-// (Ending).
-func (m *Machine) Kill() {
+// Kill ends the process and waits for it, for KilledExit at most, and says whether it has gone. One that hasn't is counted
+// until it has (Ending), and what the VM had is given to no other before then: what is to follow its end is done by
+// Ending.Follow. One killed already that hasn't gone isn't waited for again.
+func (m *Machine) Kill() (gone bool) {
+	if m.Ending.Has(m.Dir) {
+		return false
+	}
 	has := memoryOf(m.proc.Pid)
 	var failed error
 	memoryMiB := has.after(m.End(), &failed)
 	select {
 	case <-m.done:
-	case <-time.After(killedExit):
-		m.Ending.keep(&endingVM{dir: filepath.Clean(m.Dir), procs: []*os.Process{m.proc}, memoryMiB: memoryMiB}, failed, func() {})
-	}
-}
-
-// Shutdown asks the guest to stop (Ctrl-Alt-Del), then kills the process after the grace period.
-func (m *Machine) Shutdown(ctx context.Context, grace time.Duration) {
-	_ = m.call(ctx, http.MethodPut, "/actions", map[string]string{"action_type": "SendCtrlAltDel"})
-	select {
-	case <-m.done:
-	case <-time.After(grace):
-		m.Kill()
+		return true
+	case <-time.After(KilledExit):
+		m.Ending.keep(&endingVM{dir: filepath.Clean(m.Dir), procs: []*os.Process{m.proc}, memoryMiB: memoryMiB}, failed)
+		return false
 	}
 }
 

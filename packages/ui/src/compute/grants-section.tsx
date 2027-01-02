@@ -1,6 +1,6 @@
-// Egress grants as a section of a page: an environment's, or one sandbox's own (with its environment's shown above
+// Egress rules as a section of a page, which the API calls grants: an environment's, or one sandbox's own (with its environment's shown above
 // them, read-only). Each rule allows or denies a host, optionally for some methods and paths only, with no one asked.
-// Add grant opens a dialog; Remove takes one out. Every change saves the whole list through `onSave`,
+// Add rule opens a dialog; Remove takes one out. Every change saves the whole list through `onSave`,
 // made from the newest one.
 
 import { useState } from "react";
@@ -74,7 +74,7 @@ export function GrantsSection({
 				title={title}
 				actions={
 					<Button size="sm" icon={<PlusIcon size="sm" />} disabled={saving} onClick={() => setAdding(true)}>
-						Add grant
+						Add rule
 					</Button>
 				}
 			/>
@@ -82,7 +82,7 @@ export function GrantsSection({
 			{pending ? <RulesPending /> : null}
 			{failure === undefined ? null : <p className="m-0 text-sm text-status-error">{failure}</p>}
 			{rows.length === 0 ? (
-				<p className="m-0 text-sm text-muted">No grants: the account's egress policy decides.</p>
+				<p className="m-0 text-sm text-muted">No rules: the account's egress policy decides.</p>
 			) : (
 				// The frame takes focus: inherited rows have nothing that does, and on a phone it scrolls sideways.
 				<TableFrame className="kt-focusable" role="region" tabIndex={0} aria-label={`${title} table`}>
@@ -130,12 +130,12 @@ export function GrantsSection({
 												size="xs"
 												variant="ghost"
 												icon={<TrashIcon />}
-												label={`Remove the grant for ${grant.host}`}
+												label={`Remove the rule for ${grant.host}`}
 												busy={busy === grant.id}
 												disabled={saving}
 												onClick={() =>
 													void save(withoutGrant(grant), grant.id).catch((caught: unknown) =>
-														setFailure(messageOf(caught, "Kantel couldn't save the grants. Try again.")),
+														setFailure(messageOf(caught, "Kantel couldn't save the rules. Try again.")),
 													)
 												}
 											/>
@@ -161,7 +161,7 @@ export function GrantsSection({
 	);
 }
 
-/** Add grant: allow or deny, a host, and optionally methods and paths. */
+/** Add rule: allow or deny, a host, and optionally methods and paths. */
 function GrantDialog({
 	initialHost = "",
 	onClose,
@@ -179,7 +179,7 @@ function GrantDialog({
 	const [tried, setTried] = useState(false);
 	const { busy, failure, make } = useDialogChange({
 		onClose,
-		what: `add the grant for ${host.trim()}`,
+		what: `add the rule for ${host.trim()}`,
 		of: undefined,
 	});
 	const hostError = hostProblem(host);
@@ -202,14 +202,14 @@ function GrantDialog({
 	return (
 		<Dialog
 			open
-			title="Add grant"
+			title="Add rule"
 			onClose={onClose}
 			onSubmit={submit}
 			actions={
 				<>
 					<Button onClick={onClose}>Cancel</Button>
 					<Button type="submit" variant="primary" busy={busy}>
-						Add grant
+						Add rule
 					</Button>
 				</>
 			}

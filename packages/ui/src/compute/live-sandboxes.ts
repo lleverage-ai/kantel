@@ -118,6 +118,8 @@ export function useFollowSandboxes(
 export interface TimedRead {
 	/** How long from one read to the next where the feed can't be relied on (`sandboxesPollMs`). */
 	readonly wait: number;
+	/** How long from the last read while the feed is alive; defaults to `FOLLOWED_POLL_MS`. */
+	readonly followedWait?: number;
 	/** When what the page shows was read. */
 	readonly readAt: number;
 	/**
@@ -129,16 +131,16 @@ export interface TimedRead {
 
 /**
  * Reads the page again on a timer, once: `wait` from now, or, while the source's feed is alive and says what changes,
- * `FOLLOWED_POLL_MS` from the last read. A feed that dies meanwhile is noticed within `wait`. Pauses while the tab is
- * hidden, and reads at once on return if one came due. Answers a function that stops.
+ * `followedWait` (default `FOLLOWED_POLL_MS`) from the last read. A feed that dies meanwhile is noticed within `wait`.
+ * Pauses while the tab is hidden, and reads at once on return if one came due. Answers a function that stops.
  */
 export function readOnTimer(
 	source: Pick<SandboxesSource, "following">,
 	accountId: string,
 	reload: () => void,
-	{ wait, readAt, answered }: TimedRead,
+	{ wait, followedWait = FOLLOWED_POLL_MS, readAt, answered }: TimedRead,
 ): () => void {
-	const due = () => answered || source.following?.(accountId) !== true || Date.now() >= readAt + FOLLOWED_POLL_MS;
+	const due = () => answered || source.following?.(accountId) !== true || Date.now() >= readAt + followedWait;
 	let active: (() => void) | undefined;
 	const schedule = (at: number) => {
 		active = undefined;
@@ -157,15 +159,30 @@ export function useReadOnTimer(
 	source: SandboxesSource,
 	accountId: string | undefined,
 	reload: () => void,
-	{ wait, read, answered }: { readonly wait: number | undefined; readonly read: unknown; readonly answered: boolean },
+	{
+		wait,
+		followedWait,
+		read,
+		answered,
+	}: {
+		readonly wait: number | undefined;
+		readonly followedWait?: number;
+		readonly read: unknown;
+		readonly answered: boolean;
+	},
 ): void {
 	const last = useRef({ read, at: Date.now() });
 	if (last.current.read !== read) last.current = { read, at: Date.now() };
 	// biome-ignore lint/correctness/useExhaustiveDependencies: each read schedules the next.
 	useEffect(() => {
 		if (accountId === undefined || wait === undefined) return;
-		return readOnTimer(source, accountId, reload, { wait, readAt: last.current.at, answered });
-	}, [source, accountId, reload, wait, answered, read]);
+		return readOnTimer(source, accountId, reload, {
+			wait,
+			...(followedWait === undefined ? {} : { followedWait }),
+			readAt: last.current.at,
+			answered,
+		});
+	}, [source, accountId, reload, wait, followedWait, answered, read]);
 }
 
 /** A sandbox made or changed on the page (null: deleted), and the list's read that was the latest begun then. */

@@ -356,10 +356,18 @@ export interface SandboxesSource {
 export const HOST_CHECK_POLL_MS = 15_000;
 
 /**
- * How often a page reads again while its live feed is alive: only for what the feed doesn't say, none of it urgent (a
- * name, a label or a stop time changed elsewhere, an idle stop put off by use, the latest snapshot, the cost).
+ * How often a single sandbox's page reads again while its live feed is alive (and an idle list with no live feed): only
+ * for what the feed doesn't say (a name, a label or a stop time changed elsewhere, an idle stop put off by use, the
+ * latest snapshot, the cost).
  */
 export const FOLLOWED_POLL_MS = 2 * MINUTE;
+
+/**
+ * How often the account's full Sandboxes list reads again while its live feed is alive: state, health, moves, creates
+ * and deletes arrive on the SSE feed (and any missed burst triggers a non-resumed `hello` resync), so a full re-page is
+ * only a backstop for non-state metadata changed outside this tab.
+ */
+export const FOLLOWED_LIST_POLL_MS = 10 * MINUTE;
 
 /**
  * How often a page reads again while a sandbox it shows is between states and its live feed, which says when it gets

@@ -15,8 +15,8 @@ import (
 // GlobalFlags are the flags every command takes.
 var GlobalFlags = []cli.Flag{
 	{Name: "url", Type: cli.String, Value: "<url>", Description: "Kantel's URL (KANTEL_URL; default " + cli.DefaultURL + ")"},
-	{Name: "key", Type: cli.String, Value: "<key>", Description: "A personal access token or API key (KANTEL_API_KEY); also --api-key"},
-	{Name: "api-key", Type: cli.String, Value: "<key>", Description: "The same as --key", Hidden: true},
+	{Name: "key", Type: cli.String, Value: "<key>", Secret: true, Description: "A personal access token or API key (KANTEL_API_KEY); also --api-key"},
+	{Name: "api-key", Type: cli.String, Value: "<key>", Secret: true, Description: "The same as --key", Hidden: true},
 	{Name: "account", Type: cli.String, Value: "<id|name>", Description: "The account to act in, by ID or name (KANTEL_ACCOUNT); default the one kantel org use saved"},
 	{Name: "json", Type: cli.Bool, Description: "Print Kantel's JSON answer as it is"},
 	{Name: "help", Type: cli.Bool, Short: "h", Description: "Show a command's help"},
@@ -40,7 +40,7 @@ func Program() *cli.Program {
 			{Name: "port", Summary: "Give a sandbox's ports HTTPS URLs"},
 			{Name: "snapshot", Summary: "Take, save, browse and delete snapshots"},
 			{Name: "template", Summary: "See the templates new microVMs can be made from (experimental)"},
-			{Name: "env", Summary: "Environments: variables, secrets, files, repos and grants for new sandboxes"},
+			{Name: "env", Summary: "Environments: variables, secrets, files, repos and egress rules for new sandboxes"},
 			{Name: "key", Summary: "Make, rotate and revoke scoped API keys"},
 			{Name: "token", Summary: "Your personal access tokens, which act as you in every account"},
 			{Name: "org", Summary: "Your accounts and organisations, and which one commands act in"},

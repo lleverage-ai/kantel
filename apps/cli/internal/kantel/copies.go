@@ -291,7 +291,7 @@ func syncCommand() *cli.Command {
 		Examples: []cli.Example{
 			{What: "Bring the sandbox's clone to this working tree, sending only a patch", Line: "kantel sync web"},
 		},
-		Run: runSync,
+		Run: interruptible(runSync),
 	}
 }
 

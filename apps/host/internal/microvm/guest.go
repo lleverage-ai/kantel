@@ -42,11 +42,22 @@ func (m *Manager) runningSince(id string, machineAt int64, admission string) (*g
 }
 
 // suspendedSince is whether a stop that kept the sandbox's memory came after suspends (runningSince's count), once
-// any stop under way has finished.
-func (m *Manager) suspendedSince(id string, suspends int) bool {
+// any stop under way has finished: one whose VM was killed and hasn't gone keeps the memory once it has (stoppedOnceGone),
+// which is waited for until ctx ends.
+func (m *Manager) suspendedSince(ctx context.Context, id string, suspends int) bool {
 	s, err := m.get(id)
 	if err != nil {
 		return false
+	}
+	gone := make(chan struct{})
+	s.mu.Lock()
+	ending := m.ending.Follow(s.vmDir(), func() { close(gone) })
+	s.mu.Unlock()
+	if ending {
+		select {
+		case <-gone:
+		case <-ctx.Done():
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

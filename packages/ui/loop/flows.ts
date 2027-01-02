@@ -352,6 +352,43 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "the saved snapshots are searched by label, and the search outlasts a look at one's files",
+		story: "compute--snapshots-page--searched",
+		run: async (page) => {
+			const search = page.getByRole("searchbox", { name: "Search saved snapshots" });
+			const rows = page.locator("[data-snapshot]");
+			await settles("those with its commit", () => rows.count(), 1);
+			await page.getByRole("status").filter({ hasText: "1 saved snapshot found" }).waitFor({ state: "attached" });
+			await search.press("Enter");
+			await page.keyboard.press("Tab");
+			await page.keyboard.press("Enter");
+			await page.getByRole("menuitem", { name: "Browse files" }).click();
+			await page.getByRole("button", { name: "Back to saved snapshots" }).click();
+			is("the search", await search.inputValue(), "commit=c0ffee2a");
+			await search.fill("no such snapshot");
+			await page.getByText("No saved snapshots match.").waitFor();
+			await page.getByRole("button", { name: "Clear search" }).click();
+			is("focus", await search.evaluate((element) => element === document.activeElement), true);
+			await settles("all of them", async () => (await rows.count()) > 200, true);
+			await search.blur();
+			await page.keyboard.press("/");
+			is("focus by its key", await search.evaluate((element) => element === document.activeElement), true);
+		},
+	},
+	{
+		name: "the saved snapshots scroll under their search, which stays in view",
+		story: "compute--snapshots-page--saved-many",
+		run: async (page) => {
+			const search = page.getByRole("searchbox", { name: "Search saved snapshots" });
+			const last = page.locator("[data-snapshot]").last();
+			await settles("all of them", async () => (await page.locator("[data-snapshot]").count()) > 200, true);
+			await last.scrollIntoViewIfNeeded();
+			const box = await last.boundingBox();
+			is("the last is on screen", box !== null && box.y + box.height <= 901, true);
+			is("so is the search", ((await search.boundingBox())?.y ?? -1) >= 0, true);
+		},
+	},
+	{
 		name: "Hosts on a phone has Add beside its title, and the rest in a menu",
 		story: "compute--hosts-page--mobile",
 		page: phone,
@@ -926,6 +963,22 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "an upload cancelled on its way says it may be there until its folder has been read again",
+		story: "compute--sandbox-page--files",
+		run: async (page) => {
+			const chooser = page.waitForEvent("filechooser");
+			await page.getByRole("button", { name: "Upload", exact: true }).click();
+			await (await chooser).setFiles([{ name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("1") }]);
+			await page.locator("[data-upload=sending]").waitFor();
+			await page.getByRole("button", { name: "Cancel one.txt" }).press("Enter");
+			await page
+				.getByText("It may have arrived before it was cancelled: look in /home/user.", { exact: true })
+				.waitFor();
+			await page.locator("[data-upload]").waitFor({ state: "detached" });
+			is("the file", await page.locator('[data-entry="home/user/one.txt"]').count(), 0);
+		},
+	},
+	{
 		name: "a snapshot's files, which don't change, have no Refresh",
 		story: "compute--sandbox-page--stopped-files",
 		run: async (page) => {
@@ -1209,29 +1262,29 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
-		name: "a sandbox's Egress tab offers its own grant for a host no rule allows",
+		name: "a sandbox's Egress tab offers its own rule for a host no rule allows",
 		story: "compute--egress-page--no-environment",
 		run: async (page) => {
 			await page.getByRole("button", { name: /example-tracker\.io/ }).click();
 			await page.getByRole("button", { name: "Allow example-tracker.io" }).click();
-			const dialog = page.getByRole("dialog", { name: "Add grant" });
+			const dialog = page.getByRole("dialog", { name: "Add rule" });
 			is("the domain", await dialog.getByRole("textbox", { name: "Domain" }).inputValue(), "example-tracker.io");
-			await dialog.getByRole("button", { name: "Add grant" }).click();
+			await dialog.getByRole("button", { name: "Add rule" }).click();
 			await dialog.waitFor({ state: "detached" });
-			await page.getByRole("button", { name: "Remove the grant for example-tracker.io" }).waitFor();
+			await page.getByRole("button", { name: "Remove the rule for example-tracker.io" }).waitFor();
 		},
 	},
 	{
-		name: "a sandbox's Egress tab keeps its log as it was when its variables and grants arrive",
+		name: "a sandbox's Egress tab keeps its log as it was when its variables and rules arrive",
 		story: "compute--egress-page--log-first",
 		before: (page) => page.clock.install(),
 		run: async (page) => {
 			const denial = page.getByRole("button", { name: /webhook\.site/ });
 			await denial.click();
-			is("read with the rest on its way", await page.getByRole("heading", { name: "Grants" }).count(), 0);
+			is("read with the rest on its way", await page.getByRole("heading", { name: "Rules" }).count(), 0);
 			// As long as the story keeps them back.
 			await page.clock.fastForward(10_000);
-			await page.getByRole("heading", { name: "Grants" }).waitFor();
+			await page.getByRole("heading", { name: "Rules" }).waitFor();
 			is("still open", await denial.getAttribute("aria-expanded"), "true");
 		},
 	},

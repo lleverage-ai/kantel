@@ -115,7 +115,8 @@ func (m *Manager) validateCreate(p proto.CreateParams) (proto.Size, error) {
 	return size, m.validateInheritedSticky(p)
 }
 
-// abandonCreate removes all there is of a sandbox whose create failed. Called with s.mu held.
+// abandonCreate removes all there is of a sandbox whose create failed: its link and its directory only once its VM has gone,
+// until when neither its slot nor its ID is another's here. Called with s.mu held.
 func (m *Manager) abandonCreate(s *sandbox) {
 	m.releaseBundles(s, nil)
 	if machine := s.machine; machine != nil {
@@ -129,8 +130,12 @@ func (m *Manager) abandonCreate(s *sandbox) {
 	if m.cfg.Signing != nil {
 		m.cfg.Signing.Forget(s.meta.ID)
 	}
-	m.dropLink(s)
-	_ = os.RemoveAll(s.dir)
+	link := s.link
+	s.link = nil
+	m.onceGone(s.vmDir(), func() {
+		m.removeLink(link)
+		_ = os.RemoveAll(s.dir)
+	})
 	m.unregister(s.meta.ID)
 }
 
@@ -208,7 +213,8 @@ func (m *Manager) startSandbox(ctx context.Context, p proto.CreateParams, size p
 		origin.release()
 		origin.release = nil
 	}
-	if err == nil || origin.templateSnapshot == "" || ctx.Err() != nil {
+	// Nor is another started there while the VM of the one that failed hasn't gone.
+	if err == nil || origin.templateSnapshot == "" || ctx.Err() != nil || m.StillEnding(p.SandboxID) != nil {
 		return origin, err
 	}
 	m.log.Warn("template snapshot didn't restore; booting the template fresh", "snapshot", origin.templateSnapshot, "error", err)
@@ -223,8 +229,8 @@ func (m *Manager) startSandbox(ctx context.Context, p proto.CreateParams, size p
 
 // startMachine starts s's machine from origin in s's vm directory: the root filesystem linked, the disk copied (or a
 // new one), a network link, its record (meta.json, starting), and the snapshot restored (restoreParallel) or the machine
-// booted. On failure it leaves no machine, link or vm directory behind; the record goes with s's directory
-// (abandonCreate).
+// booted. On failure it leaves no machine, link or vm directory behind, once the machine has gone; the record goes with s's
+// directory (abandonCreate).
 func (m *Manager) startMachine(ctx context.Context, s *sandbox, origin sandboxOrigin, size proto.Size, e *proto.Egress, t timings, ph *proto.StartPhases) (err error) {
 	vm := s.vmDir()
 	// A restore runs the memory's kernel and image under the Firecracker it launches; a boot sets its own (boot).
@@ -240,11 +246,12 @@ func (m *Manager) startMachine(ctx context.Context, s *sandbox, origin sandboxOr
 			s.machine.Kill()
 			s.machine, s.guest = nil, nil
 		}
-		if s.link != nil {
-			m.cfg.Network.Remove(*s.link)
-			s.link = nil
-		}
-		_ = os.RemoveAll(vm)
+		link := s.link
+		s.link = nil
+		m.onceGone(vm, func() {
+			m.removeLink(link)
+			_ = os.RemoveAll(vm)
+		})
 	}()
 	// The root filesystem is linked under the base lock its origin was read with (released whatever happens), the host's
 	// image as the version it resolves to now (pinRootfs).

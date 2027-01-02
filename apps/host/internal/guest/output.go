@@ -457,8 +457,11 @@ func (s *Server) openStream(id, dir, stream string) (*os.File, bool, *outputEnd,
 	return f, false, nil, nil
 }
 
-// commandOutput is GET /exec/{id}/output?stream=stdout|stderr&offset=&length=: a part of a command's kept stream, at
-// most MaxOutputRead bytes (length, default and most MaxOutputRead) from offset (default 0).
+// commandOutput is GET /exec/{id}/output?stream=stdout|stderr&offset=&length=&last=: a part of a command's kept stream,
+// at most MaxOutputRead bytes (length, default and most MaxOutputRead) from offset (default 0), or when last > 0, the
+// stream's last min(last, MaxOutputRead) bytes (or all of a shorter one).
+// For a stream growing concurrently, f.Stat captures Size once and ReadAt reads exactly [Offset, Size), so
+// Offset+len(data) == Size and bytes appended after Stat remain at >= Size for the next follow read.
 func (s *Server) commandOutput(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !validCommandID(id) {
@@ -471,7 +474,7 @@ func (s *Server) commandOutput(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("stream is stdout or stderr"))
 		return
 	}
-	offset, length := int64(0), int64(MaxOutputRead)
+	offset, length, last := int64(0), int64(MaxOutputRead), int64(0)
 	for _, p := range []struct {
 		name string
 		to   *int64
@@ -484,6 +487,14 @@ func (s *Server) commandOutput(w http.ResponseWriter, r *http.Request) {
 			}
 			*p.to = n
 		}
+	}
+	if raw := q.Get("last"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n <= 0 {
+			fail(w, 400, errors.New("last is a positive number of bytes"))
+			return
+		}
+		last = min(n, MaxOutputRead)
 	}
 	length = min(length, MaxOutputRead)
 	limit, _, _ := s.outputs.limits()
@@ -513,8 +524,14 @@ func (s *Server) commandOutput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer.Known, answer.Size, answer.Ended = true, info.Size(), !running
-	answer.Offset = min(offset, answer.Size)
-	buf := make([]byte, min(length, answer.Size-answer.Offset))
+	if last > 0 {
+		answer.Offset = max(0, answer.Size-last)
+		length = answer.Size - answer.Offset
+	} else {
+		answer.Offset = min(offset, answer.Size)
+		length = min(length, answer.Size-answer.Offset)
+	}
+	buf := make([]byte, length)
 	n, err := f.ReadAt(buf, answer.Offset)
 	if err != nil && !errors.Is(err, io.EOF) {
 		fail(w, 500, err)

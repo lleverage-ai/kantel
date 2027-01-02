@@ -121,6 +121,11 @@ export interface CommandOutputPart {
 	readonly limit: number;
 }
 
+/** A byte range of a command's kept output; with `last`, reads the last `last` bytes (or all of a shorter stream). */
+export interface CommandOutputRange extends FileRange {
+	readonly last?: number;
+}
+
 /** What sandboxes keep of the commands they ran, whichever gateway started them. */
 export interface BackendKeptCommands {
 	/**
@@ -144,15 +149,16 @@ export interface BackendKeptCommands {
 		},
 	): Promise<ExecResult | CommandProgress | undefined>;
 	/**
-	 * At most `range.length` bytes of a command's stream from `range.offset`, as its sandbox keeps it, past what its
-	 * result holds. `not_supported` where the sandbox keeps none (an isolate, a host or guest agent too old), and
-	 * `not_found` for a command whose output it doesn't keep. `signal` ends the wait for the answer.
+	 * At most `range.length` bytes of a command's stream from `range.offset` (or, when `range.last` is set and the
+	 * backend supports tail reads, the last `range.last` bytes), as its sandbox keeps it, past what its result holds.
+	 * `not_supported` where the sandbox keeps none (an isolate, a host or guest agent too old), and `not_found` for a
+	 * command whose output it doesn't keep. `signal` ends the wait for the answer.
 	 */
 	output(
 		sandboxId: string,
 		commandId: string,
 		stream: "stdout" | "stderr",
-		range: FileRange,
+		range: CommandOutputRange,
 		signal?: AbortSignal,
 	): Promise<CommandOutputPart>;
 }

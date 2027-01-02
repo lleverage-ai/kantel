@@ -235,9 +235,12 @@ func TestAVMThatDoesntGoIsCountedUntilItHas(t *testing.T) {
 	}
 }
 
-// The same of a VM this run of the host ends (Kill).
+// The same of a VM this run of the host ends (Kill), which says that it hasn't gone; what is to follow its end does so in
+// order, what is given meanwhile too.
 func TestKillCountsAVMThatDoesntGo(t *testing.T) {
-	fc.ShortKill(t, 100*time.Millisecond)
+	was := fc.KilledExit
+	fc.KilledExit = 100 * time.Millisecond
+	t.Cleanup(func() { fc.KilledExit = was })
 	dir := t.TempDir()
 	pid, letGo := fctest.Stuck(t, dir)
 	if err := os.WriteFile(filepath.Join(dir, fc.APISocket), nil, 0o600); err != nil {
@@ -247,16 +250,39 @@ func TestKillCountsAVMThatDoesntGo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine.Ending = fc.NewEnding(slog.New(slog.DiscardHandler))
-	machine.Kill()
-	one := machine.Ending.MemoryMiB()
+	ending := fc.NewEnding(slog.New(slog.DiscardHandler))
+	machine.Ending = ending
+	if ending.Follow(dir, func() { t.Error("followed the end of a VM that runs") }) {
+		t.Error("a VM that runs is taken for one that ends")
+	}
+	if machine.Kill() {
+		t.Error("said to have gone")
+	}
+	one := ending.MemoryMiB()
 	// Again, as its sandbox's delete does: once counted, not twice.
-	machine.Kill()
-	if one == 0 || machine.Ending.MemoryMiB() != one {
-		t.Fatalf("counted %d MiB, then %d", one, machine.Ending.MemoryMiB())
+	if machine.Kill() {
+		t.Error("said to have gone")
+	}
+	if one == 0 || ending.MemoryMiB() != one {
+		t.Fatalf("counted %d MiB, then %d", one, ending.MemoryMiB())
+	}
+	followed := make(chan string, 3)
+	if !ending.Follow(dir, func() {
+		followed <- "first"
+		ending.Follow(dir, func() { followed <- "last" })
+	}) || !ending.Follow(dir, func() { followed <- "second" }) {
+		t.Fatal("nothing can follow its end")
+	}
+	select {
+	case what := <-followed:
+		t.Fatalf("the %s didn't wait for its end", what)
+	case <-time.After(50 * time.Millisecond):
 	}
 	letGo()
-	until(t, "its end", func() bool { return machine.Ending.MemoryMiB() == 0 })
+	until(t, "its end", func() bool { return !ending.Has(dir) })
+	if got := []string{<-followed, <-followed, <-followed}; !slices.Equal(got, []string{"first", "second", "last"}) || ending.MemoryMiB() != 0 {
+		t.Errorf("followed by %v, with %d MiB still counted", got, ending.MemoryMiB())
+	}
 }
 
 // A process whose first thread has ended, and another not, hasn't gone: its memory is still there.

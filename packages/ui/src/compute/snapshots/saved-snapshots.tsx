@@ -1,13 +1,14 @@
 // An account's saved snapshots: each with a name, kept until it's deleted, and what new sandboxes start from.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "../../primitives/button.tsx";
 import { Dialog } from "../../primitives/dialog.tsx";
-import { compactAge, fullTime } from "../../primitives/format.ts";
+import { compactAge, fullTime, plural } from "../../primitives/format.ts";
 import { FolderIcon, PlusIcon } from "../../primitives/icons.tsx";
 import { useLoad } from "../../primitives/load.ts";
 import { EllipsisIcon, ServerIcon, TrashIcon } from "../../primitives/lucide.tsx";
 import { Menu, type MenuEntry } from "../../primitives/menu.tsx";
+import { useShortcuts } from "../../primitives/shortcuts.ts";
 import { EmptyState } from "../../primitives/surface.tsx";
 import {
 	bytesText,
@@ -17,18 +18,12 @@ import {
 	type SnapshotsSource,
 } from "../compute-model.ts";
 import { ConfirmDelete } from "../confirm-dialog.tsx";
+import { ListSearch } from "../list-search.tsx";
 import { cellSub, ReadFailed, rowHover, TableFrame, TableSkeleton, table, td, th } from "../parts.tsx";
 import { BaseOutdatedBadge } from "../templates/base-outdated.tsx";
+import { labelsText, savedMatching } from "./saved-search.ts";
 import { useSnapshotDelete } from "./snapshot-delete.ts";
 import { SavedSnapshotHosts } from "./snapshot-hosts.tsx";
-
-/** A saved snapshot's labels as `key=value, …`, or undefined with none. */
-function labelsText(entry: SavedSnapshot): string | undefined {
-	const pairs = Object.entries(entry.labels ?? {})
-		.sort(([a], [b]) => a.localeCompare(b))
-		.map(([key, value]) => `${key}=${value}`);
-	return pairs.length === 0 ? undefined : pairs.join(", ");
-}
 
 /** A saved snapshot's row, with Start in reach and the rest in its menu. */
 function SavedRow({
@@ -158,6 +153,9 @@ export function SavedList({
 	hostsOf,
 	onBrowse,
 	say,
+	search,
+	onSearch,
+	narrow,
 }: {
 	source: SnapshotsSource;
 	account: ComputeAccount;
@@ -167,7 +165,15 @@ export function SavedList({
 	onBrowse: (saved: SavedSnapshot) => void;
 	/** Says what was done, over the page. */
 	say: (text: string) => void;
+	/** What is searched for: the page's, so that it is still there on the way back from a snapshot's files. */
+	search: string;
+	onSearch: (search: string) => void;
+	/** A phone. */
+	narrow: boolean;
 }) {
+	const searchRef = useRef<HTMLInputElement>(null);
+	useShortcuts({ "/": () => searchRef.current?.focus() });
+	const list = useRef<HTMLDivElement>(null);
 	const { state, reload } = useLoad<readonly SavedSnapshot[]>(
 		(show) => source.saved(account.id, show),
 		[source, account.id],
@@ -196,50 +202,83 @@ export function SavedList({
 			</EmptyState>
 		);
 	}
+	// The page reads every page of them, so once it has (`partial` no longer) this is a search of them all.
+	const found = savedMatching(saved, search);
+	const partial = state.partial === true;
 	return (
-		<>
-			<TableFrame fill>
-				<table className={table}>
-					<thead>
-						<tr>
-							<th className={th} scope="col">
-								Name
-							</th>
-							<th className={th} scope="col">
-								Saved from
-							</th>
-							<th className={th} scope="col">
-								Type
-							</th>
-							<th className={`${th} text-right`} scope="col">
-								Size
-							</th>
-							<th className={th} scope="col">
-								Created
-							</th>
-							<th className={`${th} text-right`} scope="col">
-								Uses
-							</th>
-							<th className={th} scope="col">
-								<span className="kt-sr-only">Actions</span>
-							</th>
-						</tr>
-					</thead>
-					<tbody>
-						{saved.map((entry) => (
-							<SavedRow
-								key={entry.id}
-								entry={entry}
-								now={now}
-								onStart={onStartFrom && (() => onStartFrom(entry))}
-								onBrowse={() => onBrowse(entry)}
-								onHosts={source.hosts && (() => setShowingHosts(entry.id))}
-								onDelete={() => ask(entry)}
-							/>
-						))}
-					</tbody>
-				</table>
-			</TableFrame>
+		<div ref={list} className="kt-fill flex min-w-0 flex-col gap-3">
+			<div className={narrow ? "min-w-0" : "max-w-(--kt-popover-width)"}>
+				<ListSearch
+					ref={searchRef}
+					label="Search saved snapshots"
+					over="name, source or labels"
+					value={search}
+					onChange={onSearch}
+					onEnter={() => list.current?.querySelector<HTMLElement>("[data-snapshot] button")?.focus()}
+					narrow={narrow}
+				/>
+			</div>
+			<p role="status" className="kt-sr-only">
+				{search.trim() === "" || partial ? "" : `${plural(found.length, "saved snapshot")} found`}
+			</p>
+			{found.length === 0 ? (
+				<p className="m-0 flex items-center gap-2 text-sm text-muted">
+					{partial ? "No saved snapshots match so far." : "No saved snapshots match."}
+					<Button
+						size="xs"
+						variant="ghost"
+						onClick={() => {
+							onSearch("");
+							searchRef.current?.focus();
+						}}
+					>
+						Clear search
+					</Button>
+				</p>
+			) : (
+				<TableFrame fill>
+					<table className={table}>
+						<thead>
+							<tr>
+								<th className={th} scope="col">
+									Name
+								</th>
+								<th className={th} scope="col">
+									Saved from
+								</th>
+								<th className={th} scope="col">
+									Type
+								</th>
+								<th className={`${th} text-right`} scope="col">
+									Size
+								</th>
+								<th className={th} scope="col">
+									Created
+								</th>
+								<th className={`${th} text-right`} scope="col">
+									Uses
+								</th>
+								<th className={th} scope="col">
+									<span className="kt-sr-only">Actions</span>
+								</th>
+							</tr>
+						</thead>
+						<tbody>
+							{found.map((entry) => (
+								<SavedRow
+									key={entry.id}
+									entry={entry}
+									now={now}
+									onStart={onStartFrom && (() => onStartFrom(entry))}
+									onBrowse={() => onBrowse(entry)}
+									onHosts={source.hosts && (() => setShowingHosts(entry.id))}
+									onDelete={() => ask(entry)}
+								/>
+							))}
+						</tbody>
+					</table>
+				</TableFrame>
+			)}
 			{/* Its hosts in a dialog of their own: the list's columns are what each snapshot is, not where it is. */}
 			<Dialog
 				open={hostsShown !== undefined}
@@ -255,6 +294,6 @@ export function SavedList({
 					<strong>{deleting?.name}</strong> goes for good. Sandboxes already started from it keep their own disks.
 				</p>
 			</ConfirmDelete>
-		</>
+		</div>
 	);
 }

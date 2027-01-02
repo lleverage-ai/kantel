@@ -58,10 +58,18 @@ const joinFolder = <T,>(first: HistoryPage<T>, read: ReadOn<T> | undefined): His
  * `useLoad` for a folder: every entry of every part, in the order they were read. One can come twice, where files were
  * made between two reads, with new ones before it: none is dropped, and the later of the two is the newer. Read again,
  * as many parts are as were shown or asked for, and take the place of them all at once.
+ *
+ * `begins` is called as each read does, and what it answers once that read has every part: never for one that failed, or
+ * that a newer one replaced.
  */
-export const useFolder = <T,>(load: () => Promise<HistoryPage<T>>, deps: DependencyList): HistoryRead<T> =>
+export const useFolder = <T,>(
+	load: () => Promise<HistoryPage<T>>,
+	deps: DependencyList,
+	begins?: () => () => void,
+): HistoryRead<T> =>
 	useParts(
 		async (parts, signal) => {
+			const whole = begins?.();
 			let { items, more } = await load();
 			let read = 1;
 			for (; more !== undefined && read < parts.current && !signal.aborted; read++) {
@@ -69,7 +77,10 @@ export const useFolder = <T,>(load: () => Promise<HistoryPage<T>>, deps: Depende
 				items = [...items, ...next.items];
 				more = next.more;
 			}
-			if (!signal.aborted) parts.current = read;
+			if (!signal.aborted) {
+				parts.current = read;
+				whole?.();
+			}
 			return { items, ...(more === undefined ? {} : { more }) };
 		},
 		deps,

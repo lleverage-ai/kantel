@@ -448,11 +448,12 @@ func TestManifestCacheInvalidatedOnWriteError(t *testing.T) {
 	}
 }
 
-// The cached encoded manifest (s.manRaw) is reused across unchanged Exec calls and invalidated whenever WriteFile,
-// Exec, or Stop changes or drops the manifest so a stale manifest is never sent to the runtime.
+// The cached encoded manifest (s.manRaw) is kept byte-for-byte from each durable write (WriteFile, DeleteFile, and
+// mutating Exec), reused without re-marshalling across subsequent Exec calls, and cleared when the sandbox stops.
 func TestEncodedManifestCacheInvalidation(t *testing.T) {
 	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"a.txt": "a"}, nil, nil)
 	s := m.sandboxes["iso_1"]
+	manPath := filepath.Join(s.dir, "manifest.json")
 	var sent []Manifest
 	var reply Manifest
 	m.runtimes = map[string]*runtime{"acct": runtimeAt(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -482,13 +483,22 @@ func TestEncodedManifestCacheInvalidation(t *testing.T) {
 		t.Fatal("expected s.manRaw to be reused across unchanged Exec calls")
 	}
 
-	// WriteFile invalidates s.manRaw so the next Exec sends the updated file.
+	// WriteFile keeps the exact compact JSON bytes just written to manifest.json, and the next Exec reuses them.
 	if err := m.WriteFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/b.txt"}, []byte("b")); err != nil {
 		t.Fatal(err)
 	}
-	if s.manRaw != nil {
-		t.Fatal("expected WriteFile to clear s.manRaw")
+	if len(s.manRaw) == 0 || &s.manRaw[0] == firstPtr {
+		t.Fatal("expected WriteFile to replace s.manRaw with the newly written bytes")
 	}
+	onDisk, err := os.ReadFile(manPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(s.manRaw) != string(onDisk) {
+		t.Fatalf("s.manRaw differs from manifest.json on disk:\nraw:  %s\ndisk: %s", s.manRaw, onDisk)
+	}
+	afterWritePtr := &s.manRaw[0]
+
 	shaC, err := m.putBlob("acct", []byte("c"))
 	if err != nil {
 		t.Fatal(err)
@@ -504,9 +514,18 @@ func TestEncodedManifestCacheInvalidation(t *testing.T) {
 	if _, ok := sent[2]["b.txt"]; !ok {
 		t.Fatalf("Exec after WriteFile sent stale manifest: %+v", sent[2])
 	}
-	if s.manRaw != nil {
-		t.Fatal("expected changed Exec manifest to clear s.manRaw")
+	// Mutating Exec keeps the exact bytes just written to manifest.json; the next Exec reuses them directly.
+	if len(s.manRaw) == 0 || &s.manRaw[0] == afterWritePtr {
+		t.Fatal("expected mutating Exec to replace s.manRaw with the newly written bytes")
 	}
+	onDisk, err = os.ReadFile(manPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(s.manRaw) != string(onDisk) {
+		t.Fatalf("s.manRaw after Exec differs from manifest.json on disk:\nraw:  %s\ndisk: %s", s.manRaw, onDisk)
+	}
+	afterExecPtr := &s.manRaw[0]
 	reply = nil
 	if _, err := m.Exec(context.Background(), proto.ExecParams{SandboxID: "iso_1", Command: "true"}, nil); err != nil {
 		t.Fatal(err)
@@ -514,12 +533,21 @@ func TestEncodedManifestCacheInvalidation(t *testing.T) {
 	if _, ok := sent[3]["c.txt"]; !ok {
 		t.Fatalf("Exec after changed Exec sent stale manifest: %+v", sent[3])
 	}
+	if len(s.manRaw) == 0 || &s.manRaw[0] != afterExecPtr {
+		t.Fatal("expected follow-up Exec to reuse s.manRaw retained by mutating Exec")
+	}
 
-	// Stop drops both s.man and s.manRaw.
+	// Stop drops both s.man and s.manRaw; writing while stopped keeps neither in memory.
 	if _, err := m.Stop(context.Background(), proto.StopParams{SandboxID: "iso_1"}); err != nil {
 		t.Fatal(err)
 	}
 	if s.man != nil || s.manRaw != nil {
 		t.Fatal("expected Stop to clear both s.man and s.manRaw")
+	}
+	if err := m.WriteFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/stopped.txt"}, []byte("s")); err != nil {
+		t.Fatal(err)
+	}
+	if s.man != nil || s.manRaw != nil {
+		t.Fatal("expected WriteFile on a stopped sandbox to retain neither s.man nor s.manRaw")
 	}
 }

@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { Story, StoryDefault } from "../../workbench/ladle.ts";
 import { FileThereError, FileTooLargeError, type FileUpload } from "../compute-model.ts";
 import { FileUploads } from "./file-uploads.tsx";
-import { createUploads, type Dropped } from "./uploads.ts";
+import { createUploads, type Dropped, type Uploads } from "./uploads.ts";
 
 export default { title: "Compute/File uploads" } satisfies StoryDefault;
 
@@ -15,13 +15,21 @@ const sized = (name: string, size: number, isFolder = false): Dropped => ({
 
 type Send = (path: string, how: FileUpload) => Promise<void>;
 
-function Scenario({ files, send, folder = "home/user" }: { files: readonly Dropped[]; send: Send; folder?: string }) {
+function Scenario({
+	files,
+	send,
+	folder = "home/user",
+	then,
+}: {
+	files: readonly Dropped[];
+	send: Send;
+	folder?: string;
+	then?: (uploads: Uploads) => void;
+}) {
 	const [uploads] = useState(() => {
-		const made = createUploads(
-			(path, _file, how) => send(path, how),
-			() => {},
-		);
+		const made = createUploads((path, _file, how) => send(path, how));
 		made.add(folder, files);
+		then?.(made);
 		return made;
 	});
 	return <FileUploads uploads={uploads} sandboxId="sbx_7f3k2m9qa1" />;
@@ -75,3 +83,29 @@ export const Finishing: Story = () => (
 		}}
 	/>
 );
+
+/** Cancelled on their way, one of them in place of a file that was there: each may have arrived first. */
+export const Cancelled: Story = () => (
+	<Scenario
+		files={[sized("notes.md", 412), sized("data.csv", 18 * MB)]}
+		send={async (path, { replace, signal }) => {
+			if (path.endsWith("notes.md") && !replace) throw new FileThereError();
+			return new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+		}}
+		then={(uploads) => {
+			const cancelled = new Set<number>();
+			uploads.subscribe(() => {
+				for (const { key, state } of uploads.list()) {
+					if (state.is === "asks") uploads.replace(key);
+					if (state.is !== "sending" || cancelled.has(key)) continue;
+					cancelled.add(key);
+					uploads.remove(key);
+				}
+			});
+		}}
+	/>
+);
+
+/** The same on a phone. */
+export const CancelledMobile: Story = () => <Cancelled />;
+CancelledMobile.meta = { width: 390 };

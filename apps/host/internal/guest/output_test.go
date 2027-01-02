@@ -377,3 +377,71 @@ func TestAStreamWithNoEndReadsAsCut(t *testing.T) {
 		t.Fatalf("with no end file, after a restart: %q, %+v", got, last)
 	}
 }
+
+func TestCommandOutputTailReadsSuffixInOneCall(t *testing.T) {
+	client := clientFor(t, (&Server{OutputDir: t.TempDir()}).Handler())
+	ctx := context.Background()
+	if _, err := client.Exec(ctx, ExecRequest{Cwd: os.TempDir(), ID: "cmd_tail", Command: "printf 0123456789abcdef"}); err != nil {
+		t.Fatal(err)
+	}
+	// Longer than last: returns exact suffix with offset = size - last.
+	tail, err := client.CommandOutputTail(ctx, "cmd_tail", StreamStdout, 6)
+	if err != nil || !tail.Known || tail.Offset != 10 || tail.Size != 16 || !tail.Ended {
+		t.Fatalf("tail: %+v, %v", tail, err)
+	}
+	if data, _ := base64.StdEncoding.DecodeString(tail.Data); string(data) != "abcdef" {
+		t.Fatalf("tail data: %q", data)
+	}
+	// Shorter than last: returns the whole stream from offset 0.
+	whole, err := client.CommandOutputTail(ctx, "cmd_tail", StreamStdout, 100)
+	if err != nil || whole.Offset != 0 || whole.Size != 16 {
+		t.Fatalf("whole: %+v, %v", whole, err)
+	}
+	if data, _ := base64.StdEncoding.DecodeString(whole.Data); string(data) != "0123456789abcdef" {
+		t.Fatalf("whole data: %q", data)
+	}
+	// Invalid last (0 or negative) is refused with 400.
+	if _, err := client.CommandOutputTail(ctx, "cmd_tail", StreamStdout, 0); !IsRefused(err) {
+		t.Fatalf("last=0: %v", err)
+	}
+	if _, err := client.CommandOutputTail(ctx, "cmd_tail", StreamStdout, -4); !IsRefused(err) {
+		t.Fatalf("last=-4: %v", err)
+	}
+	// Growing stream: a tail read snapshots a consistent [Offset, Size) suffix, and reading from Offset+len(data)
+	// picks up every byte written after without a gap.
+	gate := filepath.Join(t.TempDir(), "go")
+	if _, err := client.StartCommand(ctx, ExecRequest{Cwd: os.TempDir(), ID: "cmd_grow", Command: "printf 0123456789; while [ ! -e " + gate + " ]; do sleep 0.02; done; printf ABCDEF"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	var first CommandOutput
+	for {
+		first, err = client.CommandOutputTail(ctx, "cmd_grow", StreamStdout, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first.Size == 10 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("first chunk never arrived: %+v", first)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	firstBytes, _ := base64.StdEncoding.DecodeString(first.Data)
+	if first.Offset != 6 || string(firstBytes) != "6789" || first.Ended {
+		t.Fatalf("live tail: %+v (%q)", first, firstBytes)
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitEnded(t, client, "cmd_grow")
+	rest, err := client.CommandOutput(ctx, "cmd_grow", StreamStdout, first.Offset+int64(len(firstBytes)), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restBytes, _ := base64.StdEncoding.DecodeString(rest.Data)
+	if string(restBytes) != "ABCDEF" || !rest.Ended || rest.Size != 16 {
+		t.Fatalf("follow after tail: %+v (%q)", rest, restBytes)
+	}
+}

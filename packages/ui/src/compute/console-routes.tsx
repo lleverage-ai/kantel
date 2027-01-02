@@ -391,6 +391,7 @@ const ROUTES: { readonly [K in Exclude<ComputeChunkKey, "first-run" | "account-d
 			sandboxHref={(id) => sandboxPath(props.base, id)}
 			newFromHref={(id) => `${computePath("sandboxes", props.base)}?new&from=${encodeURIComponent(id)}`}
 			navigate={props.navigate}
+			narrow={props.narrow}
 			timing={props.timing}
 		/>
 	),

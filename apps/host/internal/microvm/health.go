@@ -162,17 +162,20 @@ func (m *Manager) guestAnswers(ctx context.Context, s *sandbox) bool {
 
 // reset ends the VM of s, which the host has running, as a power cut would: its disk stays as it is (its journal
 // replays at the next boot), its memory goes. s is stopped then, for a cold boot. Called with s.mu held.
-func (m *Manager) reset(s *sandbox, why string) {
-	m.endMachine(s)
+func (m *Manager) reset(s *sandbox, why string) error {
+	m.log.Warn("resetting a sandbox's VM", "sandbox", s.meta.ID, "why", why)
 	s.meta.Memory = false
+	if err := m.endMachine(s); err != nil {
+		return err
+	}
 	// A write that fails leaves it unsaved, for a later call to write.
 	_ = m.writeMeta(s)
-	m.log.Warn("reset a sandbox's VM", "sandbox", s.meta.ID, "why", why)
+	return nil
 }
 
 // endMachine ends s's VM, if it has one, and gives back all the host has for it: s is stopped then, which the caller
-// writes. Called with s.mu held.
-func (m *Manager) endMachine(s *sandbox) {
+// writes. An error is that the VM hasn't gone yet, and s is stopping until it has (stoppedOnceGone). Called with s.mu held.
+func (m *Manager) endMachine(s *sandbox) error {
 	machine := s.machine
 	// Let go first, so its watch doesn't take the exit for the VM's own.
 	s.machine = nil
@@ -186,11 +189,11 @@ func (m *Manager) endMachine(s *sandbox) {
 		mt.Close()
 	}
 	m.closeSigning(s)
-	m.dropLink(s)
-	m.releaseBundles(s, nil)
-	s.meta.State = proto.StateStopped
-	s.meta.Pid = 0
 	if s.unresponsive != "" {
 		s.setUnresponsive("")
 	}
+	return m.stoppedOnceGone(s, func() {
+		m.dropLink(s)
+		m.releaseBundles(s, nil)
+	})
 }

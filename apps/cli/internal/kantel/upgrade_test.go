@@ -2,6 +2,8 @@ package kantel
 
 import (
 	"encoding/json"
+	"maps"
+	"strings"
 	"testing"
 )
 
@@ -36,13 +38,86 @@ func TestUpgradeSendsWhatWasAsked(t *testing.T) {
 
 	for _, argv := range [][]string{
 		{"upgrade", "sbx_test1", "--from", "monorepo-ci", "--disk", "60"},
-		{"upgrade", "sbx_test1", "--vcpus", "2"},
+		{"upgrade", "sbx_test1", "--from", "monorepo-ci", "--vcpus", "2"},
 		{"upgrade", "sbx_test1", "--size", "large", "--vcpus", "2", "--memory", "4"},
 		{"upgrade", "sbx_test1", "--wait", "--no-wait"},
 	} {
 		r := run(t, argv, opts{})
 		eq(t, "refused", r.Code, 2)
 		eq(t, "calls", len(r.Calls), 0)
+	}
+}
+
+// One of --vcpus and --memory has the other of the default machine, or the nearest to it that goes with the one given.
+func TestHalfAMachineIsMadeWhole(t *testing.T) {
+	shapes := map[string]any{"isolate": map[string]any{}, "microvm": map[string]any{"custom": true, "presets": []any{},
+		"vcpus":           map[string]any{"min": 1, "max": 16, "step": 1, "default": 4},
+		"memoryMb":        map[string]any{"min": 512, "max": 65536, "step": 512, "default": 2048},
+		"memoryMbPerVcpu": map[string]any{"min": 512, "max": 8192}}}
+	made := func(call) any {
+		return sandbox(map[string]any{"type": "microvm", "resources": map[string]any{"vcpus": 4, "memoryMb": 8192, "diskGb": 50}})
+	}
+	rs := func(answer any) routes {
+		return routes{"GET /v1/sandbox-shapes": func(call) any { return answer }, "POST /v1/sandboxes": made, "POST /v1/sandboxes/sbx_test1/upgrade": made,
+			"GET /v1/sandboxes/sbx_test1": func(call) any {
+				return sandbox(map[string]any{"accountId": "acc_team", "poolId": "pool_ci"})
+			}}
+	}
+	for line, want := range map[string]string{
+		"new --memory 8":              `{"memoryMb":8192,"vcpus":4}`,
+		"new --memory 64":             `{"memoryMb":65536,"vcpus":8}`,
+		"new --memory 1":              `{"memoryMb":1024,"vcpus":2}`,
+		"new --memory 0.25":           `{"memoryMb":256,"vcpus":1}`, // Less than any has: Kantel's to refuse.
+		"new --vcpus 2 --disk 60":     `{"diskGb":60,"memoryMb":2048,"vcpus":2}`,
+		"new --vcpus 16":              `{"memoryMb":8192,"vcpus":16}`,
+		"upgrade sbx_test1 --vcpus 8": `{"memoryMb":4096,"vcpus":8}`,
+	} {
+		r := run(t, strings.Fields(line), opts{routes: rs(shapes)})
+		eq(t, line+": "+r.Stderr, r.Code, 0)
+		got, _ := json.Marshal(r.Calls[len(r.Calls)-1].Body["resources"])
+		eq(t, line, string(got), want)
+		contains(t, line+" says", r.Stdout, "4 vCPU, 8 GB memory, 50 GB disk")
+	}
+	// The default is that of the hosts it may go on, and nothing is asked where both are given.
+	r := run(t, strings.Fields("new --memory 8 --on box --pool ci --host-label site=home --account acc_1"), opts{routes: rs(shapes)})
+	query, _ := json.Marshal(r.Calls[0].Query)
+	eq(t, "asked of", string(query), `{"account":["acc_1"],"host":["box"],"hostLabel.site":["home"],"pool":["ci"]}`)
+	eq(t, "both given", len(run(t, strings.Fields("new --vcpus 4 --memory 8"), opts{routes: rs(shapes)}).Calls), 1)
+
+	// An upgrade's are its own account's and pool's, whatever account this command acts in.
+	r = run(t, strings.Fields("upgrade sbx_test1 --memory 8 --account acc_1"), opts{routes: rs(shapes)})
+	query, _ = json.Marshal(r.Calls[1].Query)
+	eq(t, "an upgrade's", string(query), `{"account":["acc_team"],"pool":["pool_ci"]}`)
+
+	// Hosts that make only what they name have the other from there.
+	named := maps.Clone(shapes["microvm"].(map[string]any))
+	named["custom"] = false
+	preset := func(name string, vcpus, memoryMb int) any {
+		return map[string]any{"name": name, "vcpus": vcpus, "memoryMb": memoryMb, "diskGb": 20}
+	}
+	named["presets"] = []any{preset("small", 1, 1024), preset("default", 4, 2048), preset("large", 4, 8192), preset("xlarge", 16, 8192)}
+	only := map[string]any{"isolate": map[string]any{}, "microvm": named}
+	for line, want := range map[string]string{
+		"new --memory 1": `{"memoryMb":1024,"vcpus":1}`,
+		"new --memory 8": `{"memoryMb":8192,"vcpus":4}`,
+		"new --vcpus 4":  `{"memoryMb":2048,"vcpus":4}`,
+	} {
+		r := run(t, strings.Fields(line), opts{routes: rs(only)})
+		got, _ := json.Marshal(r.Calls[len(r.Calls)-1].Body["resources"])
+		eq(t, line+" of the named", string(got), want)
+	}
+	r = run(t, strings.Fields("new --vcpus 3"), opts{routes: rs(only)})
+	contains(t, "none named", r.Stderr, "these hosts make only their named sizes, and none has that: kantel sizes lists them")
+	eq(t, "none named: nothing made", len(r.Calls), 1)
+
+	for why, answer := range map[string]any{
+		"no host this sandbox may use offers microVMs now": map[string]any{"isolate": map[string]any{}},
+		"(forbidden: No): give both":                       kantelError(403, "forbidden", "No"),
+	} {
+		r := run(t, strings.Fields("new --memory 8"), opts{routes: rs(answer)})
+		eq(t, why, r.Code, 1)
+		contains(t, why, r.Stderr, why)
+		eq(t, why+": nothing made", len(r.Calls), 1)
 	}
 }
 

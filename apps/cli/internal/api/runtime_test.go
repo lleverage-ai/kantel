@@ -391,3 +391,31 @@ func TestSaysNothingIsListening(t *testing.T) {
 		}
 	}
 }
+
+// An answer larger than any of Kantel's is refused, in words and without asking again, rather than read into memory.
+func TestReadsNoMoreThanAnAnswerMayBe(t *testing.T) {
+	size, calls := maxAnswer, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		some := []byte(strings.Repeat(" ", 1<<20))
+		for left := size; left > 0; left -= len(some) {
+			if _, err := w.Write(some[:min(left, len(some))]); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL + "/v1", HTTP: srv.Client()}
+	if err := c.Do(context.Background(), Call{Method: "GET", Path: "/sandboxes"}); err != nil {
+		t.Errorf("the largest: %v", err)
+	}
+	size++
+	err := c.Do(context.Background(), Call{Method: "GET", Path: "/sandboxes"})
+	if want := "the answer to GET /sandboxes from " + srv.URL + " is larger than 64 MiB, the most kantel reads"; err == nil || err.Error() != want {
+		t.Errorf("one byte more: %v, want %s", err, want)
+	}
+	if calls != 2 {
+		t.Errorf("%d calls, want 2", calls)
+	}
+}

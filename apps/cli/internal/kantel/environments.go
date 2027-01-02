@@ -40,6 +40,7 @@ func environments() cli.Section {
 		envGrantRmCommand(),
 		egressCommand(),
 		egressPolicyCommand(),
+		egressSetCommand(),
 		egressListCommand("allow"),
 		egressListCommand("deny"),
 		grantCommand(),
@@ -99,7 +100,7 @@ func envListCommand() *cli.Command {
 
 func envCreateCommand() *cli.Command {
 	return &cli.Command{
-		Name: "env create", Summary: "Make an environment: variables, secret files, repos and grants for new sandboxes",
+		Name: "env create", Summary: "Make an environment: variables, secret files, repos and egress rules for new sandboxes",
 		Args:    []cli.Arg{{Name: "name"}},
 		Flags:   []cli.Flag{{Name: "description", Type: cli.String, Value: "<text>", Description: "What it is for"}},
 		Details: "A name is lower-case letters, digits and hyphens, unique in the account.",
@@ -144,7 +145,7 @@ func envCreateCommand() *cli.Command {
 
 func envShowCommand() *cli.Command {
 	return &cli.Command{
-		Name: "env show", Summary: "Show an environment: its variables (never a protected one's value), files, repos and grants",
+		Name: "env show", Summary: "Show an environment: its variables (never a protected one's value), files, repos and egress rules",
 		Args: []cli.Arg{envArg},
 		Run: func(c *cli.Context) error {
 			client, err := Client(c)
@@ -389,8 +390,8 @@ func envGrantCommand() *cli.Command {
 
 func envGrantRmCommand() *cli.Command {
 	return &cli.Command{
-		Name: "env grant rm", Summary: "Remove one of an environment's grants",
-		Args: []cli.Arg{envArg, {Name: "grant-id"}},
+		Name: "env grant rm", Summary: "Remove one of an environment's egress rules",
+		Args: []cli.Arg{envArg, {Name: "rule-id"}},
 		Run: func(c *cli.Context) error {
 			client, err := Client(c)
 			if err != nil {
@@ -430,7 +431,7 @@ func egressCommand() *cli.Command {
 			{Name: "limit", Type: cli.String, Value: "<n>", Description: "At most this many, newest first (default 100, or with --denied all; Kantel keeps 1000)"},
 		},
 		Details: "It says whether each was allowed, and which protected variables were swapped in. CODE/RULE is the\n" +
-			"X-Kantel-Proxy-Error code the sandbox saw, and the grant or setting that decided.\n" +
+			"X-Kantel-Proxy-Error code the sandbox saw, and the rule or setting that decided.\n" +
 			"Paths are kept without their query. An HTTPS tunnel the proxy doesn't open shows as one CONNECT, with no\n" +
 			"status: an HTTP error inside it (a 503, say) is the site's. The proxy's own failures show as upstream-failed.\n" +
 			"kantel egress policy shows what the account's sandboxes may reach.",
@@ -487,7 +488,7 @@ func grantCommand() *cli.Command {
 		Flags: grantFlags,
 		Details: grantDetails + "\n  kantel grant web deny api.github.com --method DELETE --path '/repos/**'\n" +
 			"A running sandbox has it once this answers, or is said to get it shortly where its host is slow or away.\n" +
-			"kantel egress <sandbox> shows its grants.",
+			"kantel egress <sandbox> shows its rules.",
 		Run: func(c *cli.Context) error {
 			grant, err := parseGrant(c.Arg(1), c.Arg(2), c.List("method"), c.List("path"))
 			if err != nil {
@@ -524,8 +525,8 @@ func grantCommand() *cli.Command {
 
 func grantRmCommand() *cli.Command {
 	return &cli.Command{
-		Name: "grant rm", Summary: "Remove one of a sandbox's own grants",
-		Args: []cli.Arg{{Name: "sandbox"}, {Name: "grant-id"}},
+		Name: "grant rm", Summary: "Remove one of a sandbox's own egress rules",
+		Args: []cli.Arg{{Name: "sandbox"}, {Name: "rule-id"}},
 		Run: func(c *cli.Context) error {
 			client, err := Client(c)
 			if err != nil {

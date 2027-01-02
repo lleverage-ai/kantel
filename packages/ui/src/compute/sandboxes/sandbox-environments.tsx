@@ -131,7 +131,7 @@ export function SandboxEnvironments({
 				<Skeleton lines={2} />
 			) : listed.length === 0 ? (
 				<p className="m-0 text-sm text-muted">
-					None. Attach one to give it an environment's variables, secret files, repositories and grants.
+					None. Attach one to give it an environment's variables, secret files, repositories and egress rules.
 				</p>
 			) : (
 				<>
@@ -326,8 +326,8 @@ function AttachDialog({
 						]}
 						hint={
 							attached.length === 0
-								? "New commands get its variables. Its grants and protected variables apply once the host has them."
-								: "It goes last, so it wins where it sets what another does. New commands get its variables. Its grants and protected variables apply once the host has them."
+								? "New commands get its variables. Its egress rules and protected variables apply once the host has them."
+								: "It goes last, so it wins where it sets what another does. New commands get its variables. Its egress rules and protected variables apply once the host has them."
 						}
 					/>
 				)}
@@ -363,8 +363,8 @@ function DetachDialog({
 			onConfirm={onDetach}
 		>
 			<p>
-				<strong>{env.name}</strong>'s variables go from new commands, its grants go, and its protected variables stop
-				resolving, so requests that use them fail.
+				<strong>{env.name}</strong>'s variables go from new commands, its egress rules go, and its protected variables
+				stop resolving, so requests that use them fail.
 			</p>
 			<p>Files it wrote and repositories it cloned stay. Running processes keep the env they started with.</p>
 		</ConfirmDialog>

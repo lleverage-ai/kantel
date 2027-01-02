@@ -28,7 +28,7 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 		req.Keep = p.CommandID != "" && !p.Detached
 		res, err := client.Exec(ctx, req)
 		// Only a call that broke with no answer from the guest: a refusal the guest answered is the command's own.
-		if err != nil && guest.StatusOf(err) == 0 && req.Keep && ctx.Err() == nil && m.suspendedSince(p.SandboxID, suspends) {
+		if err != nil && guest.StatusOf(err) == 0 && req.Keep && ctx.Err() == nil && m.suspendedSince(ctx, p.SandboxID, suspends) {
 			return proto.ExecResult{}, &proto.Error{Code: proto.ErrSuspended, Message: fmt.Sprintf("sandbox %s was stopped keeping its memory as command %s ran (a pause, or a move to another host): the command carries on in it", p.SandboxID, p.CommandID)}
 		}
 		return execResultOf(res), err
@@ -136,7 +136,17 @@ func (m *Manager) CommandOutput(ctx context.Context, p proto.ExecOutputParams) (
 	if err != nil {
 		return proto.ExecOutput{}, err
 	}
-	out, err := client.CommandOutput(ctx, p.CommandID, p.Stream, p.Offset, p.Length)
+	var out guest.CommandOutput
+	if p.Last > 0 {
+		out, err = client.CommandOutputTail(ctx, p.CommandID, p.Stream, p.Last)
+		// A guest from before `last` ignores it and answers from offset 0; for streams longer than p.Last, read the tail
+		// in a second local guest call rather than returning the beginning.
+		if err == nil && out.Known && out.Size > p.Last && out.Offset == 0 {
+			out, err = client.CommandOutput(ctx, p.CommandID, p.Stream, out.Size-p.Last, p.Last)
+		}
+	} else {
+		out, err = client.CommandOutput(ctx, p.CommandID, p.Stream, p.Offset, p.Length)
+	}
 	switch {
 	case guest.IsUnknownRoute(err):
 		return proto.ExecOutput{}, &proto.Error{Code: proto.ErrUnsupported, Message: "this sandbox's guest agent keeps no command output; it is kept from its next boot on a current image"}

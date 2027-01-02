@@ -43,6 +43,10 @@ const (
 	progressInterval = 15 * time.Second
 	// maxWaitMs is the longest any one tool call waits: an exec's longest timeout, or command_get's longest waitMs.
 	maxWaitMs = 600_000
+	// maxMessage is the longest message taken, in bytes: the longest a tool has a use for is file_write's, of a 1 MiB file.
+	maxMessage = 16 << 20
+	// maxAtOnce is the most messages in a batch, and the most tool calls under way at once.
+	maxAtOnce = 64
 	// maxDetachedMs is the longest limit a detached command may be given.
 	maxDetachedMs = 86_400_000
 )
@@ -114,6 +118,8 @@ type mcpServer struct {
 	mu sync.Mutex
 	// calls are the tool calls under way, by request ID, to cancel on notifications/cancelled.
 	calls map[string]context.CancelFunc
+	// working is how many tools are at work, those of cancelled calls too until they have stopped.
+	working int
 }
 
 func newMCPServer(client *api.Client, version, account string, log func(string)) *mcpServer {
@@ -149,6 +155,9 @@ func (s *mcpServer) handle(ctx context.Context, message any, notify func(any)) a
 	}
 	if len(batch) == 0 {
 		return failure(nil, rpcInvalidRequest, "Invalid request: an empty batch")
+	}
+	if len(batch) > maxAtOnce {
+		return failure(nil, rpcInvalidRequest, fmt.Sprintf("Invalid request: a batch of %d messages, and at most %d are taken", len(batch), maxAtOnce))
 	}
 	answers := make([]any, len(batch))
 	var wg sync.WaitGroup
@@ -259,6 +268,9 @@ func (s *mcpServer) callTool(parent context.Context, id any, params map[string]a
 	if problem := validateArguments(tool.Schema, args); problem != "" {
 		return success(id, errorResult("Invalid arguments: "+problem))
 	}
+	if !s.startWork() {
+		return success(id, errorResult(fmt.Sprintf("%d tool calls are under way, the most there may be at once: call again once one has ended", maxAtOnce)))
+	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	key, keyed := callKey(id)
@@ -309,6 +321,7 @@ func (s *mcpServer) callTool(parent context.Context, id any, params map[string]a
 	}
 	finished := make(chan outcome, 1)
 	go func() {
+		defer s.endWork()
 		defer func() {
 			if r := recover(); r != nil {
 				finished <- outcome{err: fmt.Errorf("%v", r)}
@@ -346,6 +359,23 @@ func (s *mcpServer) callTool(parent context.Context, id any, params map[string]a
 	return success(id, errorResult(o.err.Error()))
 }
 
+// startWork counts a tool call in, and is false where as many as there may be are under way; endWork counts it out.
+func (s *mcpServer) startWork() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.working >= maxAtOnce {
+		return false
+	}
+	s.working++
+	return true
+}
+
+func (s *mcpServer) endWork() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.working--
+}
+
 // nameSandbox makes a call's sandboxId an ID where it is a name, as nameSandboxes does for a command, so a tool only ever
 // has an ID. An ID asks Kantel nothing.
 func (s *mcpServer) nameSandbox(ctx context.Context, args toolArgs) error {
@@ -353,7 +383,7 @@ func (s *mcpServer) nameSandbox(ctx context.Context, args toolArgs) error {
 	if ref == "" || isSandboxID(ref) {
 		return nil
 	}
-	id, err := sandboxNamed(ctx, s.client, accountPtr(s.account), ref, time.Now())
+	named, err := sandboxNamed(ctx, s.client, accountPtr(s.account), ref, time.Now())
 	var unnamed *cli.Error
 	if errors.As(err, &unnamed) {
 		// In place of its hint, which names a command.
@@ -362,7 +392,7 @@ func (s *mcpServer) nameSandbox(ctx context.Context, args toolArgs) error {
 	if err != nil {
 		return err
 	}
-	args["sandboxId"] = id
+	args["sandboxId"] = named.ID
 	return nil
 }
 
@@ -397,15 +427,23 @@ func serveMCP(ctx context.Context, s *mcpServer, in io.Reader, out, errOut io.Wr
 			return
 		}
 		callCtx, cancel := context.WithCancel(ctx)
+		forget := func() {}
 		if key, keyed := callKey(idOf(m["id"])); keyed && method == "tools/call" {
 			s.mu.Lock()
 			s.calls[key] = cancel
 			s.mu.Unlock()
+			forget = func() {
+				s.mu.Lock()
+				delete(s.calls, key)
+				s.mu.Unlock()
+			}
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer cancel()
+			// Also for one refused before it began, which a server that runs for weeks would keep each of.
+			defer forget()
 			defer func() {
 				if r := recover(); r != nil {
 					fmt.Fprintf(errOut, "kantel mcp: %v\n", r)
@@ -423,12 +461,37 @@ func serveMCP(ctx context.Context, s *mcpServer, in io.Reader, out, errOut io.Wr
 	}
 	r := bufio.NewReader(in)
 	for {
-		line, err := r.ReadString('\n')
-		dispatch(line)
+		line, whole, err := readLine(r, maxMessage)
+		if whole {
+			dispatch(line)
+		} else {
+			// Which request it was isn't known, so the answer can't say.
+			tooLong := fmt.Sprintf("a message is longer than %d MiB, the most that is taken", maxMessage>>20)
+			s.log("kantel mcp: " + tooLong)
+			write(failure(nil, rpcInvalidRequest, "Invalid request: "+tooLong))
+		}
 		if err != nil {
 			break
 		}
 	}
 	wg.Wait()
 	return nil
+}
+
+// readLine is the next line of r, or what is left of it with the error that ended it. whole is false for one of more than
+// most bytes, which is read to its end and not kept, so the line after it is a line still.
+func readLine(r *bufio.Reader, most int) (line string, whole bool, err error) {
+	var kept []byte
+	whole = true
+	for {
+		part, err := r.ReadSlice('\n')
+		if whole = whole && len(kept)+len(part) <= most; whole {
+			kept = append(kept, part...)
+		} else {
+			kept = nil
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return string(kept), whole, err
+		}
+	}
 }

@@ -19,6 +19,7 @@ import {
 	sandboxStep,
 	showsCpu,
 	stoppedByText,
+	stopsInOrIdleText,
 	stopsInText,
 	type Template,
 } from "../compute-model.ts";
@@ -611,6 +612,20 @@ describe("the sandboxes list", () => {
 		expect(stopsInText({ ...running, stopsAt: 0 }, 0)).toBe("Now");
 		expect(stopsInText(running, 0)).toBe("Always on");
 		expect(stopsInText({ state: "stopped", stopsAt: 5 * MINUTE }, 0)).toBe("–");
+	});
+
+	it("names its idle stop on a phone only where that is the shorter", () => {
+		const running = { state: "running", idleStopMinutes: 30 } as const;
+		expect(stopsInOrIdleText({ ...running, stopsAt: 52 * MINUTE }, 0)).toBe("52m or 30m idle");
+		expect(stopsInOrIdleText({ ...running, stopsAt: 30 * MINUTE }, 0)).toBe("30m");
+		expect(stopsInOrIdleText({ ...running, stopsAt: 9 * MINUTE }, 0)).toBe("9m");
+		expect(stopsInOrIdleText({ ...running, stopsAt: 0 }, 0)).toBe("Now");
+		expect(stopsInOrIdleText({ ...running, autoStopMinutes: null }, 0)).toBe("30m idle");
+		expect(stopsInOrIdleText({ state: "starting", autoStopMinutes: 60, idleStopMinutes: 30 }, 0)).toBe(
+			"1h or 30m idle",
+		);
+		expect(stopsInOrIdleText({ state: "stopped", stopsAt: 52 * MINUTE, idleStopMinutes: 30 }, 0)).toBe("–");
+		expect(stopsInOrIdleText({ state: "running", stopsAt: 52 * MINUTE }, 0)).toBe("52m");
 	});
 
 	it("says what stops a sandbox by itself, and Always on only where nothing does", () => {

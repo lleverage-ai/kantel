@@ -12,7 +12,7 @@ import { cellMono, SectionHeading, TableFrame, table, td, th } from "../parts.ts
 
 /** What both pages say on a deployment that keeps no protected values (`EnvironmentsSource.protectedValues`). */
 export const NO_PROTECTED_VALUES_TEXT =
-	"This deployment doesn't support protected variables or secret files. Plain variables, repositories and egress grants work.";
+	"This deployment doesn't support protected variables or secret files. Plain variables, repositories and egress rules work.";
 
 function Bindings({ bindings }: { bindings: readonly DestinationBinding[] }) {
 	return (

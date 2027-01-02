@@ -3,6 +3,7 @@ package microvm
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
@@ -101,6 +103,95 @@ func TestAnExecBrokenByAStopThatKeepsMemoryIsSuspended(t *testing.T) {
 			var pe *proto.Error
 			if got := errors.As(err, &pe) && pe.Code == proto.ErrSuspended; got != tc.suspended || err == nil {
 				t.Fatalf("answered %v, suspended %v", err, got)
+			}
+		})
+	}
+}
+
+func TestCommandOutputTailUsesOneGuestCallAndFallsBackForOlderGuest(t *testing.T) {
+	const payload = "0123456789abcdef"
+	for _, supportsLast := range []bool{true, false} {
+		name := "current guest"
+		if !supportsLast {
+			name = "older guest ignoring last"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("", "vsock-tail")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(dir) })
+			uds := filepath.Join(dir, "v.sock")
+			ln, err := net.Listen("unix", uds)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { ln.Close() })
+			var calls int
+			go func() {
+				for {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						defer conn.Close()
+						r := bufio.NewReader(conn)
+						if _, err := r.ReadString('\n'); err != nil {
+							return
+						}
+						fmt.Fprint(conn, "OK 1\n")
+						req, err := http.ReadRequest(r)
+						if err != nil {
+							return
+						}
+						calls++
+						q := req.URL.Query()
+						offset, _ := strconv.ParseInt(q.Get("offset"), 10, 64)
+						length, _ := strconv.ParseInt(q.Get("length"), 10, 64)
+						last, _ := strconv.ParseInt(q.Get("last"), 10, 64)
+						size := int64(len(payload))
+						if supportsLast && last > 0 {
+							offset = max(0, size-last)
+							length = size - offset
+						} else {
+							offset = min(offset, size)
+							length = min(length, size-offset)
+						}
+						out := guest.CommandOutput{
+							Known:  true,
+							Data:   base64.StdEncoding.EncodeToString([]byte(payload[offset : offset+length])),
+							Offset: offset,
+							Size:   size,
+							Ended:  true,
+							Limit:  guest.OutputKeepBytes,
+						}
+						body, _ := json.Marshal(out)
+						fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+					}()
+				}
+			}()
+			s := &sandbox{meta: meta{ID: "sbx_t", State: proto.StateRunning}, guest: guest.NewClient(uds)}
+			m := &Manager{sandboxes: map[string]*sandbox{"sbx_t": s}}
+			out, err := m.CommandOutput(context.Background(), proto.ExecOutputParams{
+				SandboxID: "sbx_t",
+				CommandID: "cmd_1",
+				Stream:    proto.ExecStdout,
+				Last:      6,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _ := base64.StdEncoding.DecodeString(out.Data)
+			if string(got) != "abcdef" || out.Offset != 10 || out.Size != 16 {
+				t.Fatalf("tail: %+v (%q)", out, got)
+			}
+			wantCalls := 1
+			if !supportsLast {
+				wantCalls = 2
+			}
+			if calls != wantCalls {
+				t.Fatalf("guest calls = %d, want %d", calls, wantCalls)
 			}
 		})
 	}

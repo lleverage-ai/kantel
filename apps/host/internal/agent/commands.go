@@ -518,8 +518,11 @@ func (h *Host) commandOutput(ctx context.Context, p proto.ExecOutputParams) (any
 	if p.Stream != proto.ExecStdout && p.Stream != proto.ExecStderr {
 		return nil, invalid("stream is %s or %s, not %q", proto.ExecStdout, proto.ExecStderr, p.Stream)
 	}
-	if p.Offset < 0 || p.Length < 0 {
-		return nil, invalid("offset and length can't be negative")
+	if p.Offset < 0 || p.Length < 0 || p.Last < 0 {
+		return nil, invalid("offset, length and last can't be negative")
+	}
+	if p.Last > proto.ExecOutputMaxRead {
+		p.Last = proto.ExecOutputMaxRead
 	}
 	if p.Length == 0 || p.Length > proto.ExecOutputMaxRead {
 		p.Length = proto.ExecOutputMaxRead

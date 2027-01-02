@@ -8,7 +8,7 @@ import type { SandboxBackend } from "../backend.ts";
 import { unresponsiveReason } from "../boots.ts";
 import type { Commands } from "../commands/commands.ts";
 import type { DiskHolders } from "../disks/disk-holders.ts";
-import { BACK_ON_HOST_REASON, inErrorFor } from "../error-causes.ts";
+import { BACK_ON_HOST_REASON, inErrorFor, mayChangeCause } from "../error-causes.ts";
 import type { Events } from "../events.ts";
 import type { LiveFeed } from "../live.ts";
 import { reportMountStatuses } from "../mounts/mount-statuses.ts";
@@ -93,6 +93,8 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		const at = typeof healthAt === "number" && Number.isSafeInteger(healthAt) && healthAt > 0 ? healthAt : undefined;
 		const heard = (current: StoredSandbox): StoredSandbox | undefined => {
 			if (current.hostId !== hostId || current.state !== "running") return undefined;
+			// An earlier machine's, said late: both stamps are that host's clock (`reportExit`).
+			if (at !== undefined && current.machineAt !== undefined && at < current.machineAt) return undefined;
 			// Ordered: one no later than the last taken is older. An unstamped one (a host that doesn't stamp them) never
 			// replaces a stamped one.
 			if (current.healthAt !== undefined && (at === undefined || at <= current.healthAt)) return undefined;
@@ -187,7 +189,10 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		);
 	}
 
-	/** Puts a sandbox `running` on `hostId` in `error`, saying `why`, where `itsMachine` says its run's is the one that ended. */
+	/**
+	 * Puts a sandbox `running` on `hostId` in `error`, saying `why`, where `itsMachine` says its run's is the one that ended.
+	 * With a cause, it is why one in `error` already is from now on too: no event, as its state is as it was.
+	 */
 	async function ended(
 		hostId: string,
 		sandboxId: string,
@@ -202,15 +207,25 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		if (!(await still())) return;
 		const result = await transition(
 			sandboxId,
-			"running",
-			(current) => withState(current, "error", { ...why, ...portsAfter("exit") }),
-			(current) => current.hostId === hostId && itsMachine(current),
-			saying(() => [{ type: "sandbox.error", data: { previousState: "running", reason: why.reason } }]),
+			why.errorCause === undefined ? "running" : ["running", "error"],
+			(current) =>
+				current.state === "running"
+					? withState(current, "error", { ...why, ...portsAfter("exit") })
+					: { ...current, ...why },
+			(current) =>
+				current.hostId === hostId &&
+				itsMachine(current) &&
+				(current.state === "running" || (mayChangeCause(current) && current.errorCause !== why.errorCause)),
+			saying((_, was) =>
+				was.state === "running"
+					? [{ type: "sandbox.error", data: { previousState: "running", reason: why.reason } }]
+					: [],
+			),
 		).catch((cause: unknown) => {
 			if (cause instanceof KantelError && cause.code === "not_found") return undefined;
 			throw cause;
 		});
-		if (result === undefined || !("moved" in result)) return;
+		if (result === undefined || !("moved" in result) || result.was.state !== "running") return;
 		// In the background: each is asked of its host first, which may take a while, and the report (a host's hello) needn't
 		// wait for that.
 		keepGoing(
@@ -227,7 +242,7 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 	): Promise<void> {
 		if (!(await still())) return;
 		await store.sandboxes.update(sandboxId, (current) =>
-			current.state === "error" && current.hostId === hostId && current.errorCause === "gone_from_host"
+			current.hostId === hostId && current.errorCause === "gone_from_host" && mayChangeCause(current)
 				? { ...current, errorCause: undefined, reason: BACK_ON_HOST_REASON }
 				: undefined,
 		);

@@ -279,7 +279,7 @@ export function createEgressFixtures(state: FixtureState): EgressSource {
 		setGrants: (sandboxId, grants, expected) =>
 			gate(() => {
 				find(sandboxes, sandboxId, "sandbox");
-				requireGrants(expected, sandboxGrants.get(sandboxId) ?? [], "The sandbox's grants");
+				requireGrants(expected, sandboxGrants.get(sandboxId) ?? [], "The sandbox's rules");
 				sandboxGrants.set(sandboxId, grants);
 				return egressOf(sandboxId);
 			}),
