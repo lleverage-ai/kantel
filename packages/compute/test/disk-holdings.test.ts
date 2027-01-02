@@ -16,6 +16,7 @@ import {
 	type StoredStickyDiskVersion,
 	type StoredTemplateSnapshot,
 } from "../src/store.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 
 const HOST = "host_a";
 const AT = 1_800_000_000_000;
@@ -77,7 +78,7 @@ interface World {
 /** A host's copies and the catalogue's records of them, and what each report of it did. */
 async function world({ holders = [], host, version, template, snapshot, ...options }: World = {}) {
 	const { stickyDisks = true, templates = true } = options;
-	const store = createMemoryStore();
+	const store = await openAccounts(createMemoryStore(), "acc_1");
 	if (version !== null) {
 		const [diskId, id] = OBJECTS.sticky;
 		await store.stickyDiskVersions.put({ id, diskId, accountId: "acc_1", ...version } as StoredStickyDiskVersion);
@@ -491,7 +492,7 @@ describe("a saved snapshot", () => {
 
 describe("multi-copy reports", () => {
 	it("batches sticky, template and snapshot holder reads and bounds snapshot lookup concurrency", async () => {
-		const store = createMemoryStore();
+		const store = await openAccounts(createMemoryStore(), "acc_1");
 		const stickies: { diskId: string; versions: { version: string }[] }[] = [];
 		const templates: { objectId: string; versions: { version: string; mapDigest: string }[] }[] = [];
 		const snapshots: { objectId: string; versions: { version: string; mapDigest: string }[] }[] = [];

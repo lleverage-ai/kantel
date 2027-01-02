@@ -376,7 +376,13 @@ export function createTemplateBuilds(options: TemplateBuildsOptions): TemplateBu
 			let claimed: StoredTemplateSnapshot | undefined;
 			if (existing === undefined) {
 				const made = fresh(id);
-				claimed = (await store.templateSnapshots.insert(made)) ? made : undefined;
+				const inserted = await store.templateSnapshots.insert(made).catch((error: unknown) => {
+					// Its account has closed since the template was read, and its deletion retires the template: nothing is built
+					// for it, and a pass over every template goes on to the next.
+					if (isKantelError(error, "conflict")) return false;
+					throw error;
+				});
+				claimed = inserted ? made : undefined;
 			} else if (thrownAway(existing)) {
 				attempt += 1;
 				continue;
