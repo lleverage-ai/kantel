@@ -172,19 +172,27 @@ pub(super) fn pending_commit(sandbox_id: &str) -> std::result::Result<(), String
 }
 
 /// The files a stopped command's reply reports, and its commit's outcome when it wasn't `committed`. A command
-/// stopped before it started committing changed nothing: its own manifest. One stopped while committing (or after)
+/// stopped before it started committing changed nothing: its own manifest (or `None` when the caller opted into
+/// omitting unchanged manifests, skipping the starting-manifest rebuild). One stopped while committing (or after)
 /// may have changed the workspace: the manifest with the workspace's changes since the command's base applied, as
 /// the guest does with a catch-up.
 pub(super) fn stopped_files(
     sandbox_id: &str,
-    manifest: Value,
+    starting: impl FnOnce() -> Value,
+    omit_unchanged: bool,
     base: &str,
     workspace: &Arc<dyn Workspace>,
     slot: &Arc<CommitSlot>,
-) -> (Value, Value, Option<Value>) {
+) -> (Option<Value>, Value, Option<Value>) {
     let Some(outcome) = slot.wait(engine().cfg.commit_grace) else {
+        let manifest = if omit_unchanged {
+            None
+        } else {
+            Some(starting())
+        };
         return (manifest, json!([]), None);
     };
+    let manifest = starting();
     if slot.running() {
         PENDING
             .lock()
@@ -217,16 +225,16 @@ pub(super) fn stopped_files(
         Some(Ok(catch_up)) => {
             let (files, changed) =
                 crate::workspace::manifest::apply_catch_up(&manifest, &catch_up, &removes);
-            (files, json!(changed), commit)
+            (Some(files), json!(changed), commit)
         }
         // The workspace can't say what it holds: the command's changes may or may not be in it.
         Some(Err(e)) => (
-            manifest,
+            Some(manifest),
             json!([]),
             Some(json!({ "status": "unknown", "error": format!("{e:#}") })),
         ),
         None => (
-            manifest,
+            Some(manifest),
             json!([]),
             Some(
                 json!({ "status": "unknown", "error": "the workspace didn't answer after the command was stopped" }),
@@ -240,15 +248,18 @@ pub(super) fn stopped_reply(
     t: Term,
     mem: usize,
     command: &Command,
-    files: (Value, Value, Option<Value>),
+    files: (Option<Value>, Value, Option<Value>),
 ) -> Value {
     let (manifest, changed, commit) = files;
     let mut reply = json!({
         "exitCode": t.exit_code(), "stdout": "",
         "stderr": t.message("kantel", mem, command.cpu_limit, command.wall),
-        "manifest": manifest, "changed": changed, "terminated": t.name(),
+        "changed": changed, "terminated": t.name(),
         "timings": {},
     });
+    if let Some(manifest) = manifest {
+        reply["manifest"] = manifest;
+    }
     if let Some(commit) = commit {
         reply["commit"] = commit;
     }

@@ -26,7 +26,7 @@ mod snapshot;
 pub use context::{ChildControl, CommitSlot, Ctx, FileRef, Overlay, RunResult, RunState};
 pub use pool::{PY_READY, node_refill, python_refill, renew_ready_pools};
 pub use runs::{Job, run_child};
-pub use shell::{ShellCmd, ShellHandle, spawn_shell};
+pub use shell::{ShellCmd, ShellHandle, ShellReply, spawn_shell};
 pub use snapshot::make_python_snapshot;
 
 use loaders::{AssetModuleLoader, NodeModuleLoader};
@@ -340,13 +340,42 @@ pub fn try_new_live(kind: Kind, mem_mib: usize) -> Result<Live> {
 }
 
 /// Call `globalThis.__kantelEntry.<method>(args...)` and await the result as a string. The ops the guest used run on
-/// the event loop, so this pumps it to settle any promise the call returns.
+/// the event loop, so this pumps it to settle any promise the call returns. Arguments are passed as V8 strings
+/// directly so large JSON payloads (manifests) aren't escaped, concatenated into JS source and parsed by V8.
 pub(super) async fn call(rt: &mut JsRuntime, method: &str, args: &[&str]) -> Result<String> {
-    let arg_list = args.iter().map(|a| lit(a)).collect::<Vec<_>>().join(",");
-    let script = format!("globalThis.__kantelEntry.{method}({arg_list})");
-    let value = rt
-        .execute_script("kt:call", script)
-        .map_err(|e| anyhow!("{e}"))?;
+    let value = {
+        deno_core::scope!(scope, &mut *rt);
+        v8::tc_scope!(let tc, scope);
+        let global = tc.get_current_context().global(tc);
+        let entry_key = v8::String::new(tc, "__kantelEntry")
+            .ok_or_else(|| anyhow!("failed to allocate __kantelEntry key"))?;
+        let entry = global
+            .get(tc, entry_key.into())
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            .ok_or_else(|| anyhow!("missing __kantelEntry"))?;
+        let fn_key =
+            v8::String::new(tc, method).ok_or_else(|| anyhow!("failed to allocate method key"))?;
+        let func = entry
+            .get(tc, fn_key.into())
+            .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+            .ok_or_else(|| anyhow!("missing __kantelEntry.{method}"))?;
+        let mut v8_args: Vec<v8::Local<v8::Value>> = Vec::with_capacity(args.len());
+        for a in args {
+            let s = v8::String::new(tc, a).ok_or_else(|| anyhow!("argument too large for V8"))?;
+            v8_args.push(s.into());
+        }
+        match func.call(tc, entry.into(), &v8_args) {
+            Some(v) => v8::Global::new(tc, v),
+            None => {
+                let msg = tc
+                    .exception()
+                    .and_then(|e| e.to_string(tc))
+                    .map(|s| s.to_rust_string_lossy(tc))
+                    .unwrap_or_else(|| "execution terminated".into());
+                bail!("{msg}");
+            }
+        }
+    };
     let resolved = rt.resolve(value);
     let value = rt
         .with_event_loop_promise(resolved, PollEventLoopOptions::default())

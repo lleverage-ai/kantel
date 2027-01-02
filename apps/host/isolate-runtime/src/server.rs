@@ -6,18 +6,22 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::config::{
     Config, DEFAULT_MEMORY_MIB, DEFAULT_WALL, MAX_MEMORY_MIB, MAX_WALL, MIN_MEMORY_MIB,
 };
-use crate::isolate::{PY_READY, ShellHandle, engine, spawn_shell};
+use crate::isolate::{PY_READY, ShellHandle, ShellReply, engine, spawn_shell};
 use crate::limits::Command;
+use crate::workspace::Workspace;
+use crate::workspace::manifest::ManifestWorkspace;
 
 struct Session {
     handle: Arc<ShellHandle>,
@@ -173,10 +177,10 @@ fn evict_one_idle(sessions: &mut HashMap<String, Session>) -> bool {
 }
 
 /// The request's memoryMiB, or a 400 response (boxed: a Response is large, and the error path is rare).
-fn clamp_memory(body: &Value) -> Result<usize, Box<Response>> {
-    match &body["memoryMiB"] {
-        Value::Null => Ok(DEFAULT_MEMORY_MIB),
-        v => match v.as_u64() {
+fn clamp_memory_opt(value: Option<&Value>) -> Result<usize, Box<Response>> {
+    match value {
+        None | Some(Value::Null) => Ok(DEFAULT_MEMORY_MIB),
+        Some(v) => match v.as_u64() {
             Some(m) if m >= MIN_MEMORY_MIB as u64 && m <= MAX_MEMORY_MIB as u64 => Ok(m as usize),
             _ => Err(Box::new(err(
                 StatusCode::BAD_REQUEST,
@@ -186,11 +190,19 @@ fn clamp_memory(body: &Value) -> Result<usize, Box<Response>> {
     }
 }
 
-fn sandbox_id(body: &Value) -> Option<String> {
-    body["sandboxId"]
-        .as_str()
+fn clamp_memory(body: &Value) -> Result<usize, Box<Response>> {
+    clamp_memory_opt(body.get("memoryMiB"))
+}
+
+fn sandbox_id_opt(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
         .filter(|s| !s.is_empty() && s.len() <= 200)
         .map(String::from)
+}
+
+fn sandbox_id(body: &Value) -> Option<String> {
+    sandbox_id_opt(body.get("sandboxId"))
 }
 
 type Sessions = Arc<std::sync::Mutex<HashMap<String, Session>>>;
@@ -301,8 +313,121 @@ async fn load(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response 
 /// past that is refused there whole, with nothing of what the command did.
 const MAX_ANSWER_OUTPUT: usize = 63 * 1024 * 1024;
 
-async fn exec(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response {
+/// Raw /exec request fields for Kantel's default manifest provider: keeps `manifest`, `cwd` and `env` as raw JSON
+/// slices so large manifests are never parsed into a `serde_json::Value` tree on the way in.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExecBody {
+    #[serde(default)]
+    sandbox_id: Option<Value>,
+    #[serde(default)]
+    command: Option<Value>,
+    #[serde(default)]
+    cwd: Option<Box<RawValue>>,
+    #[serde(default)]
+    env: Option<Box<RawValue>>,
+    #[serde(default)]
+    manifest: Option<Box<RawValue>>,
+    #[serde(default)]
+    timeout_ms: Option<Value>,
+    #[serde(default, rename = "memoryMiB")]
+    memory_mib: Option<Value>,
+    #[serde(default)]
+    omit_unchanged_manifest: Option<Value>,
+}
+
+/// Guest shell request serialised straight from raw slices without allocating a manifest `Value`.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GuestExecRequest<'a> {
+    command: &'a str,
+    cwd: Option<&'a RawValue>,
+    env: Option<&'a RawValue>,
+    manifest: &'a RawValue,
+    base: &'a str,
+    max_answer_bytes: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    omit_unchanged_manifest: bool,
+}
+
+/// Minimal header check for a guest's raw JSON reply: validates the JSON object and reads `error` / `retryable`
+/// without allocating any `Value` for the manifest or output.
+#[derive(serde::Deserialize)]
+struct GuestReplyMeta<'a> {
+    #[serde(default, borrow)]
+    error: Option<&'a RawValue>,
+    #[serde(default)]
+    retryable: Option<bool>,
+}
+
+fn reply_response(reply: ShellReply, hit: &'static str, started: Instant) -> Response {
+    match reply {
+        ShellReply::Raw(mut raw) => {
+            let meta = match serde_json::from_str::<GuestReplyMeta>(&raw) {
+                Ok(m) => m,
+                Err(e) => {
+                    return err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("bad guest reply: {e}"),
+                    );
+                }
+            };
+            if meta.error.is_some() {
+                let status = if meta.retryable == Some(true) {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                };
+                return (status, [(header::CONTENT_TYPE, "application/json")], raw).into_response();
+            }
+            let trimmed_len = raw.trim_end().len();
+            raw.truncate(trimmed_len);
+            if !raw.ends_with('}') {
+                return err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "bad guest reply: expected JSON object",
+                );
+            }
+            raw.pop();
+            let sep = if raw.trim_start() == "{" { "" } else { "," };
+            let ms = started.elapsed().as_secs_f64() * 1e3;
+            let _ = std::fmt::Write::write_fmt(
+                &mut raw,
+                format_args!("{sep}\"hit\":\"{hit}\",\"ms\":{ms}}}"),
+            );
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                raw,
+            )
+                .into_response()
+        }
+        ShellReply::Value(mut value) => {
+            if value.get("error").is_some() {
+                // A command refused because the sandbox's last commit is still running: kantel-host may retry.
+                let status = if value["retryable"] == true {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                };
+                return (status, Json(value)).into_response();
+            }
+            value["hit"] = json!(hit);
+            value["ms"] = json!(started.elapsed().as_secs_f64() * 1e3);
+            Json(value).into_response()
+        }
+    }
+}
+
+async fn exec(State(app): State<Arc<App>>, raw_body: Bytes) -> Response {
     let started = Instant::now();
+    if engine().embedding.filesystem.is_none() {
+        return exec_manifest_raw(app, raw_body, started).await;
+    }
+    let body: Value = match serde_json::from_slice(&raw_body) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("invalid JSON: {e}")),
+    };
     let Some(id) = sandbox_id(&body) else {
         return err(StatusCode::BAD_REQUEST, "sandboxId required");
     };
@@ -327,22 +452,92 @@ async fn exec(State(app): State<Arc<App>>, Json(body): Json<Value>) -> Response 
         Err((status, e)) => return err(status, e),
     };
     request["maxAnswerBytes"] = json!(MAX_ANSWER_OUTPUT);
+    let base = request["base"].as_str().unwrap_or_default().to_string();
+    let omit_unchanged = request["omitUnchangedManifest"].as_bool().unwrap_or(false);
     let command = Command::new(engine().cfg.cpu, wall);
-    match handle.exec(&request, workspace, command).await {
-        Ok(mut value) => {
-            if value.get("error").is_some() {
-                // A command refused because the sandbox's last commit is still running: kantel-host may retry.
-                let status = if value["retryable"] == true {
-                    StatusCode::SERVICE_UNAVAILABLE
-                } else {
-                    StatusCode::INTERNAL_SERVER_ERROR
-                };
-                return (status, Json(value)).into_response();
-            }
-            value["hit"] = json!(hit);
-            value["ms"] = json!(started.elapsed().as_secs_f64() * 1e3);
-            Json(value).into_response()
-        }
+    match handle
+        .exec_raw(
+            request.to_string(),
+            base,
+            omit_unchanged,
+            workspace,
+            command,
+        )
+        .await
+    {
+        Ok(reply) => reply_response(reply, hit, started),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// Fast path for Kantel's default per-command manifest provider: keeps the incoming manifest as a raw JSON slice
+/// straight into the guest request and parses it in `ManifestWorkspace` only if a workspace op runs.
+async fn exec_manifest_raw(app: Arc<App>, raw_body: Bytes, started: Instant) -> Response {
+    let body: ExecBody = match serde_json::from_slice(&raw_body) {
+        Ok(b) => b,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("invalid JSON: {e}")),
+    };
+    let Some(id) = sandbox_id_opt(body.sandbox_id.as_ref()) else {
+        return err(StatusCode::BAD_REQUEST, "sandboxId required");
+    };
+    let mem_mib = match clamp_memory_opt(body.memory_mib.as_ref()) {
+        Ok(m) => m,
+        Err(r) => return *r,
+    };
+    let (handle, hit, _busy) = match assign(&app, &id, mem_mib) {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let wall = body
+        .timeout_ms
+        .as_ref()
+        .and_then(Value::as_u64)
+        .filter(|t| *t > 0)
+        .map(|t| Duration::from_millis(t).min(MAX_WALL))
+        .unwrap_or(DEFAULT_WALL);
+    let manifest_is_object = body
+        .manifest
+        .as_deref()
+        .is_some_and(|r| r.get().trim_start().starts_with('{'));
+    let raw_manifest = Arc::new(
+        body.manifest
+            .filter(|_| manifest_is_object)
+            .unwrap_or_else(|| RawValue::from_string("{}".into()).expect("empty object")),
+    );
+    let workspace: Arc<dyn Workspace> = Arc::new(ManifestWorkspace::from_raw_json(
+        engine().store.clone(),
+        raw_manifest.clone(),
+    ));
+    let (base, _) = match workspace.start_manifest().await {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+    // Only omit an unchanged manifest when the caller explicitly opted in AND supplied an object manifest.
+    let omit_unchanged = manifest_is_object
+        && body
+            .omit_unchanged_manifest
+            .as_ref()
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let guest_req = GuestExecRequest {
+        command: body.command.as_ref().and_then(Value::as_str).unwrap_or(""),
+        cwd: body.cwd.as_deref(),
+        env: body.env.as_deref(),
+        manifest: raw_manifest.as_ref(),
+        base: &base,
+        max_answer_bytes: MAX_ANSWER_OUTPUT,
+        omit_unchanged_manifest: omit_unchanged,
+    };
+    let req_json = match serde_json::to_string(&guest_req) {
+        Ok(s) => s,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    };
+    let command = Command::new(engine().cfg.cpu, wall);
+    match handle
+        .exec_raw(req_json, base, omit_unchanged, workspace, command)
+        .await
+    {
+        Ok(reply) => reply_response(reply, hit, started),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
@@ -364,6 +559,7 @@ async fn prepare_owned(id: &str, mut body: Value) -> Result<Prepared, (StatusCod
         .start_manifest()
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let from_request = start_manifest.is_none();
     let manifest = match start_manifest {
         Some(m) => m,
         None => body
@@ -372,7 +568,7 @@ async fn prepare_owned(id: &str, mut body: Value) -> Result<Prepared, (StatusCod
             .filter(Value::is_object)
             .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
     };
-    let mut request = serde_json::Map::with_capacity(6);
+    let mut request = serde_json::Map::with_capacity(7);
     request.insert(
         "command".into(),
         Value::String(
@@ -392,6 +588,9 @@ async fn prepare_owned(id: &str, mut body: Value) -> Result<Prepared, (StatusCod
     );
     request.insert("manifest".into(), manifest);
     request.insert("base".into(), Value::String(base));
+    if from_request && body["omitUnchangedManifest"] == true {
+        request.insert("omitUnchangedManifest".into(), Value::Bool(true));
+    }
     Ok(Prepared {
         workspace,
         request: Value::Object(request),
@@ -409,6 +608,7 @@ pub async fn prepare(id: &str, body: &Value) -> Result<Prepared, (StatusCode, St
         .start_manifest()
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let from_request = start_manifest.is_none();
     let manifest = match start_manifest {
         Some(m) => m,
         None => body
@@ -417,7 +617,7 @@ pub async fn prepare(id: &str, body: &Value) -> Result<Prepared, (StatusCode, St
             .cloned()
             .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
     };
-    let mut request = serde_json::Map::with_capacity(6);
+    let mut request = serde_json::Map::with_capacity(7);
     request.insert(
         "command".into(),
         Value::String(body["command"].as_str().unwrap_or("").to_string()),
@@ -426,6 +626,9 @@ pub async fn prepare(id: &str, body: &Value) -> Result<Prepared, (StatusCode, St
     request.insert("env".into(), body["env"].clone());
     request.insert("manifest".into(), manifest);
     request.insert("base".into(), Value::String(base));
+    if from_request && body["omitUnchangedManifest"] == true {
+        request.insert("omitUnchangedManifest".into(), Value::Bool(true));
+    }
     Ok(Prepared {
         workspace,
         request: Value::Object(request),
@@ -555,5 +758,77 @@ mod tests {
         );
         assert!(sessions.is_empty());
         assert!(claim(&mut sessions, &all, "a").is_none());
+    }
+
+    #[tokio::test]
+    async fn reply_response_splices_hit_and_ms_without_reparsing_manifest() {
+        use http_body_util::BodyExt;
+
+        async fn read_json(res: Response) -> (StatusCode, Value) {
+            let status = res.status();
+            let bytes = res.into_body().collect().await.unwrap().to_bytes();
+            (status, serde_json::from_slice(&bytes).unwrap())
+        }
+
+        let started = Instant::now();
+        // Normal raw reply (with omitted manifest) gets hit and ms spliced cleanly.
+        let (status, val) = read_json(reply_response(
+            ShellReply::Raw(r#"{"exitCode":0,"stdout":"ok","stderr":"","changed":[]}"#.into()),
+            "session",
+            started,
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(val["exitCode"], 0);
+        assert_eq!(val["hit"], "session");
+        assert!(val["ms"].as_f64().is_some());
+        assert!(val.get("manifest").is_none());
+
+        // Empty JSON object reply gets hit and ms without a leading comma.
+        let (status, val) = read_json(reply_response(
+            ShellReply::Raw("{}".into()),
+            "pool",
+            started,
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(val["hit"], "pool");
+
+        // Error and retryable error replies keep their status codes.
+        let (status, val) = read_json(reply_response(
+            ShellReply::Raw(r#"{"error":"boom"}"#.into()),
+            "session",
+            started,
+        ))
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(val["error"], "boom");
+
+        let (status, val) = read_json(reply_response(
+            ShellReply::Raw(r#"{"error":"busy","retryable":true}"#.into()),
+            "session",
+            started,
+        ))
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(val["retryable"], true);
+
+        // Malformed or non-object guest replies answer 500.
+        for bad in ["not-json", "[1,2]", "123"] {
+            let (status, val) = read_json(reply_response(
+                ShellReply::Raw(bad.into()),
+                "session",
+                started,
+            ))
+            .await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{bad}");
+            assert!(
+                val["error"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("bad guest reply"),
+                "{bad}: {val}"
+            );
+        }
     }
 }

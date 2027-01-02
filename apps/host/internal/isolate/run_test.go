@@ -310,6 +310,67 @@ func TestExecSkipsUnchangedManifestWrite(t *testing.T) {
 	}
 }
 
+// Exec opts into omitting unchanged manifests, handles an omitted manifest on unchanged commands, writes `{}` when all
+// files are removed, and refuses a reply that reports changes without returning a manifest.
+func TestExecOmitUnchangedManifestCompat(t *testing.T) {
+	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"a.txt": "a"}, nil, nil)
+	s := m.sandboxes["iso_1"]
+	manPath := filepath.Join(s.dir, "manifest.json")
+
+	var sawOptIn bool
+	var reply map[string]any
+	m.runtimes = map[string]*runtime{"acct": runtimeAt(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if v, ok := req["omitUnchangedManifest"].(bool); ok && v {
+			sawOptIn = true
+		}
+		_ = json.NewEncoder(w).Encode(reply)
+	}))}
+
+	before, err := os.Stat(manPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. New runtime omits `manifest` when unchanged: skips disk write and keeps s.man intact.
+	reply = map[string]any{"exitCode": 0, "stdout": "ok\n", "changed": []string{}}
+	if _, err := m.Exec(context.Background(), proto.ExecParams{SandboxID: "iso_1", Command: "true"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !sawOptIn {
+		t.Fatal("Exec did not send omitUnchangedManifest: true")
+	}
+	after, err := os.Stat(manPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatal("omitted unchanged manifest replaced manifest.json on disk")
+	}
+	if got := filesOf(t, m, "sandboxes/iso_1"); got != "a.txt" {
+		t.Fatalf("manifest holds %q, want %q", got, "a.txt")
+	}
+
+	// 2. Runtime reporting changes without returning a manifest is an error, never taken as unchanged.
+	reply = map[string]any{"exitCode": 0, "stdout": "", "changed": []string{"b.txt"}}
+	if _, err := m.Exec(context.Background(), proto.ExecParams{SandboxID: "iso_1", Command: "echo x > b.txt"}, nil); err == nil {
+		t.Fatal("expected error when runtime reported changed paths without a manifest")
+	}
+
+	// 3. Removing every file returns `"manifest": {}` (non-nil empty map) and clears manifest.json.
+	reply = map[string]any{"exitCode": 0, "stdout": "", "manifest": Manifest{}, "changed": []string{"a.txt"}}
+	if _, err := m.Exec(context.Background(), proto.ExecParams{SandboxID: "iso_1", Command: "rm a.txt"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := filesOf(t, m, "sandboxes/iso_1"); got != "" {
+		t.Fatalf("after removing all files, manifest holds %q, want empty", got)
+	}
+	if _, err := m.ReadFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/a.txt"}); err == nil {
+		t.Fatal("ReadFile still saw deleted a.txt in cached manifest")
+	}
+}
+
 // A failed durable manifest replacement drops the cached manifest so later reads reload what is actually on disk.
 func TestManifestCacheInvalidatedOnWriteError(t *testing.T) {
 	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"a.txt": "a"}, nil, nil)
