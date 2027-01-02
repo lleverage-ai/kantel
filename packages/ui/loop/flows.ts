@@ -1073,6 +1073,61 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "emptying a box that Edit and run filled has what was typed back, and the key held down stops there",
+		story: "compute--sandbox-logs--long-output",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			const folder = page.getByRole("textbox", { name: "Folder" });
+			const edit = page.getByRole("button", { name: "Edit and run npm ci --loglevel verbose" });
+			await folder.fill("/srv");
+			await field.fill("half typed");
+			await edit.click();
+			is("its folder", await folder.inputValue(), "/home/user/app");
+			const described = await field.evaluate(
+				(element) => document.getElementById(element.getAttribute("aria-describedby") ?? "")?.textContent,
+			);
+			is(
+				"what describes the field",
+				described,
+				"It may have run with variables, input or a time limit. Look it over, then press Run.",
+			);
+			await field.press("ControlOrMeta+a");
+			// Pressed again while it is down, as a key held down is.
+			for (let time = 0; time < 5; time += 1) await page.keyboard.down("Backspace");
+			await page.keyboard.up("Backspace");
+			is("what was typed", await field.inputValue(), "half typed");
+			is("its folder again", await folder.inputValue(), "/srv");
+			await field.press("Backspace");
+			is("the next press", await field.inputValue(), "half type");
+		},
+	},
+	{
+		name: "a line that Up brings back says so where it may have had more to it, and not where it ran from here",
+		story: "compute--sandbox-logs--default",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			const folder = page.getByRole("textbox", { name: "Folder" });
+			const doubt = page.locator(".kt-form-field-hint", { hasText: "It may have run with variables" });
+			await field.press("ArrowUp");
+			is("the last", await field.inputValue(), "npm run dev");
+			is("said of it", await doubt.count(), 1);
+			await field.press("End");
+			await field.pressSequentially(" --host");
+			is("said of it, edited", await doubt.count(), 1);
+			await field.fill("");
+			is("its folder, emptied", await folder.inputValue(), "/home/user");
+			is("said once it is emptied", await doubt.count(), 0);
+			await field.fill("make all");
+			await field.press("Enter");
+			await settles("the field", () => field.inputValue(), "");
+			await field.press("ArrowUp");
+			// The sample's clock stands still, so the two newest are in no order.
+			if ((await field.inputValue()) !== "make all") await field.press("ArrowUp");
+			is("the one run from here", await field.inputValue(), "make all");
+			is("said of that", await doubt.count(), 0);
+		},
+	},
+	{
 		name: "Overview's Run a command opens Logs with the Run box ready, and the Logs tab leaves focus alone",
 		story: "compute--sandbox-page--overview",
 		run: async (page) => {
@@ -1129,6 +1184,51 @@ const FLOWS: readonly Flow[] = [
 			await field.fill("make clean");
 			await field.press("Enter");
 			await settles("its rows", () => row("make clean").count(), 2);
+		},
+	},
+	{
+		name: "a run too old to ask about stays, and its line isn't sent again until it is dismissed",
+		story: "compute--sandbox-page--logs-held",
+		before: (page) => page.clock.install(),
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+			const sent = (text: string) => page.getByText(`Runs sent: ${text}`, { exact: true });
+			await field.fill("make deploy");
+			await field.press("Enter");
+			await sent("1, under keys: 1").waitFor();
+			await press("Lose the answer");
+			await page.getByText("make deploy may have started").waitFor();
+			await page.clock.fastForward(24 * 3_600_000);
+			await press("Try again");
+			const notice = page.getByText("Kantel can't say whether make deploy started");
+			await notice.waitFor();
+			await settles("focus", () => focused(page), "button Dismiss");
+			await field.press("Enter");
+			is("Run", await page.getByRole("button", { name: "Run", exact: true }).isDisabled(), true);
+			is("sent", await sent("1, under keys: 1").count(), 1);
+			is("the notice", await notice.count(), 1);
+			is("the line", await field.inputValue(), "make deploy");
+			await press("Dismiss");
+			await notice.waitFor({ state: "detached" });
+			await field.press("Enter");
+			await sent("2, under keys: 2").waitFor();
+		},
+	},
+	{
+		name: "a run Kantel can't answer for stays, and its line isn't sent again until it is dismissed",
+		story: "compute--sandbox-logs--run-unknowable",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			const row = page.getByRole("button", { name: "make deploy", exact: true });
+			await field.fill("make deploy");
+			await field.press("Enter");
+			await page.getByText("Kantel can't say whether make deploy started").waitFor();
+			await field.press("Enter");
+			is("its rows", await row.count(), 0);
+			await page.getByRole("button", { name: "Dismiss", exact: true }).click();
+			await field.press("Enter");
+			await row.waitFor();
 		},
 	},
 	{
