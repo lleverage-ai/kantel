@@ -197,6 +197,7 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 	if len(h.tiers) == 0 {
 		return nil, errors.New("this host can run no sandbox tier: run `kantel-host doctor`")
 	}
+	h.endUpgrades()
 	if cfg.ImagePatching {
 		h.startImagePatching(kvm)
 	} else if cfg.ImageSource != nil {
@@ -423,7 +424,11 @@ func (h *Host) List() []proto.SandboxInfo {
 	making := h.making.list()
 	out := []proto.SandboxInfo{} // [], not null, on a host with none
 	for _, name := range h.order {
-		out = append(out, h.tiers[name].List()...)
+		for _, info := range h.tiers[name].List() {
+			if !h.notTheSandbox(name, info.ID) {
+				out = append(out, info)
+			}
+		}
 	}
 	if len(making) == 0 {
 		return out

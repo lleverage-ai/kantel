@@ -74,6 +74,9 @@ func (h *Host) tierOf(id string) (Tier, error) {
 func (h *Host) tierOfNamed(id string) (Tier, string, error) {
 	for _, name := range h.order {
 		t := h.tiers[name]
+		if h.notTheSandbox(name, id) {
+			continue
+		}
 		if _, err := t.Get(id); err == nil {
 			return t, name, nil
 		}
@@ -85,7 +88,7 @@ func (h *Host) tierOfNamed(id string) (Tier, string, error) {
 // it while it is paused for the first (microvm's captures).
 func (h *Host) tierWith(id string) (Tier, string, error) {
 	for _, name := range h.order {
-		if t := h.tiers[name]; t.Has(id) {
+		if t := h.tiers[name]; t.Has(id) && !h.notTheSandbox(name, id) {
 			return t, name, nil
 		}
 	}

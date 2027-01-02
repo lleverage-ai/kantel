@@ -36,6 +36,9 @@ type upgradeIsolateTier struct {
 	// over are the upgrades none holds it for again; failThaw, what its next thaws fail with, once it is let go.
 	over     []string
 	failThaw error
+	// failDispose is what letting it go fails with, leaving it there; onExport runs as its files are read.
+	failDispose error
+	onExport    func()
 }
 
 func (f *upgradeIsolateTier) Freeze(_, opID string, _ time.Duration) error {
@@ -63,9 +66,12 @@ func (f *upgradeIsolateTier) Thaw(_, opID string, over bool) error {
 	return f.failThaw
 }
 
-func (f *upgradeIsolateTier) FrozenBy(string) string {
+func (f *upgradeIsolateTier) FrozenBy(id string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if !f.present[id] {
+		return ""
+	}
 	return f.frozen
 }
 
@@ -81,6 +87,9 @@ func (f *upgradeIsolateTier) Get(id string) (proto.SandboxInfo, error) {
 func (f *upgradeIsolateTier) EgressOf(string) (*proto.Egress, error) { return nil, nil }
 
 func (f *upgradeIsolateTier) ExportTar(_ string, w io.Writer) (int, int64, error) {
+	if f.onExport != nil {
+		f.onExport()
+	}
 	if f.failTar != nil {
 		return 0, 0, f.failTar
 	}
@@ -110,9 +119,31 @@ func (f *upgradeIsolateTier) ExportTar(_ string, w io.Writer) (int, int64, error
 	return len(headers), size, tw.Close()
 }
 
+func (f *upgradeIsolateTier) List() []proto.SandboxInfo {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []proto.SandboxInfo
+	for id, there := range f.present {
+		if there {
+			out = append(out, proto.SandboxInfo{ID: id, Tier: isolate.Tier, State: proto.StateRunning})
+		}
+	}
+	return out
+}
+
+func (f *upgradeIsolateTier) Delete(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.present, id)
+	return nil
+}
+
 func (f *upgradeIsolateTier) Dispose(id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.failDispose != nil {
+		return f.failDispose
+	}
 	delete(f.present, id)
 	f.disposed = append(f.disposed, id)
 	return nil
@@ -127,6 +158,9 @@ type upgradeMicrovmTier struct {
 	// silent: its guest never answers a command.
 	silent     bool
 	failCreate bool
+	// failDelete is what its deletes fail with, each leaving it there with its machine killed, as the microVM tier's
+	// does where its directory can't be removed.
+	failDelete error
 	deleted    []string
 	// onCreate runs inside a create, as the microVM tier's events are sent while it makes a sandbox.
 	onCreate func()
@@ -212,8 +246,28 @@ func (f *upgradeMicrovmTier) ListFiles(_ context.Context, p proto.FileParams) (p
 }
 
 func (f *upgradeMicrovmTier) Delete(ctx context.Context, id string) error {
+	if f.failDelete != nil {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.running, id)
+		f.stopped[id] = true
+		return f.failDelete
+	}
 	f.deleted = append(f.deleted, id)
 	return f.lifecycleTier.Delete(ctx, id)
+}
+
+func (f *upgradeMicrovmTier) List() []proto.SandboxInfo {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []proto.SandboxInfo
+	for id := range f.running {
+		out = append(out, proto.SandboxInfo{ID: id, Tier: microvm.Tier, State: proto.StateRunning})
+	}
+	for id := range f.stopped {
+		out = append(out, proto.SandboxInfo{ID: id, Tier: microvm.Tier, State: proto.StateStopped})
+	}
+	return out
 }
 
 func (f *upgradeMicrovmTier) ReadFileStream(context.Context, proto.FileParams) (io.ReadCloser, int64, error) {
@@ -572,6 +626,191 @@ func TestAFailedUpgradeLeavesTheIsolate(t *testing.T) {
 				t.Fatal("the failed upgrade succeeded when sent again")
 			}
 		})
+	}
+}
+
+// isIsolateAlone fails unless sbx_up is its isolate to everything that looks for it, and is listed once.
+func isIsolateAlone(t *testing.T, h *Host) {
+	t.Helper()
+	if _, name, err := h.tierOfNamed("sbx_up"); err != nil || name != isolate.Tier {
+		t.Fatalf("sbx_up is %s (%v)", name, err)
+	}
+	if list := h.List(); len(list) != 1 || list[0].Tier != isolate.Tier {
+		t.Fatalf("listed %+v", list)
+	}
+}
+
+// A microVM an upgrade made and couldn't delete is still to go: the isolate is the sandbox meanwhile, held still, and
+// nothing says the upgrade failed until the microVM is gone, which its settling sees to first.
+func TestAFailedUpgradeIsSettledOnceItsMicrovmIsGone(t *testing.T) {
+	h, iso, mv, events := newUpgradeHost(t)
+	mv.failLink, mv.failDelete = true, errors.New("input/output error")
+	if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}); codeOf(err) != proto.ErrUnavailable || !strings.Contains(err.Error(), "has files in it") {
+		t.Fatalf("answered %v", err)
+	}
+	isIsolateAlone(t, h)
+	if iso.frozen != "upg_1" {
+		t.Fatalf("let go with its microVM there (held by %q)", iso.frozen)
+	}
+	ref := proto.UpgradeRef{SandboxID: "sbx_up", OperationID: "upg_1"}
+	if err := call(t, h, proto.MethodUpgradeSettle, ref); err == nil {
+		t.Fatal("settled with its microVM there")
+	}
+	mv.failDelete = nil
+	if out := settleCall(t, h, "sbx_up", "upg_1"); out.State != "failed" {
+		t.Fatalf("settled %+v", out)
+	}
+	if mv.Has("sbx_up") || iso.frozen != "" || len(iso.disposed) != 0 || len(*events) != 0 {
+		t.Fatalf("microVM there %v, held by %q, disposed %v, told Kantel %v", mv.Has("sbx_up"), iso.frozen, iso.disposed, *events)
+	}
+	isIsolateAlone(t, h)
+}
+
+// What an upgrade left of a microVM goes before anything else is done to the sandbox: another upgrade of it (as from a
+// Kantel that took the first's failure as it came), and its delete, which leaves nothing on either tier.
+func TestWhatAnUpgradeLeftGoesFirst(t *testing.T) {
+	left := func(t *testing.T) (*Host, *upgradeIsolateTier, *upgradeMicrovmTier) {
+		h, iso, mv, _ := newUpgradeHost(t)
+		mv.failLink, mv.failDelete = true, errors.New("input/output error")
+		if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}); err == nil {
+			t.Fatal("the upgrade succeeded")
+		}
+		mv.failLink = false
+		return h, iso, mv
+	}
+	t.Run("another upgrade", func(t *testing.T) {
+		h, iso, mv := left(t)
+		if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}, "upg_2"); err == nil || len(mv.created) != 1 {
+			t.Fatalf("made another beside it: %v, %d made", err, len(mv.created))
+		}
+		mv.failDelete = nil
+		if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}, "upg_2"); err != nil {
+			t.Fatal(err)
+		}
+		if len(mv.deleted) != 1 || len(iso.disposed) != 1 {
+			t.Fatalf("deleted %v, disposed %v", mv.deleted, iso.disposed)
+		}
+	})
+	t.Run("the same, sent again", func(t *testing.T) {
+		h, iso, mv := left(t)
+		mv.failDelete = nil
+		if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}); err == nil || len(mv.created) != 1 {
+			t.Fatalf("made again: %v, %d made", err, len(mv.created))
+		}
+		if mv.Has("sbx_up") || iso.frozen != "" {
+			t.Fatalf("microVM there %v, held by %q", mv.Has("sbx_up"), iso.frozen)
+		}
+	})
+	t.Run("a delete", func(t *testing.T) {
+		h, iso, mv := left(t)
+		del := proto.DeleteParams{SandboxID: "sbx_up"}
+		if err := call(t, h, proto.MethodDelete, del); err == nil || !iso.present["sbx_up"] {
+			t.Fatalf("deleted with its microVM there: %v", err)
+		}
+		mv.failDelete = nil
+		if err := call(t, h, proto.MethodDelete, del); err != nil {
+			t.Fatal(err)
+		}
+		if list := h.List(); len(list) != 0 {
+			t.Fatalf("still there: %+v", list)
+		}
+	})
+}
+
+// A host that stopped in the middle of an upgrade ends it as it starts, by what is on its disk: with no outcome kept,
+// the microVM goes and the isolate runs again; with one of done, the isolate left does.
+func TestAnUpgradeTheHostStoppedInEndsAsItStarts(t *testing.T) {
+	for name, done := range map[string]bool{"before its outcome": false, "after its outcome": true} {
+		t.Run(name, func(t *testing.T) {
+			h, iso, mv, events := newUpgradeHost(t)
+			iso.frozen = "upg_1"
+			mv.running["sbx_up"] = true
+			if done {
+				if err := h.writeUpgrade("sbx_up", upgradeRecord{OperationID: "upg_1", State: "done"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.endUpgrades()
+			if len(*events) != 0 {
+				t.Fatalf("told Kantel %v", *events)
+			}
+			if done {
+				if iso.present["sbx_up"] || !mv.Has("sbx_up") {
+					t.Fatalf("isolate there %v, microVM there %v", iso.present["sbx_up"], mv.Has("sbx_up"))
+				}
+			} else {
+				if mv.Has("sbx_up") || iso.frozen != "" {
+					t.Fatalf("microVM there %v, held by %q", mv.Has("sbx_up"), iso.frozen)
+				}
+				isIsolateAlone(t, h)
+			}
+			want := map[bool]string{false: "failed", true: "done"}[done]
+			if out := settleCall(t, h, "sbx_up", "upg_1"); out.State != want {
+				t.Fatalf("settled %+v, want %s", out, want)
+			}
+		})
+	}
+}
+
+// Until an upgrade's outcome is kept the isolate is the sandbox, whatever microVM is being made beside it; once it is
+// done the microVM is, though the isolate couldn't be removed, which goes at the next chance.
+func TestWhichOfTheTwoAnUpgradesSandboxIs(t *testing.T) {
+	h, iso, mv, _ := newUpgradeHost(t)
+	iso.failDispose = errors.New("input/output error")
+	var meanwhile string
+	iso.onExport = func() { _, meanwhile, _ = h.tierOfNamed("sbx_up") }
+	if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}); err != nil || meanwhile != isolate.Tier {
+		t.Fatalf("upgraded: %v; meanwhile it was %q", err, meanwhile)
+	}
+	if _, name, err := h.tierOfNamed("sbx_up"); err != nil || name != microvm.Tier {
+		t.Fatalf("sbx_up is %s (%v)", name, err)
+	}
+	if list := h.List(); len(list) != 1 || list[0].Tier != microvm.Tier {
+		t.Fatalf("listed %+v", list)
+	}
+	iso.failDispose = nil
+	if err := call(t, h, proto.MethodDelete, proto.DeleteParams{SandboxID: "sbx_up"}); err != nil {
+		t.Fatal(err)
+	}
+	if mv.Has("sbx_up") || iso.present["sbx_up"] {
+		t.Fatalf("after its delete: microVM there %v, isolate there %v", mv.Has("sbx_up"), iso.present["sbx_up"])
+	}
+}
+
+// An outcome of done that the disk has nothing of undoes the upgrade, as any failure of it does.
+func TestAnOutcomeTheDiskNeverHadUndoesTheUpgrade(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes where nobody may")
+	}
+	h, iso, mv, _ := newUpgradeHost(t)
+	dir := filepath.Join(h.cfg.Root, "upgrades")
+	iso.onExport = func() { _ = os.Mkdir(dir, 0o500) }
+	defer os.Chmod(dir, 0o700)
+	if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}); err == nil || !strings.Contains(err.Error(), "keeping the upgrade's outcome") {
+		t.Fatalf("answered %v", err)
+	}
+	if mv.Has("sbx_up") || iso.frozen != "" || len(iso.disposed) != 0 {
+		t.Fatalf("microVM there %v, held by %q, disposed %v", mv.Has("sbx_up"), iso.frozen, iso.disposed)
+	}
+}
+
+// An outcome of done that couldn't be kept, nor read back, undoes nothing: whether it is on the disk, only the disk says, so the
+// upgrade's settling goes by that, and never deletes a microVM the disk may say is the sandbox.
+func TestAnOutcomeThatCouldntBeKeptIsSettledByTheDisk(t *testing.T) {
+	h, iso, mv, _ := newUpgradeHost(t)
+	inTheWay := filepath.Join(h.cfg.Root, "upgrades")
+	iso.onExport = func() { _ = os.WriteFile(inTheWay, nil, 0o600) }
+	if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}); codeOf(err) != proto.ErrUnavailable {
+		t.Fatalf("answered %v", err)
+	}
+	if !mv.Has("sbx_up") || iso.frozen != "upg_1" || len(iso.disposed) != 0 {
+		t.Fatalf("microVM there %v, held by %q, disposed %v", mv.Has("sbx_up"), iso.frozen, iso.disposed)
+	}
+	if err := os.Remove(inTheWay); err != nil {
+		t.Fatal(err)
+	}
+	if out := settleCall(t, h, "sbx_up", "upg_1"); out.State != "failed" || mv.Has("sbx_up") || iso.frozen != "" {
+		t.Fatalf("settled %+v, microVM there %v, held by %q", out, mv.Has("sbx_up"), iso.frozen)
 	}
 }
 
