@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -53,6 +54,22 @@ func leftRunningWith(t *testing.T, serve func(vm string), ids ...string) string 
 		}
 	}
 	return root
+}
+
+// leftOn is what a run before m left, as its start finds it.
+func leftOn(t *testing.T, m *Manager) leftovers {
+	t.Helper()
+	left, err := m.findLeftovers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return left
+}
+
+// adoptAll has m take on the sandboxes a run before it left.
+func adoptAll(t *testing.T, m *Manager) {
+	t.Helper()
+	m.adopt(leftOn(t, m).sandboxes)
 }
 
 func dryNetwork(t *testing.T) *network.Manager {
@@ -322,4 +339,99 @@ func guestThatSyncs(t *testing.T, vm string) *atomic.Bool {
 		}))
 	}()
 	return synced
+}
+
+// A record is read once as the host starts, and everything there goes by that: a VM left running whose record would be read
+// no more the next time is taken on all the same, not passed over with its Firecracker running on, its slot and its memory
+// another's to be given.
+func TestARecordIsReadOnceAsTheHostStarts(t *testing.T) {
+	root := leftRunning(t, "sbx_a")
+	record := filepath.Join(root, "sandboxes", "sbx_a", "meta.json")
+	whole, err := os.ReadFile(record)
+	if err := errors.Join(err, os.Remove(record), syscall.Mkfifo(record, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for what := whole; ; what = []byte(`{"id": "`) {
+			// Opened once someone reads it.
+			f, err := os.OpenFile(record, os.O_WRONLY, 0)
+			if err != nil {
+				return
+			}
+			_, _ = f.Write(what)
+			_ = f.Close()
+			// Until that reader has gone, so that one read isn't taken for two.
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	m, err := New(Config{Root: root, Sizes: DefaultSizes, SpoolMaxMiB: -1, Network: dryNetwork(t), Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if info, err := m.Get("sbx_a"); err != nil || info.State != proto.StateRunning {
+		t.Errorf("%+v %v", info, err)
+	}
+}
+
+// Healthy VMs are taken on while those whose records can't be read are still being ended, which is done for all of them
+// together; and nothing new is given a slot until every one of them has gone.
+func TestEndingVMsHoldsUpNoHealthyOne(t *testing.T) {
+	shorter(t, &stopSyncTimeout, time.Second)
+	unread := []string{"sbx_b", "sbx_c", "sbx_d"}
+	root := leftRunning(t, append([]string{"sbx_a"}, unread...)...)
+	var pids []int
+	for _, id := range unread {
+		vm := filepath.Join(root, "sandboxes", id, "vm")
+		// A guest that takes the call and never answers it.
+		ln, err := net.Listen("unix", filepath.Join(vm, fc.VsockSocket))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		raw, err := os.ReadFile(filepath.Join(vm, fc.PidFile))
+		pid, convErr := strconv.Atoi(string(raw))
+		if err := errors.Join(err, convErr, unreadRecords["torn"](filepath.Join(root, "sandboxes", id, "meta.json"))); err != nil {
+			t.Fatal(err)
+		}
+		pids = append(pids, pid)
+	}
+	left := func() int { return len(slices.DeleteFunc(slices.Clone(pids), leftoverGone)) }
+	netm := dryNetwork(t)
+	var adoptedBeside, given, givenBeside atomic.Int32
+	netm.Fail = func(c string) error {
+		if strings.HasPrefix(c, "iptables-restore ") && strings.Contains(c, "-i kt1 ") {
+			adoptedBeside.CompareAndSwap(0, int32(left()))
+		}
+		if strings.HasPrefix(c, "ip tuntap add ") {
+			given.Add(1)
+			givenBeside.Add(int32(left()))
+		}
+		return nil
+	}
+	image := filepath.Join(root, "image")
+	if err := os.WriteFile(image, []byte("image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	m, err := New(Config{Root: root, Sizes: DefaultSizes, SpoolMaxMiB: -1, Network: netm, Rootfs: image, Kernel: image, SharedTemplate: true, Log: slog.New(slog.NewTextHandler(t.Output(), nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	took := time.Since(began)
+	if left() != 0 {
+		t.Errorf("%d still run as the host takes work", left())
+	}
+	if took >= 2*stopSyncTimeout {
+		t.Errorf("the host's start took %v", took)
+	}
+	if adoptedBeside.Load() != 3 {
+		t.Errorf("the healthy VM's network was put back once %d of 3 were left", adoptedBeside.Load())
+	}
+	// Its own shared templates boot in slots of their own.
+	waitFor(t, "a template's link", func() bool { return given.Load() > 0 })
+	if givenBeside.Load() != 0 {
+		t.Error("a slot was given with VMs still to end")
+	}
 }

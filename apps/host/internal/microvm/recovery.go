@@ -2,13 +2,13 @@ package microvm
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
@@ -17,30 +17,80 @@ import (
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
-// adopt picks up the sandboxes a previous run of the host left: running VMs whose Firecracker is still alive keep
-// running; the rest are stopped. Creates it left unfinished (starting) aren't sandboxes: reapInterruptedCreates ends them.
-func (m *Manager) adopt() error {
-	entries, err := os.ReadDir(filepath.Join(m.cfg.Root, "sandboxes"))
+// leftovers are the sandboxes and snapshots a previous run of the host left, each record read once, as the host starts:
+// whatever the start does with one goes by that, so none is there for one step and not for another.
+type leftovers struct {
+	sandboxes []leftover[meta]
+	snapshots []leftover[snapshotMeta]
+}
+
+// leftover is a directory of them. err is why its record wasn't read: fs.ErrNotExist (bare) where it has none, and any
+// other error one that is there, whose directory is kept for an operator.
+type leftover[T any] struct {
+	dir string
+	// own is whether the directory is one the host made: a link, or a name no ID has, isn't the host's to remove.
+	own bool
+	rec T
+	err error
+}
+
+// bare is a directory the previous run began and never published: with no record, which it writes last.
+func (l leftover[T]) bare() bool { return errors.Is(l.err, os.ErrNotExist) }
+
+// unread is one whose record is there and can't be read, which is never taken for one that has none.
+func (l leftover[T]) unread() bool { return l.err != nil && !l.bare() }
+
+// findLeftovers reads them. A directory it can't list is an error: what it can't see there may run, or be in use.
+func (m *Manager) findLeftovers() (leftovers, error) {
+	var left leftovers
+	var err, snapshotsErr error
+	left.sandboxes, err = leftoversIn(filepath.Join(m.cfg.Root, "sandboxes"), readRecord)
+	left.snapshots, snapshotsErr = leftoversIn(filepath.Join(m.cfg.Root, "snapshots"), readSnapshotRecord)
+	return left, errors.Join(err, snapshotsErr)
+}
+
+func leftoversIn[T any](root string, read func(dir string) (T, error)) ([]leftover[T], error) {
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	type running struct {
-		s       *sandbox
-		machine *fc.Machine
-	}
-	var adopted []running
+	var out []leftover[T]
 	for _, e := range entries {
-		dir := filepath.Join(m.cfg.Root, "sandboxes", e.Name())
-		rec, err := readRecord(dir)
-		if err != nil || rec.State == proto.StateStarting {
+		dir := filepath.Join(root, e.Name())
+		if info, err := os.Stat(dir); err == nil && !info.IsDir() {
 			continue
 		}
-		s := &sandbox{dir: dir, meta: rec}
+		rec, err := read(dir)
+		out = append(out, leftover[T]{dir: dir, own: e.IsDir() && validID(e.Name()), rec: rec, err: err})
+	}
+	return out, nil
+}
+
+// foundRunning is a sandbox the previous run left running, with its Firecracker.
+type foundRunning struct {
+	s       *sandbox
+	machine *fc.Machine
+}
+
+// adopt picks up the sandboxes a previous run of the host left: running VMs whose Firecracker is still alive keep
+// running, and are taken on before any other is ended; the rest are stopped. Creates it left unfinished (starting) aren't
+// sandboxes: reapInterruptedCreates ends them.
+func (m *Manager) adopt(left []leftover[meta]) {
+	var adopted []foundRunning
+	var stopped []*sandbox
+	for _, l := range left {
+		if l.err != nil || l.rec.State == proto.StateStarting {
+			continue
+		}
+		s := &sandbox{dir: l.dir, meta: l.rec}
 		// Its last machine's stamp: a stopped sandbox's exit keeps it, and a later machine's stamps start above it.
 		s.healthAt = s.meta.HealthAt
 		if s.meta.State == proto.StateRunning {
 			if machine, err := fc.Attach(s.vmDir(), s.meta.Pid); err == nil {
-				adopted = append(adopted, running{s, machine})
+				adopted = append(adopted, foundRunning{s, machine})
 				continue
 			}
 		}
@@ -64,14 +114,20 @@ func (m *Manager) adopt() error {
 			s.meta.Memory = false
 			_ = m.writeMeta(s)
 		}
-		// One that isn't taken over, such as one whose start the restart cut short, doesn't run on with nothing to see it.
-		fc.KillLeftover(s.vmDir())
 		m.sandboxes[s.meta.ID] = s
+		stopped = append(stopped, s)
 	}
-	if m.cfg.Network == nil {
-		return nil
+	if m.cfg.Network != nil {
+		m.takeOn(adopted)
 	}
-	// The network of them all, before anything else is done for any of them.
+	// One that isn't taken over, such as one whose start the restart cut short, doesn't run on with nothing to see it.
+	for _, s := range stopped {
+		fc.KillLeftover(s.vmDir())
+	}
+}
+
+// takeOn takes on the sandboxes found running, the network of them all before anything else is done for any of them.
+func (m *Manager) takeOn(adopted []foundRunning) {
 	var links []network.Link
 	for _, r := range adopted {
 		link := m.cfg.Network.LinkFor(r.s.meta.Slot, egressMode(r.s.meta.Egress))
@@ -86,7 +142,6 @@ func (m *Manager) adopt() error {
 		}
 		m.adoptRunning(r.s, r.machine)
 	}
-	return nil
 }
 
 // adoptRunning takes a sandbox whose VM a previous run of the host left running, its link taken over already: its guest and
@@ -294,13 +349,11 @@ func (m *Manager) reapInterruptedBuilds() {
 // use, unaccounted, once the tier takes work. It isn't adopted as a sandbox, since its setup may have run only in
 // part: its create failed with the run, as one that fails does, so the host doesn't have it and a retry of the create
 // (the control plane's, from the sandbox's saved recipe) makes it again under the same ID.
-func (m *Manager) reapInterruptedCreates() {
+func (m *Manager) reapInterruptedCreates(left []leftover[meta]) {
 	adopted := m.adoptedSlots()
-	entries, _ := os.ReadDir(filepath.Join(m.cfg.Root, "sandboxes"))
-	for _, e := range entries {
-		dir := filepath.Join(m.cfg.Root, "sandboxes", e.Name())
-		started, err := readRecord(dir)
-		if err != nil || started.State != proto.StateStarting {
+	for _, l := range left {
+		dir, started := l.dir, l.rec
+		if l.err != nil || started.State != proto.StateStarting {
 			continue
 		}
 		fc.KillLeftover(filepath.Join(dir, "vm"))
@@ -317,84 +370,85 @@ func (m *Manager) reapInterruptedCreates() {
 // published: one with no meta.json. A snapshot's meta.json is written last (liveSnapshot, saveSnapshot), and a
 // create's first after its disk is copied (startMachine, restoreParallel), so a crash or a full disk in between leaves
 // a disk copy that adopt, reapInterruptedCreates and every listing pass over, which nothing would ever delete. One
-// whose meta.json is there but can't be read is left, with a warning: records are written durably now, but an older
-// host's could be torn, and that directory may hold a sandbox's only disk. Nothing there knows the slot and the memory of
-// a VM it left running, so that is ended (endUnread). Only at startup, when no create or snapshot
+// whose meta.json is there but can't be read is left (endUnread). Only at startup, when no create or snapshot
 // is under way, and only directories directly under sandboxes/ and snapshots/: their contents are removed without
 // following links (a sandbox's root filesystem and bundle drives, a snapshot's spooled memory), and a sandbox's
 // Firecracker, if one was launched, is ended first. Its network link, made before its record, is the one thing left:
 // the slot is known only from that record.
-func (m *Manager) reapUnpublished() {
-	for _, kind := range []string{"sandboxes", "snapshots"} {
-		root := filepath.Join(m.cfg.Root, kind)
-		entries, _ := os.ReadDir(root)
-		for _, e := range entries {
-			// A link, a file or a name no ID has isn't the host's to remove.
-			if !e.IsDir() || !validID(e.Name()) {
-				continue
-			}
-			dir := filepath.Join(root, e.Name())
-			// As adopt and readSnapshot read it.
-			_, err := readRecord(dir)
-			if kind == "snapshots" {
-				var raw []byte
-				if raw, err = os.ReadFile(filepath.Join(dir, "meta.json")); err == nil {
-					err = json.Unmarshal(raw, &snapshotMeta{})
-				}
-			}
-			if err == nil {
-				continue
-			}
-			if !errors.Is(err, os.ErrNotExist) {
-				m.log.Warn("a record that can't be read; leaving its directory for an operator", "dir", dir, "bytes", dirUsage(dir), "error", err)
-				if kind == "sandboxes" {
-					endUnread(filepath.Join(dir, "vm"))
-				}
-				continue
-			}
-			if kind == "sandboxes" {
-				fc.KillLeftover(filepath.Join(dir, "vm"))
-			}
-			size := dirUsage(dir)
-			if err := os.RemoveAll(dir); err != nil {
-				m.log.Warn("an unpublished directory the host's previous run left", "dir", dir, "error", err)
-				continue
-			}
-			m.log.Info("deleted an unpublished directory the host's previous run left", "dir", dir, "bytes", size)
+func (m *Manager) reapUnpublished(left leftovers) {
+	for _, l := range left.sandboxes {
+		if l.own && l.bare() {
+			fc.KillLeftover(filepath.Join(l.dir, "vm"))
+			m.removeUnpublished(l.dir)
+		}
+	}
+	for _, l := range left.snapshots {
+		if l.own && l.bare() {
+			m.removeUnpublished(l.dir)
 		}
 	}
 }
 
-// endUnread ends a VM the previous run left running in dir whose record can't be read, as a cold stop does: its guest's
-// writes on its disk first, where it answers.
-func endUnread(dir string) {
-	guest := guest.NewClient(filepath.Join(dir, fc.VsockSocket))
-	defer guest.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), stopSyncTimeout)
-	defer cancel()
-	_ = guest.Sync(ctx)
-	fc.KillLeftover(dir)
+func (m *Manager) removeUnpublished(dir string) {
+	size := dirUsage(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		m.log.Warn("an unpublished directory the host's previous run left", "dir", dir, "error", err)
+		return
+	}
+	m.log.Info("deleted an unpublished directory the host's previous run left", "dir", dir, "bytes", size)
+}
+
+// endUnread ends the VMs the previous run left running whose records can't be read, as nothing there knows the slot and the
+// memory each has: all at once and each as a cold stop does, its guest's writes on its disk first, where it answers.
+// Nothing of them is deleted, nor of a snapshot whose record can't be read: records are written durably now, but an older
+// host's could be torn, and that directory may hold a sandbox's only disk. It touches nothing another step of the start
+// does, and answers the wait for the last of them to have gone, before which nothing may be given a slot or memory.
+func (m *Manager) endUnread(left leftovers) (gone func()) {
+	kept := func(dir string, err error) {
+		m.log.Warn("a record that can't be read; leaving its directory for an operator", "dir", dir, "bytes", dirUsage(dir), "error", err)
+	}
+	for _, l := range left.snapshots {
+		if l.unread() {
+			kept(l.dir, l.err)
+		}
+	}
+	var ending sync.WaitGroup
+	for _, l := range left.sandboxes {
+		if !l.unread() {
+			continue
+		}
+		ending.Go(func() {
+			kept(l.dir, l.err)
+			vm := filepath.Join(l.dir, "vm")
+			guest := guest.NewClient(filepath.Join(vm, fc.VsockSocket))
+			defer guest.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), stopSyncTimeout)
+			defer cancel()
+			_ = guest.Sync(ctx)
+			fc.KillLeftover(vm)
+		})
+	}
+	return ending.Wait
 }
 
 // reapTransientSnapshots deletes the live forks' snapshots (snapshotMeta.Transient) a previous run left: one whose fork
 // was made, or failed, before it could delete it, or whose fork was cut short (reapInterruptedCreates) after taking its
 // disk. None is restored again.
-func (m *Manager) reapTransientSnapshots() {
-	entries, _ := os.ReadDir(filepath.Join(m.cfg.Root, "snapshots"))
-	for _, e := range entries {
-		if snap, err := m.readSnapshot(e.Name()); err == nil && snap.Transient {
-			if err := os.RemoveAll(m.snapshotDir(snap.ID)); err != nil {
-				m.log.Warn("a live fork's leftover snapshot", "snapshot", snap.ID, "error", err)
+func (m *Manager) reapTransientSnapshots(left []leftover[snapshotMeta]) {
+	for _, l := range left {
+		if l.err == nil && l.rec.Transient {
+			if err := os.RemoveAll(l.dir); err != nil {
+				m.log.Warn("a live fork's leftover snapshot", "snapshot", l.rec.ID, "error", err)
 				continue
 			}
-			m.log.Info("deleted a live fork's snapshot the host's previous run left", "snapshot", snap.ID)
+			m.log.Info("deleted a live fork's snapshot the host's previous run left", "snapshot", l.rec.ID)
 		}
 	}
 }
 
 // adoptMappedMemory, after the daemon restarts, deals with the spooled files no sandbox or snapshot links to (those that
 // are linked, spool.adopt queues for the disk): one running machines map, live forks', is counted again until the last
-// of them exits; any other, such as an interrupted live fork's, is deleted. A fork's mapping is found in its
+// of them exits; any other, such as an interrupted live fork's, is deleted, unless a link couldn't be read. A fork's mapping is found in its
 // Firecracker's /proc maps, so nothing about it needs to have been written down before the restart.
 func (m *Manager) adoptMappedMemory() {
 	if m.cfg.SpoolDir == "" {
@@ -406,10 +460,18 @@ func (m *Manager) adoptMappedMemory() {
 		return
 	}
 	linked := map[string]bool{}
-	for _, link := range spoolLinks(m.cfg.Root) {
-		if dest, err := os.Readlink(link); err == nil {
+	var unread error
+	for kind, mem := range map[string]string{"sandboxes": "vm/mem", "snapshots": "mem"} {
+		dirs, err := entriesOf(filepath.Join(m.cfg.Root, kind))
+		unread = errors.Join(unread, err)
+		for _, in := range dirs {
+			dest, err := linkChecked(filepath.Join(in, mem))
+			unread = errors.Join(unread, err)
 			linked[dest] = true
 		}
+	}
+	if unread != nil {
+		m.log.Warn("which spooled memory is in use can't all be read, so none is deleted", "error", unread)
 	}
 	mapped := map[string][]*fc.Machine{}
 	for _, s := range m.sandboxes {
@@ -431,6 +493,9 @@ func (m *Manager) adoptMappedMemory() {
 		if machines := mapped[path]; len(machines) > 0 && m.spool.adoptMapped(path) {
 			m.holdUntilExit(path, machines...)
 			m.log.Info("counting running forks' spooled memory again", "file", path, "forks", len(machines))
+			continue
+		}
+		if unread != nil {
 			continue
 		}
 		// Mapped with the spool now off, it is unlinked: the RAM goes when the machine does.

@@ -467,9 +467,7 @@ func TestAPauseSentAgainAfterARebootSaysWhetherItsMemoryIsThere(t *testing.T) {
 			if err := m.writeMeta(before); err != nil {
 				t.Fatal(err)
 			}
-			if err := m.adopt(); err != nil {
-				t.Fatal(err)
-			}
+			adoptAll(t, m)
 			if c.full {
 				unwritableSnapshots(t, m, nil)
 			}
@@ -568,9 +566,7 @@ func TestARestartsEndedSandboxIsStamped(t *testing.T) {
 	}
 	m := &Manager{cfg: Config{Root: root}, log: slog.New(slog.DiscardHandler), sandboxes: map[string]*sandbox{}}
 	before := time.Now().UnixMilli()
-	if err := m.adopt(); err != nil {
-		t.Fatal(err)
-	}
+	adoptAll(t, m)
 	s := m.sandboxes["sbx_restarted"]
 	if s == nil {
 		t.Fatal("not loaded")
@@ -652,9 +648,7 @@ func TestARestartReportsAnOOMKilledSandboxAsSuch(t *testing.T) {
 		cfg: Config{Root: root, OOMKilled: func(pid int) bool { return pid == killed }},
 		log: slog.New(slog.DiscardHandler), sandboxes: map[string]*sandbox{},
 	}
-	if err := m.adopt(); err != nil {
-		t.Fatal(err)
-	}
+	adoptAll(t, m)
 	if info := m.info(m.sandboxes["sbx_oom"]); info.State != proto.StateStopped || info.Error != OOMExit {
 		t.Fatalf("killed: %+v, want stopped with %q", info, OOMExit)
 	}
@@ -684,9 +678,7 @@ func TestAnExitsStampOutlastsARestart(t *testing.T) {
 
 	for range 2 {
 		again := &Manager{cfg: Config{Root: m.cfg.Root}, log: slog.New(slog.DiscardHandler), sandboxes: map[string]*sandbox{}}
-		if err := again.adopt(); err != nil {
-			t.Fatal(err)
-		}
+		adoptAll(t, again)
 		adopted := again.sandboxes[s.meta.ID]
 		if adopted == nil {
 			t.Fatal("not loaded")
@@ -734,9 +726,7 @@ func TestAMachinesStampIsWrittenAsItStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	again := &Manager{cfg: Config{Root: m.cfg.Root}, log: slog.New(slog.DiscardHandler), sandboxes: map[string]*sandbox{}}
-	if err := again.adopt(); err != nil {
-		t.Fatal(err)
-	}
+	adoptAll(t, again)
 	if info := again.info(again.sandboxes[s.meta.ID]); info.Error != "the host restarted while it ran" || info.HealthAt <= started {
 		t.Fatalf("after a restart %+v, want the restart's exit stamped after %d", info, started)
 	}
