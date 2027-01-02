@@ -365,10 +365,10 @@ describe.each([
 			const second = tried(true);
 			host.sandboxes.set(id, { ...(host.sandboxes.get(id) as HostSandbox), state: "stopped", error: "it crashed" });
 			ends();
+			await turn();
+			late.open();
 			await second.entered;
 			second.open();
-			await settled();
-			late.open();
 			await settled();
 			reported.mockClear();
 			await beats();

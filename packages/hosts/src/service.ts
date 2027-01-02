@@ -301,7 +301,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		room.reported(hostId);
 		// Go marshals an empty list as null (kantel-host 0.1.0-dev on a host with no sandboxes).
 		const sandboxes = message.sandboxes ?? [];
-		const { held, leftovers } = await reports.reconcile(hostId, sandboxes, facts.value, reported, now, heldStill, came);
+		const { held, leftovers } = await reports.reconcile(hostId, sandboxes, facts.value, reported, heldStill, came);
 		snapshots.onHello(hostId, facts.value.features);
 		await copies.onHello(hostId, leftovers, held);
 		if (held.size > 0) {

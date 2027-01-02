@@ -123,7 +123,9 @@ export interface PlacementRecords {
 	/**
 	 * Applies a host's report of a sandbox, said `on` that connection, to `read`, its placement as read for it, as that is
 	 * now: false where it may change nothing any more. With `heeded` false, its caller doesn't go by that, and the
-	 * connection isn't read for a report the placement says already. `only` is what else must hold of the placement.
+	 * connection isn't read for a report the placement says already. `only` is what else must hold of the placement. `at`:
+	 * when the host said it, where that is known to be earlier than now: the placement is as of then, so that what the host
+	 * said next is known to be newer however late this is written.
 	 */
 	applyReport(
 		read: PlacementRecord,
@@ -131,7 +133,11 @@ export interface PlacementRecords {
 		reported: { readonly state: string; readonly size?: unknown; readonly admission?: unknown },
 		host: HostRecord | undefined,
 		on: SaidOn,
-		how?: { readonly heeded?: boolean; readonly only?: (latest: PlacementRecord) => boolean },
+		how?: {
+			readonly heeded?: boolean;
+			readonly only?: (latest: PlacementRecord) => boolean;
+			readonly at?: number;
+		},
 	): Promise<boolean>;
 	/**
 	 * Writes what a sandbox's placement `becomes`, with what its host answered of it, judged on the placement as it is in
@@ -197,7 +203,11 @@ export function createPlacementRecords(options: PlacementRecordsOptions): Placem
 		reported: { readonly state: string; readonly size?: unknown; readonly admission?: unknown },
 		host: HostRecord | undefined,
 		on: SaidOn,
-		{ heeded = true, only = () => true }: { heeded?: boolean; only?: (latest: PlacementRecord) => boolean } = {},
+		{
+			heeded = true,
+			only = () => true,
+			at,
+		}: { heeded?: boolean; only?: (latest: PlacementRecord) => boolean; at?: number } = {},
 	): Promise<boolean> => {
 		// One that says it already is answered as it is, by the same check of the connection.
 		const taken = await store.updatePlacement(
@@ -205,7 +215,7 @@ export function createPlacementRecords(options: PlacementRecordsOptions): Placem
 			(latest) => {
 				if (!samePlacement(latest, read) || !madeFor(latest, reported)) return undefined;
 				if (latest.tier !== tier || latest.fenced !== undefined || !only(latest)) return undefined;
-				const next = asReported(latest, reported, host, clock.now());
+				const next = asReported(latest, reported, host, at ?? clock.now());
 				return next === latest && !heeded ? undefined : next;
 			},
 			on,
