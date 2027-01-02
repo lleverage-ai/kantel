@@ -42,14 +42,12 @@ func (m *Manager) readSnapshot(id string) (snapshotMeta, error) {
 	return out, nil
 }
 
-// snapshotFiles reads a snapshot's manifest. One that is gone has lost its files, which is an error, not an empty
-// workspace (as a sandbox's missing one is).
+// snapshotFiles reads a snapshot's manifest. One that is gone has lost its files, which Kantel is told.
 func (m *Manager) snapshotFiles(id string) (Manifest, error) {
-	path := filepath.Join(m.snapshotDir(id), "manifest.json")
-	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+	man, err := readManifest(filepath.Join(m.snapshotDir(id), "manifest.json"))
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("snapshot %s has no files on this host", id), NoSnapshot: true}
 	}
-	man, err := readManifest(path)
 	if err != nil {
 		return nil, fmt.Errorf("the files of snapshot %s can't be read: %w", id, err)
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -226,5 +227,68 @@ func TestDeletingAFileLeavesWhatIsUnderIt(t *testing.T) {
 	}
 	if _, err := m.ReadFile(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/a"}); codeOf(err) != proto.ErrNotFound {
 		t.Fatalf("a is still there: %v", err)
+	}
+}
+
+// A sandbox whose manifest has gone has files nobody can name, not none: it is neither read, run in, written to, saved,
+// stopped with a snapshot nor moved into a microVM as an empty workspace, and all that it has is there once the manifest
+// is put back.
+func TestASandboxWithoutItsManifestIsntEmpty(t *testing.T) {
+	for _, state := range []string{proto.StateRunning, proto.StateStopped} {
+		t.Run(state, func(t *testing.T) {
+			m, _ := upgradeManager(t, state, map[string]string{"a.txt": "a"}, nil, nil)
+			manifest := filepath.Join(m.sandboxes["iso_1"].dir, "manifest.json")
+			if err := os.Rename(manifest, manifest+".was"); err != nil {
+				t.Fatal(err)
+			}
+			file := proto.FileParams{SandboxID: "iso_1", Path: "/workspace/b.txt"}
+			asks := map[string]func() error{
+				"list": func() error {
+					_, err := m.ListFiles(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace"})
+					return err
+				},
+				"read":   func() error { _, err := m.ReadFile(t.Context(), file); return err },
+				"write":  func() error { return m.WriteFile(t.Context(), file, []byte("b")) },
+				"delete": func() error { return m.DeleteFile(t.Context(), file) },
+				"save": func() error {
+					_, err := m.SaveSnapshot(t.Context(), proto.SnapshotParams{SandboxID: "iso_1", SnapshotID: "snap_1"})
+					return err
+				},
+				"fork": func() error {
+					_, err := m.Fork(t.Context(), proto.ForkParams{SandboxID: "iso_1", NewID: "iso_2", SnapshotID: "snap_2"})
+					return err
+				},
+				"upgrade": func() error { return m.Freeze("iso_1", "upg_1", 0) },
+				"export":  func() error { _, _, err := m.ExportTar("iso_1", io.Discard); return err },
+			}
+			if state == proto.StateRunning {
+				asks["run"] = func() error {
+					_, err := m.Exec(t.Context(), proto.ExecParams{SandboxID: "iso_1", Command: "ls"}, nil)
+					return err
+				}
+				asks["stop"] = func() error {
+					_, err := m.Stop(t.Context(), proto.StopParams{SandboxID: "iso_1", SnapshotID: "snap_3"})
+					return err
+				}
+			}
+			// The stop last: it stops all the same.
+			for _, ask := range []string{"list", "read", "write", "delete", "save", "fork", "upgrade", "export", "run", "stop"} {
+				if asks[ask] == nil {
+					continue
+				}
+				if err := asks[ask](); err == nil || proto.IsNotFound(err) || !strings.Contains(err.Error(), "files of sandbox iso_1 can't be read") {
+					t.Errorf("%s: %v", ask, err)
+				}
+			}
+			if _, err := os.Stat(manifest); err == nil {
+				t.Error("a manifest was written over what it had")
+			}
+			if err := os.Rename(manifest+".was", manifest); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := m.ReadFile(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/a.txt"}); err != nil || string(got.Data) != "a" {
+				t.Errorf("put back: %q %v", got.Data, err)
+			}
+		})
 	}
 }

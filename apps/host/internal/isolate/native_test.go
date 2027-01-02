@@ -2,6 +2,7 @@ package isolate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -28,6 +29,39 @@ func nativeManager(t *testing.T, cfg Config) *Manager {
 	}
 	t.Cleanup(m.Close)
 	return m
+}
+
+// A sandbox whose record can't be read, or is another's, is left on the disk as it was as the host starts, and none is
+// taken to be it; a tier whose sandboxes can't be listed doesn't start as one that has none.
+func TestAStartLeavesARecordItCantRead(t *testing.T) {
+	root := t.TempDir()
+	records := map[string]string{"iso_whole": `{"id":"iso_whole","owner":"acct","state":"running"}`, "iso_torn": `{"id":"iso_`, "iso_moved": `{"id":"iso_gone","owner":"acct"}`}
+	for id, record := range records {
+		dir := filepath.Join(root, "sandboxes", id)
+		if err := errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(filepath.Join(dir, "manifest.json"), []byte("{}"), 0o600), os.WriteFile(filepath.Join(dir, "meta.json"), []byte(record), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := nativeManager(t, Config{Root: root, Binary: os.Args[0], Assets: t.TempDir()})
+	if list := m.List(); len(list) != 1 || list[0].ID != "iso_whole" {
+		t.Errorf("listed %+v", list)
+	}
+	for id, record := range records {
+		if kept, err := os.ReadFile(filepath.Join(root, "sandboxes", id, "meta.json")); err != nil || string(kept) != record {
+			t.Errorf("%s: %q %v", id, kept, err)
+		}
+	}
+	if os.Getuid() == 0 {
+		return
+	}
+	if err := os.Chmod(filepath.Join(root, "sandboxes"), 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(root, "sandboxes"), 0o700) })
+	if again, err := New(Config{Root: root, Runtime: "native", Binary: os.Args[0], Assets: t.TempDir(), Log: slog.New(slog.DiscardHandler)}); err == nil {
+		t.Errorf("it started with %+v", again.List())
+		again.Close()
+	}
 }
 
 func TestNativeRuntimeOverUnixSockets(t *testing.T) {

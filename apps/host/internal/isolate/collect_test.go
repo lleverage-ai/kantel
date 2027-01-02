@@ -179,8 +179,12 @@ func TestCollectingBlobsDeletesNothingOnDoubt(t *testing.T) {
 	}
 	c.must(os.WriteFile(manifest, whole[:len(whole)/2], 0o600))
 	left("an unreadable manifest", 2, 0)
+	c.must(os.Remove(manifest))
+	left("no manifest beside its record", 2, 0)
 	record := filepath.Join(c.snapshotDir("snap_a"), "meta.json")
 	c.must(os.WriteFile(record, []byte("{"), 0o600))
+	left("no manifest beside a record that can't be read", 2, 1)
+	c.must(os.WriteFile(manifest, whole[:len(whole)/2], 0o600))
 	left("an unreadable manifest of no known account", 2, 1)
 	c.must(os.WriteFile(manifest, whole, 0o600))
 	c.must(os.Remove(record))
