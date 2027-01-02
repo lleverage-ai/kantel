@@ -52,20 +52,25 @@ export function runningMs(runs: readonly RunPeriod[], from: number, to: number):
 }
 
 /**
+ * What `runs` cost over `[from, to)`: each at its own rate where it has one (an upgraded isolate's run before its
+ * upgrade, priced as the isolate it was), else at `rate`, its sandbox's now.
+ */
+export function runningCost(runs: readonly RunPeriod[], from: number, to: number, rate: number): number {
+	let cost = 0;
+	for (const run of runs) cost += (runningMs([run], from, to) / HOUR_MS) * (run.ratePerHour ?? rate);
+	return cost;
+}
+
+/**
  * The mean CPU and memory over `[from, to)` of a sandbox's kept samples, each weighted by how much of the span it
  * covers. A 5-minute mean (one with `readings`, what hosts' ticks are kept as) covers its 5 minutes, the one under way
  * included; a single reading (kept before ticks, a minute apart) counts for a minute when it falls in the span, wherever
  * it was taken. A response interval that isn't on a 5-minute boundary so gets the means it overlaps.
- *
- * When `sorted` is true (`samples` ordered by `at` ascending), scanning starts at `startIndex` and stops once
- * `sample.at >= to`, so consecutive buckets (`getSandboxUsage`) sweep the series in one pass.
  */
 export function spanMean(
 	samples: readonly StoredSample[],
 	from: number,
 	to: number,
-	startIndex = 0,
-	sorted = false,
 ): {
 	cpu: number;
 	memoryMb: number;
@@ -82,10 +87,7 @@ export function spanMean(
 	let memoryMbMax = 0;
 	const disk = { weight: 0, sum: 0 };
 	const io = { weight: 0, sum: 0 };
-	for (let index = startIndex; index < samples.length; index += 1) {
-		const sample = samples[index];
-		if (sample === undefined) continue;
-		if (sorted && sample.at >= to) break;
+	for (const sample of samples) {
 		const readings = sample.readings ?? 1;
 		const covered =
 			sample.readings !== undefined
@@ -125,9 +127,27 @@ export function spanMean(
 }
 
 /**
- * Bucketed usage points over `[start, at)` stepping by `intervalMs`, computed in a single two-pointer pass when
- * `samples` and `runs` are ordered by start time (and falling back to a full scan per bucket if either isn't).
+ * Of `items`, those that may touch `[from, to)`, for spans asked for in order, oldest first: `startOf` is when one
+ * begins, and `isOver` whether one has ended by a time. One pass over all of them where they are ordered by their start;
+ * all of them each time where they aren't.
  */
+function sweep<T>(
+	items: readonly T[],
+	startOf: (item: T) => number,
+	isOver: (item: T, by: number) => boolean,
+): (from: number, to: number) => readonly T[] {
+	const ordered = items.every((item, index) => index === 0 || startOf(items[index - 1] as T) <= startOf(item));
+	if (!ordered) return () => items;
+	let first = 0;
+	let end = 0;
+	return (from, to) => {
+		while (first < items.length && isOver(items[first] as T, from)) first += 1;
+		while (end < items.length && startOf(items[end] as T) < to) end += 1;
+		return items.slice(first, end);
+	};
+}
+
+/** Usage points over `[start, at)`, one for each `intervalMs`: their running time and cost add up to the span's. */
 export function usageBuckets(
 	samples: readonly StoredSample[],
 	runs: readonly RunPeriod[],
@@ -136,60 +156,28 @@ export function usageBuckets(
 	at: number,
 	intervalMs: number,
 ): computeSchema.SandboxUsagePoint[] {
-	let samplesSorted = true;
-	for (let i = 1; i < samples.length; i += 1) {
-		if (samples[i]!.at < samples[i - 1]!.at) {
-			samplesSorted = false;
-			break;
-		}
-	}
-	let runsSorted = true;
-	for (let i = 1; i < runs.length; i += 1) {
-		if (runs[i]!.from < runs[i - 1]!.from) {
-			runsSorted = false;
-			break;
-		}
-	}
-	let sampleFrom = 0;
-	let runFrom = 0;
+	const samplesIn = sweep(
+		samples,
+		(sample) => sample.at,
+		// A single reading counts where it was taken; a mean, over the time it covers (`spanMean`).
+		(sample, by) => (sample.readings === undefined ? sample.at < by : sample.at + (sample.spanMs ?? ROLLUP_MS) <= by),
+	);
+	const runsIn = sweep(
+		runs,
+		(run) => run.from,
+		(run, by) => run.to !== undefined && run.to <= by,
+	);
 	const points: computeSchema.SandboxUsagePoint[] = [];
 	for (let from = start; from < at; from += intervalMs) {
 		const to = Math.min(from + intervalMs, at);
-		if (samplesSorted) {
-			while (sampleFrom < samples.length) {
-				const s = samples[sampleFrom]!;
-				const done = s.readings !== undefined ? s.at + (s.spanMs ?? ROLLUP_MS) <= from : s.at < from;
-				if (!done) break;
-				sampleFrom += 1;
-			}
-		}
-		if (runsSorted) {
-			while (runFrom < runs.length) {
-				const r = runs[runFrom]!;
-				if (r.to === undefined || r.to > from) break;
-				runFrom += 1;
-			}
-		}
-		let ms = 0;
-		let cost = 0;
-		for (let i = runsSorted ? runFrom : 0; i < runs.length; i += 1) {
-			const run = runs[i]!;
-			if (runsSorted && run.from >= to) break;
-			const runStart = Math.max(run.from, from);
-			const runEnd = Math.min(run.to ?? to, to);
-			if (runEnd > runStart) {
-				const overlap = runEnd - runStart;
-				ms += overlap;
-				cost += (overlap / 3_600_000) * (run.ratePerHour ?? rate);
-			}
-		}
-		const mean = spanMean(samples, from, to, samplesSorted ? sampleFrom : 0, samplesSorted);
+		const ran = runsIn(from, to);
+		const mean = spanMean(samplesIn(from, to), from, to);
 		points.push({
 			at: from,
 			cpu: Math.min(1, mean.cpu),
 			memoryMb: round(mean.memoryMb),
-			runningSeconds: round(ms / 1000),
-			cost: round(cost),
+			runningSeconds: round(runningMs(ran, from, to) / 1000),
+			cost: round(runningCost(ran, from, to, rate)),
 			measured: mean.measured,
 			...(mean.cpuMax === undefined ? {} : { cpuMax: Math.min(1, mean.cpuMax) }),
 			...(mean.memoryMbMax === undefined ? {} : { memoryMbMax: round(mean.memoryMbMax) }),
