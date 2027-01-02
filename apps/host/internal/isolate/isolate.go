@@ -164,17 +164,19 @@ func New(cfg Config) (*Manager, error) {
 	}
 	m := &Manager{cfg: cfg, log: cfg.Log.With("tier", Tier), sandboxes: map[string]*sandbox{}, runtimes: map[string]*runtime{}, stopReap: make(chan struct{}), largeDeletes: make(chan struct{}, 1), prepared: make(chan struct{})}
 	m.loadRuntimeInfo()
-	sbs, _ := os.ReadDir(filepath.Join(root, "sandboxes"))
+	// One it can't list isn't one with no sandboxes.
+	sbs, err := os.ReadDir(filepath.Join(root, "sandboxes"))
+	if err != nil {
+		return nil, err
+	}
 	for _, e := range sbs {
 		dir := filepath.Join(root, "sandboxes", e.Name())
-		raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+		rec, err := readRecord(dir)
 		if err != nil {
+			m.log.Warn("a record that can't be read; leaving its directory for an operator", "dir", dir, "error", err)
 			continue
 		}
-		s := &sandbox{dir: dir}
-		if json.Unmarshal(raw, &s.meta) != nil {
-			continue
-		}
+		s := &sandbox{dir: dir, meta: rec}
 		s.freeze(s.meta.Frozen)
 		// An isolate keeps nothing in memory, so a sandbox that was running is running again: its next command
 		// loads it.
@@ -213,6 +215,22 @@ func removeUnrecorded(root string, log *slog.Logger) {
 			log.Info("deleted what an earlier run left unfinished", "tier", Tier, "path", dir)
 		}
 	}
+}
+
+// readRecord is the record of the sandbox whose directory is dir, an error where it can't be read or isn't that sandbox's.
+func readRecord(dir string) (meta, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	if err != nil {
+		return meta{}, err
+	}
+	var rec meta
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return meta{}, err
+	}
+	if rec.ID != filepath.Base(dir) {
+		return meta{}, fmt.Errorf("it is the record of %q", rec.ID)
+	}
+	return rec, nil
 }
 
 func notFound(id string) error {

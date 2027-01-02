@@ -219,13 +219,19 @@ func (m *Manager) manifestsByAccount() (map[string][]string, error) {
 	return out, nil
 }
 
-// namedBlobs are the blobs that manifests name. One that has gone since it was found names none.
+// namedBlobs are the blobs that manifests name. One that isn't there names none where its record isn't either: it has gone
+// since it was found, or isn't made yet. Beside a record it is lost, and what it named isn't known.
 func (m *Manager) namedBlobs(manifests ...[]string) (map[string]bool, error) {
 	named := map[string]bool{}
 	for _, paths := range manifests {
 		for _, path := range paths {
 			began := time.Now()
 			man, err := readManifest(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				if _, none := os.Lstat(filepath.Join(filepath.Dir(path), "meta.json")); errors.Is(none, fs.ErrNotExist) {
+					err = nil
+				}
+			}
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", path, err)
 			}

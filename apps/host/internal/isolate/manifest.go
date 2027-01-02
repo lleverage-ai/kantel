@@ -3,7 +3,6 @@ package isolate
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -36,7 +35,7 @@ func (s *sandbox) manifest() (Manifest, error) {
 	}
 	man, err := readManifest(filepath.Join(s.dir, "manifest.json"))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("the files of sandbox %s can't be read: %w", s.meta.ID, err)
 	}
 	s.keep(man)
 	return man, nil
@@ -51,11 +50,10 @@ func (s *sandbox) keep(man Manifest) {
 	}
 }
 
+// readManifest reads a manifest. One that isn't there is an error (fs.ErrNotExist), as one that can't be read: whatever has
+// a record had its manifest written before that, and a workspace with no files has one that says so.
 func readManifest(path string) (Manifest, error) {
 	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return Manifest{}, nil
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -137,8 +135,12 @@ func (man Manifest) takesFile(key string) error {
 	e, there := man[key]
 	isDir := there && e.Kind == "dir"
 	if !there {
+		under := key + "/"
 		for k := range man {
-			isDir = isDir || strings.HasPrefix(k, key+"/")
+			if strings.HasPrefix(k, under) {
+				isDir = true
+				break
+			}
 		}
 	}
 	if isDir {
