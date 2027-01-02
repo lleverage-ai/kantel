@@ -369,3 +369,40 @@ func TestALeftoversNetworkDeviceIsKnown(t *testing.T) {
 		t.Fatalf("found %+v", left)
 	}
 }
+
+// A process is known by its user while any thread of it runs, and not once it only waits to be reaped.
+func TestProcessesAreFoundByTheirUser(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := exec.Command(self)
+	first.Env = append(os.Environ(), "KANTEL_FIRST_THREAD_ENDS=1")
+	ended := exec.Command("true")
+	if err := errors.Join(first.Start(), ended.Start()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = first.Process.Kill(), first.Wait(); _ = ended.Wait() })
+	state := func(pid int) string {
+		raw, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		_, rest, _ := strings.Cut(string(raw), ") ")
+		return strings.SplitN(rest, " ", 2)[0]
+	}
+	until(t, "the end of the first thread and of the other process", func() bool {
+		return state(first.Process.Pid) == "Z" && state(ended.Process.Pid) == "Z"
+	})
+	me := uint32(os.Geteuid())
+	running, err := fc.RunningAs(me, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(running[me], first.Process.Pid) || !slices.Contains(running[me], os.Getpid()) {
+		t.Error("a process that runs isn't found")
+	}
+	if slices.Contains(running[me], ended.Process.Pid) {
+		t.Error("one that has ended is")
+	}
+	if others, err := fc.RunningAs(me+1, 1); err != nil || slices.Contains(others[me+1], os.Getpid()) {
+		t.Errorf("found as another user: %v %v", others, err)
+	}
+}

@@ -611,21 +611,7 @@ func (m *Machine) End() error { return m.proc.Kill() }
 // Kill ends the process and waits for it, for KilledExit at most, and says whether it has gone. One that hasn't is counted
 // until it has (Ending), and what the VM had is given to no other before then: what is to follow its end is done by
 // Ending.Follow. One killed already that hasn't gone isn't waited for again.
-func (m *Machine) Kill() (gone bool) {
-	if m.Ending.Has(m.Dir) {
-		return false
-	}
-	has := memoryOf(m.proc.Pid)
-	var failed error
-	memoryMiB := has.after(m.End(), &failed)
-	select {
-	case <-m.done:
-		return true
-	case <-time.After(KilledExit):
-		m.Ending.keep(&endingVM{dir: filepath.Clean(m.Dir), procs: []*os.Process{m.proc}, memoryMiB: memoryMiB}, failed)
-		return false
-	}
-}
+func (m *Machine) Kill() (gone bool) { return m.Ending.kill(m.Dir, m.proc, m.done, memoryOf) }
 
 // PidFile is where Launch notes the process, so a VM left behind by a crashed daemon can be found.
 const PidFile = "firecracker.pid"

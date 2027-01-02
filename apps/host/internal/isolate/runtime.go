@@ -31,9 +31,9 @@ type runtime struct {
 	proc    *os.Process
 	done    <-chan struct{}
 	lns     []net.Listener
-	// ending has its VM from when that was killed until it has gone (Manager.ending).
+	// ending has its VM, or its native process, from when that was killed until it has gone (Manager.ending).
 	ending *fc.Ending
-	// cleanup undoes what a native start set up beyond dir: its cgroup and its uid (native.go).
+	// cleanup undoes what a native start set up beyond dir, once its process has gone: its cgroup and its uid (native.go).
 	cleanup []func()
 	// lastUsed is when the account last had a running sandbox or a call (unix ms).
 	lastUsed atomic.Int64
@@ -47,7 +47,10 @@ func (r *runtime) owner() string {
 	return ""
 }
 
+// close ends the runtime. What it had (its directory, its cgroup and its uid) is given up once its process has gone: before
+// close answers, unless that takes longer than fc.KilledExit.
 func (r *runtime) close() {
+	worksIn := filepath.Join(r.dir, "vm")
 	if r.machine != nil {
 		r.machine.Kill()
 	}
@@ -55,8 +58,8 @@ func (r *runtime) close() {
 		r.guest.Close()
 	}
 	if r.proc != nil {
-		_ = r.proc.Kill()
-		_, _ = r.proc.Wait()
+		worksIn = r.dir
+		r.ending.KillRuntime(worksIn, r.proc, r.done)
 	}
 	for _, l := range r.lns {
 		l.Close()
@@ -67,7 +70,7 @@ func (r *runtime) close() {
 			r.cleanup[i]()
 		}
 	}
-	if !r.ending.Follow(filepath.Join(r.dir, "vm"), remove) {
+	if !r.ending.Follow(worksIn, remove) {
 		remove()
 	}
 }
