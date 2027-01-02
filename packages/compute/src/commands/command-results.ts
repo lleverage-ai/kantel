@@ -84,7 +84,7 @@ const LOST_RESULT = {
 export function createCommandResults(options: CommandResultsOptions): CommandResults {
 	const { store, backend, now, running: runningCommands } = options;
 	const { closed, pauseUnlessClosed } = options.work;
-	const { endCommand, heldForRerun, endingOf, endedWithMemory } = options.ends;
+	const { endCommand, endedAsTold, heldForRerun, endingOf, endedWithMemory } = options.ends;
 
 	/**
 	 * A running command as its backend has it now: its output so far (what `attach` shows while it runs), and ended once
@@ -96,6 +96,8 @@ export function createCommandResults(options: CommandResultsOptions): CommandRes
 		let { sandbox, signal } = how;
 		// Nor is a lost sandbox's asked for: its record is all there is until its loss kills it.
 		if (command.state !== "running" || sandbox?.state === "lost") return command;
+		const told = await endedAsTold(command.id);
+		if (told !== undefined) return told;
 		if (progress === undefined) {
 			try {
 				sandbox ??= await store.sandboxes.get(command.sandboxId);

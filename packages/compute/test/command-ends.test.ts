@@ -113,18 +113,51 @@ describe("a success the store wouldn't take at first", () => {
 		expect(await made.stored(command)).toMatchObject({ state: "exited", exitCode: 0, stdout: "built\n" });
 	});
 
-	it("is kept though its host no longer knows it when it is read again", async () => {
-		const made = await gateways();
-		const command = await made.run();
-		const next = await made.nextGateway();
-		made.says(async () => SUCCESS);
-		made.fails(1);
-		await next.tom.getCommand(made.id, command).catch(() => undefined);
-		made.says(async () => {
+	describe("is kept, its host having forgotten it since,", () => {
+		const forgotten = async () => {
 			throw new KantelError("not_found", "no such command");
+		};
+		/** A read was told that it succeeded, and couldn't store that `times` times. Old enough to be taken as lost. */
+		async function unstored(times: number) {
+			const made = await gateways();
+			const command = await made.run();
+			const next = await made.nextGateway();
+			made.passes(5 * 60_000);
+			made.says(async () => SUCCESS);
+			made.fails(times);
+			await next.tom.getCommand(made.id, command).catch(() => undefined);
+			made.says(forgotten);
+			return { ...made, next, command };
+		}
+		const kept = { state: "exited", exitCode: 0, stdout: "built\n" };
+
+		it.each<[string, (made: Awaited<ReturnType<typeof unstored>>) => Promise<unknown>]>([
+			["read again", ({ next, id, command }) => next.tom.getCommand(id, command)],
+			["listed", ({ next, id }) => next.tom.listCommands(id)],
+			["killed", ({ next, id, command }) => next.tom.killCommand(id, command)],
+			["stopped with its sandbox", ({ next, id }) => next.tom.stopSandbox(id, { wait: true })],
+			["deleted with its sandbox", ({ next, id }) => next.tom.deleteSandbox(id)],
+		])("when it is %s", async (_how, does) => {
+			const made = await unstored(1);
+			await does(made);
+			expect(await made.stored(made.command)).toMatchObject(kept);
 		});
-		await until(async () => expect((await made.stored(command))?.state).toBe("exited"));
-		expect(await made.stored(command)).toMatchObject({ exitCode: 0, stdout: "built\n" });
+
+		it("when it is read while the store still won't take it, and when nobody asks again", async () => {
+			// Nor does it take what that read would say, which fails.
+			const made = await unstored(3);
+			await expect(made.next.tom.getCommand(made.id, made.command)).rejects.toThrow();
+			expect((await made.stored(made.command))?.state).toBe("running");
+			await until(async () => expect(await made.stored(made.command)).toMatchObject(kept));
+		});
+
+		it("but not over an end another gateway recorded first", async () => {
+			const made = await unstored(1);
+			await made.store.commands.update(made.command, (latest) => ({ ...latest, state: "killed", stderr: "stopped" }));
+			expect(await made.next.tom.getCommand(made.id, made.command)).toMatchObject({ state: "killed" });
+			await made.next.api.service.idle();
+			expect(await made.stored(made.command)).toMatchObject({ state: "killed", stderr: "stopped" });
+		});
 	});
 
 	it("is the answer of the call that ran it, which waits for it", async () => {

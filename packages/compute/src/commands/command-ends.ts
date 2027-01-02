@@ -43,6 +43,7 @@ export interface EndCommandHow {
 
 export interface CommandEnds {
 	endCommand(commandId: string, result: ExecResult, how?: EndCommandHow): Promise<StoredCommand | undefined>;
+	endedAsTold(commandId: string): Promise<StoredCommand | undefined>;
 	settleCommand(
 		commandId: string,
 		change: (running: StoredCommand) => StoredCommand | undefined,
@@ -71,9 +72,9 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 
 	/**
 	 * The commands this gateway was told had succeeded, until that is stored: what each one's record becomes. Whatever
-	 * would kill one here meanwhile records that instead (`killCommand`).
+	 * would end one here otherwise meanwhile, killed or its result lost, records that instead (`settle`).
 	 */
-	const told = new Map<string, (running: StoredCommand) => StoredCommand>();
+	const told = new Map<string, (running: StoredCommand) => StoredCommand | undefined>();
 
 	/**
 	 * Records a running command's end; one no longer `running` (a kill or a stop landed first) is kept as it is. Output
@@ -89,7 +90,7 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 		{ owner = false, rerunAs, expected, waits = false }: EndCommandHow = {},
 	): Promise<StoredCommand | undefined> {
 		const at = now();
-		const ended = (latest: StoredCommand): StoredCommand => ({
+		const end = (latest: StoredCommand): StoredCommand => ({
 			...latest,
 			state: result.timedOut ? "timed_out" : "exited",
 			exitCode: result.exitCode,
@@ -108,31 +109,41 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 			...(result.terminated === undefined ? {} : { terminated: result.terminated }),
 			...(rerunAs === undefined ? {} : { rerunAs }),
 		});
+		const ended = (latest: StoredCommand) => (!owner && heldForRerun(latest, result, at) ? undefined : end(latest));
 		const write = async (): Promise<StoredCommand | undefined> => {
 			let seen: StoredCommand | undefined;
-			const written = await settle(
-				commandId,
-				(latest) => (!owner && heldForRerun(latest, result, at) ? undefined : ended(latest)),
-				expected,
-				(latest) => {
-					seen = latest;
-				},
-			);
+			const written = await settle(commandId, ended, expected, (latest) => {
+				seen = latest;
+			});
 			return written ?? seen ?? (await store.commands.get(commandId));
 		};
 		const success = succeeded({ kind: "ended", result });
-		if (success) told.set(commandId, ended);
+		if (success && !told.has(commandId)) told.set(commandId, ended);
 		try {
 			const written = await write();
-			told.delete(commandId);
+			letGoOf(commandId, ended);
 			return written;
 		} catch (error) {
 			if (!waits && !success) throw error;
-			const stored = untilStored(write, error).finally(() => told.delete(commandId));
+			const stored = untilStored(write, error).finally(() => letGoOf(commandId, ended));
 			if (waits) return stored;
 			keepGoing(stored, "command-end", commandId);
 			throw error;
 		}
+	}
+
+	/** Keeps a success (`told`) no longer, if it is that one. */
+	const letGoOf = (commandId: string, ended: (running: StoredCommand) => StoredCommand | undefined) => {
+		if (told.get(commandId) === ended) told.delete(commandId);
+	};
+
+	/**
+	 * Records the success this gateway was told of a command and hasn't stored yet, if there is one: undefined where there
+	 * is none, or the store still won't take it. So nobody need ask its host again, which may have let go of it.
+	 */
+	async function endedAsTold(commandId: string): Promise<StoredCommand | undefined> {
+		if (!told.has(commandId)) return undefined;
+		return settle(commandId, () => undefined).catch(() => undefined);
 	}
 
 	/** Writes again what the store wouldn't take (`failure`), for up to `STORE_FOR_MS` or until this gateway closes. */
@@ -153,7 +164,8 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 
 	/**
 	 * Moves a command out of `running` with `change`, atomically: `undefined` when it was no longer running (another
-	 * end, a kill or a stop got there first, on any gateway), which is then kept as it is.
+	 * end, a kill or a stop got there first, on any gateway), which is then kept as it is. Every end written here goes by
+	 * this: one that this gateway was told had succeeded (`told`) ends with that, whatever `change` is.
 	 */
 	async function settle(
 		commandId: string,
@@ -162,30 +174,34 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 		onSeen?: (latest: StoredCommand) => void,
 	): Promise<StoredCommand | undefined> {
 		let won = false;
+		let kept: ReturnType<typeof told.get>;
 		const written = await store.commands.update(
 			commandId,
 			(latest) => {
 				onSeen?.(latest);
-				const next = latest.state === "running" ? change(latest) : undefined;
+				kept = told.get(commandId);
+				const next = latest.state === "running" ? (kept?.(latest) ?? change(latest)) : undefined;
 				won = next !== undefined;
 				return next;
 			},
 			expected,
 		);
+		// Written, or ended otherwise already: there is nothing more to keep it for.
+		if (kept !== undefined) letGoOf(commandId, kept);
 		if (won) wake(commandId);
 		return won ? written : undefined;
 	}
 
 	/**
 	 * Kills a command (`settle`, with its record as `killed` makes it) and ends this gateway's wait for it. Every kill goes
-	 * by here, a caller's and Kantel's own: one that this gateway has been told succeeded is never said to be killed, and
-	 * ends with that instead, so look at the state of what is answered.
+	 * by here, a caller's and Kantel's own. One this gateway was told had succeeded ends with that instead, so look at the
+	 * state of what is answered.
 	 */
 	async function killCommand(
 		commandId: string,
 		killed: (running: StoredCommand) => StoredCommand | undefined,
 	): Promise<StoredCommand | undefined> {
-		const ended = await settle(commandId, (latest) => (told.get(commandId) ?? killed)(latest));
+		const ended = await settle(commandId, killed);
 		if (ended !== undefined) {
 			runningCommands.get(commandId)?.abort();
 			runningCommands.delete(commandId);
@@ -261,5 +277,5 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 
 	const settleCommand: CommandEnds["settleCommand"] = (commandId, change) => settle(commandId, change);
 
-	return { endCommand, settleCommand, killCommand, heldForRerun, endingOf, endedWithMemory };
+	return { endCommand, endedAsTold, settleCommand, killCommand, heldForRerun, endingOf, endedWithMemory };
 }
