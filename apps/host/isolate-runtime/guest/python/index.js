@@ -48,6 +48,30 @@ async def __kt_main(code, filename, argv, env, cwd, module):
         sys.stderr.flush()
 `;
 
+/** /dev/zero and /dev/full, as Linux has them: Emscripten has null, random and urandom of its own, and lets a program make
+ * an ordinary file of any other name in /dev. */
+function addDevices(FS) {
+	const zeros = (_stream, buffer, offset, length) => {
+		buffer.fill(0, offset, offset + length);
+		return length;
+	};
+	const ENOSPC = 51;
+	const devices = {
+		zero: { minor: 5, write: (_stream, _buffer, _offset, length) => length },
+		full: {
+			minor: 7,
+			write: () => {
+				throw new FS.ErrnoError(ENOSPC);
+			},
+		},
+	};
+	for (const [name, { minor, write }] of Object.entries(devices)) {
+		const device = FS.makedev(1, minor);
+		FS.registerDevice(device, { read: zeros, write });
+		FS.mkdev(`/dev/${name}`, 0o666, device);
+	}
+}
+
 export function createPython(ops, lockdown = () => {}) {
 	const core = globalThis.Deno.core;
 	const td = new TextDecoder();
@@ -141,6 +165,7 @@ export function createPython(ops, lockdown = () => {}) {
 		py.setStdout(writer("stdout"));
 		py.setStderr(writer("stderr"));
 		py.FS.mkdirTree(ROOT);
+		addDevices(py.FS);
 		// Pyodide is up: end the wasm guard's boot mode before any user code runs, so a script can no longer make a
 		// shared WebAssembly.Memory or have WebAssembly.compile() hand back the cached Pyodide module (finding H3).
 		lockdown();

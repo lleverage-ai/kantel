@@ -15,6 +15,7 @@
 //                          // shell doesn't read, which finish() commits by its blob
 //     unreadable(),        // optional: why files the command read couldn't be read, where the isolate's memory had no
 //                          // room for them, for its stderr (most commands say only that there is no such file)
+//     stderr(),            // optional: what commands wrote to /dev/stderr by name, which follows the rest of the stderr
 //   }
 //
 // The embedder's host commands (src/host_commands.rs) are commands of the same name here, run on the host
@@ -34,6 +35,7 @@
 import { Bash, defineCommand, getCommandNames, getNetworkCommandNames } from "just-bash/browser";
 import { latin1 } from "../common/text.js";
 import { Chunks, egressFetch, unpack } from "../common/web.js";
+import { byteCount } from "./devices.js";
 import { describeFsError } from "./fs-errors.js";
 import { abs, manifestFilesystem, normalise, ROOT, rel } from "./manifest-fs.js";
 import { prescan } from "./prescan.js";
@@ -41,6 +43,7 @@ import { message, UNAVAILABLE } from "./unavailable.js";
 
 // A filesystem error a redirection meets fails only its command (guest/just-bash-patches.ts's hook).
 globalThis.__justBashFsError = describeFsError;
+globalThis.__justBashByteCount = byteCount;
 
 const UNAVAILABLE_BY_NAME = new Map(UNAVAILABLE);
 
@@ -360,7 +363,7 @@ export function createShell(ops, options = {}) {
 		const response = {
 			exitCode: result.exitCode,
 			stdout: result.stdout,
-			stderr: result.stderr,
+			stderr: result.stderr + (files.stderr?.() ?? ""),
 			changed: saved.changed,
 			timings: { fsMs: t1 - t0, execMs: t2 - t1, commitMs: t3 - t2, lazyReads: saved.lazyReads ?? 0 },
 		};
