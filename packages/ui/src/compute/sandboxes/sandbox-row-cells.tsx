@@ -6,7 +6,6 @@ import { useOnScreen } from "../../primitives/on-screen.ts";
 import { Tooltip } from "../../primitives/tooltip.tsx";
 import {
 	environmentNamesText,
-	idleLimitText,
 	memoryText,
 	SANDBOX_KIND_LABELS,
 	type Sandbox,

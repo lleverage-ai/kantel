@@ -367,6 +367,20 @@ export function stopsInText(sandbox: StopsBy, now: number): string {
 }
 
 /**
+ * The same with its idle stop beside it, for a phone, which has no tooltip to name it in: "6h 10m or 30m idle". Only where
+ * that is the shorter of the two. Any other time the auto-stop comes first for a sandbox in use, and "30m or 30m idle" says
+ * one thing twice.
+ */
+export function stopsInOrIdleText(sandbox: StopsBy, now: number): string {
+	const stops = stopsInText(sandbox, now);
+	const { stopsAt, autoStopMinutes, idleStopMinutes } = sandbox;
+	const left =
+		stopsAt !== undefined ? stopsAt - now : typeof autoStopMinutes === "number" ? autoStopMinutes * MINUTE : 0;
+	const shorter = counts(sandbox) && idleStopMinutes !== undefined && idleStopMinutes * MINUTE < left;
+	return shorter ? `${stops} or ${idleLimitText(sandbox)}` : stops;
+}
+
+/**
  * The same as a sentence, for its page: "Stops in 52m", "Stops 1h after it starts", "Stopping now", "Always on".
  * Undefined where there's nothing to say, or its idle stop says it all (`idleStopText`).
  */
