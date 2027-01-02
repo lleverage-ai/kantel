@@ -11,7 +11,7 @@ import { unanswered } from "./host-errors.ts";
 import type { HostRoom } from "./host-room.ts";
 import { shortId } from "./ids.ts";
 import type { LeftCopies } from "./left-copies.ts";
-import { type PlacementRecords, samePlacement } from "./placement-records.ts";
+import type { PlacementRecords } from "./placement-records.ts";
 import type { CreateSandboxInput, SandboxPlacement } from "./placing.ts";
 import { shapeIn } from "./placing-choice.ts";
 import {
@@ -27,14 +27,25 @@ import { enforcesPolicy, sane, supportsGitSigning } from "./reported-host.ts";
 import { type Candidate, isRefusal, type Placement, place } from "./scheduler.ts";
 import { admits, type HostRecord, type HostStore, type PlacementRecord } from "./store.ts";
 import {
+	claimedBy,
+	cleared,
 	failedCopy,
 	handedOver,
+	type Intent,
+	intending,
+	letGoBy,
+	madeOnHost,
 	mayMoveInstead,
 	messageOf,
 	moveTarget,
+	named,
+	nameOf,
+	neverBegins,
 	ownHost,
 	type RolledBack,
 	type SnapshotAt,
+	takingOver,
+	upgradingBy,
 } from "./upgrade-outcomes.ts";
 import { createWorkspaceFiles } from "./workspace-files.ts";
 
@@ -56,11 +67,6 @@ export interface UpgradedSandbox extends SandboxPlacement {
  * empty directory there is replaced.
  */
 const UPGRADE_LINK = `set -e\nif [ -d /workspace ] && [ ! -L /workspace ]; then rmdir /workspace; fi\nln -sfn ${UPGRADE_WORKSPACE} /workspace`;
-/**
- * How many upgrades that didn't happen a placement remembers (`upgradesOver`): far more than can fail while the gateway
- * of an earlier one is still to begin it, and few enough that a sandbox whose upgrades keep failing stays small.
- */
-const UPGRADES_OVER_KEPT = 16;
 /** How long an isolate's host may take to hold it still for an upgrade: its wait for a command under way, and more. */
 const FREEZE_TIMEOUT_MS = 3 * 60_000;
 
@@ -109,24 +115,6 @@ interface Upgrading {
 	readonly snapshot: SnapshotAt;
 }
 
-/** An upgrade as its placement keeps it (`PlacementRecord.upgrade`). */
-type Intent = NonNullable<PlacementRecord["upgrade"]>;
-
-/**
- * The name an upgrade's microVM has to its host: a copy's own, or its isolate's (which its own host makes it of, or a
- * gateway from before copies had theirs did). A delete of what an earlier attempt made leaves it either way.
- */
-const nameOf = (intent: Intent, source: PlacementRecord): string | undefined => intent.admission ?? source.admission;
-
-/** `admission` as a call or a placement has it. */
-const named = (admission: string | undefined) => (admission === undefined ? {} : { admission });
-
-/** A placement on which upgrade `operationId` never begins from now on. */
-const withOver = (placement: PlacementRecord, operationId: string): PlacementRecord => {
-	const others = (placement.upgradesOver ?? []).filter((each) => each !== operationId);
-	return { ...placement, upgradesOver: [...others, operationId].slice(-UPGRADES_OVER_KEPT) };
-};
-
 /** A store's failure once an upgrade may be on its placement: what the placement says is settled, never guessed. */
 const unsure = (error: unknown): never => {
 	throw upgradeOutcomeUnknown(`The upgrade couldn't be recorded, or read back (${messageOf(error)})`);
@@ -171,31 +159,6 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		};
 	};
 
-	/** A microVM's placement as an upgrade makes it: its isolate's, on `host` at `size`. */
-	const placementOn = (
-		sandboxId: string,
-		host: Pick<HostRecord, "id">,
-		size: HostSize,
-		source: PlacementRecord,
-		owner: string | undefined,
-		admission: string | undefined,
-	): PlacementRecord => ({
-		sandboxId,
-		hostId: host.id,
-		tier: "microvm",
-		size: size.name,
-		...(owner === undefined ? (source.owner === undefined ? {} : { owner: source.owner }) : { owner }),
-		vcpus: size.vcpus,
-		memoryMiB: size.memoryMiB,
-		diskGiB: size.diskGiB,
-		state: "starting",
-		createdAt: source.createdAt,
-		updatedAt: clock.now(),
-		// The same attempt's sandbox, by the name its host knows it by.
-		...(source.attempt === undefined ? {} : { attempt: source.attempt }),
-		...named(admission),
-	});
-
 	/** An upgrade committed already, by this gateway or another: the microVM its placement says. */
 	const committed = async (placement: PlacementRecord): Promise<UpgradedSandbox> => {
 		const sandbox = await onHost<HostSandbox>(placement.hostId, HostMethods.get, { sandboxId: placement.sandboxId });
@@ -224,10 +187,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		size: HostSize,
 		sandbox: HostSandbox,
 	): Promise<UpgradedSandbox> => {
-		const becomes = (latest: PlacementRecord) =>
-			upgradingBy(latest, operationId) && latest.hostId === host.id && latest.upgrade?.target === host.id
-				? placementOn(sandboxId, host, size, latest, latest.owner, latest.admission)
-				: undefined;
+		const becomes = (latest: PlacementRecord) => madeOnHost(latest, operationId, host.id, size, clock.now());
 		const placement = await settle(sandboxId, becomes, sandbox, host);
 		if (placement === undefined) {
 			const read = await placementOf(sandboxId);
@@ -247,10 +207,6 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		};
 	};
 
-	/** Whether a placement is still the isolate upgrade `operationId` is under way on. */
-	const upgradingBy = (placement: PlacementRecord | undefined, operationId: string): placement is PlacementRecord =>
-		placement?.tier === "isolate" && placement.upgrade?.operationId === operationId;
-
 	/**
 	 * Clears upgrade `operationId` off its isolate's placement (`settling` by `token`, where given), as the placement is
 	 * now: its host's reports since are kept, and a placement another gateway settled, or a later upgrade's, is left as
@@ -259,14 +215,11 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 	const clearUpgrade = async (
 		sandboxId: string,
 		operationId: string,
-		{ token, goesOn = false }: { readonly token?: string; readonly goesOn?: boolean } = {},
+		{ token, goesOn }: { readonly token?: string; readonly goesOn?: boolean } = {},
 	): Promise<boolean> =>
-		(await store.updatePlacement(sandboxId, (latest) => {
-			if (!upgradingBy(latest, operationId)) return undefined;
-			if (token !== undefined && latest.upgrade?.settling?.by !== token) return undefined;
-			const { upgrade: _done, ...placed } = latest;
-			return { ...(goesOn ? placed : withOver(placed, operationId)), updatedAt: clock.now() };
-		})) !== undefined;
+		(await store.updatePlacement(sandboxId, (latest) =>
+			cleared(latest, operationId, { token, goesOn }, clock.now()),
+		)) !== undefined;
 
 	/**
 	 * Rolls back an upgrade that copied files to another host: the microVM made there (or perhaps made: its create's
@@ -288,19 +241,9 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 	): Promise<RolledBack> => {
 		const gone = (error: unknown) => isKantelError(error) && error.code === "not_found";
 		const token = shortId("rbk");
-		const claimed = await store.updatePlacement(sandboxId, (latest) => {
-			if (!upgradingBy(latest, operationId) || latest.upgrade === undefined) return undefined;
-			const held = latest.upgrade.settling;
-			if (held !== undefined && held.until > clock.now()) return undefined;
-			return {
-				...latest,
-				upgrade: {
-					...latest.upgrade,
-					settling: { by: token, until: clock.now() + settleLeaseMs },
-					rollingBack: true,
-				},
-			};
-		});
+		const claimed = await store.updatePlacement(sandboxId, (latest) =>
+			claimedBy(latest, operationId, token, clock.now(), settleLeaseMs),
+		);
 		if (claimed === undefined) {
 			return upgradingBy(await store.getPlacement(sandboxId), operationId) ? "busy" : "superseded";
 		}
@@ -310,13 +253,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		};
 		/** Lets the claim go, so the next attempt needn't wait for it to lapse. */
 		const letGo = () =>
-			store
-				.updatePlacement(sandboxId, (latest) => {
-					if (!upgradingBy(latest, operationId) || latest.upgrade?.settling?.by !== token) return undefined;
-					const { settling: _gone, ...upgrade } = latest.upgrade;
-					return { ...latest, upgrade };
-				})
-				.catch(() => undefined);
+			store.updatePlacement(sandboxId, (latest) => letGoBy(latest, operationId, token)).catch(() => undefined);
 		for (const [hostId, method, params] of [
 			[targetId, HostMethods.delete, { sandboxId, ...named(claimed.upgrade?.admission) }],
 			[sourceHostId, HostMethods.upgradeThaw, { sandboxId, operationId }],
@@ -354,11 +291,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		const upgrade = placement.upgrade;
 		if (upgrade?.operationId !== operationId) {
 			// Nor does it from here: its gateway may only have been slow to begin it, and the isolate runs again now.
-			const over = await store.updatePlacement(sandboxId, (latest) =>
-				latest.tier === "isolate" && latest.upgrade?.operationId !== operationId
-					? withOver(latest, operationId)
-					: undefined,
-			);
+			const over = await store.updatePlacement(sandboxId, (latest) => neverBegins(latest, operationId));
 			if (over === undefined) throw new KantelError("unavailable", "The upgrade began as it was being settled");
 			return { state: "failed", reason: "The upgrade never began" };
 		}
@@ -404,18 +337,8 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 			size,
 			...(phase === "copy" ? { admission: shortId("adm") } : {}),
 		};
-		// Only on the isolate it was read as, with no other upgrade on it: never over a newer placement, never on one a
-		// lost host's fence holds (`sandboxes.fence`), whose loss the upgrade would otherwise hold up, and never once it has
-		// been settled. One sent again goes on with what it kept, which its microVM may have been made by.
 		const written = await store
-			.updatePlacement(sandboxId, (latest) => {
-				if (latest.tier !== "isolate" || latest.hostId !== source.hostId) return undefined;
-				if (latest.fenced !== undefined || latest.upgradesOver?.includes(operationId) === true) return undefined;
-				const kept = latest.upgrade;
-				const same = kept?.operationId === operationId && kept.target === host.id && kept.phase === phase;
-				if (kept !== undefined && (!same || kept.rollingBack === true || kept.settling !== undefined)) return undefined;
-				return { ...latest, upgrade: kept === undefined ? begun : { ...kept, size }, updatedAt: clock.now() };
-			})
+			.updatePlacement(sandboxId, (latest) => intending(latest, source.hostId, begun, clock.now()))
 			.catch(unsure);
 		if (written?.upgrade !== undefined) return written.upgrade;
 		if (source.upgrade === undefined) throw new KantelError("conflict", "Another upgrade of the sandbox is under way");
@@ -639,18 +562,8 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		sandbox: HostSandbox,
 	): Promise<PlacementRecord> => {
 		const { sandboxId, input, source } = upgrading;
-		const { operationId } = input;
 		const admission = nameOf(intent, source);
-		const becomes = (latest: PlacementRecord): PlacementRecord | undefined => {
-			if (!upgradingBy(latest, operationId) || !samePlacement(latest, source)) return undefined;
-			const { upgrade } = latest;
-			if (upgrade?.target !== target.id || upgrade.admission !== intent.admission) return undefined;
-			if (upgrade.rollingBack === true || upgrade.settling !== undefined) return undefined;
-			return {
-				...placementOn(sandboxId, target, size, latest, input.owner, admission),
-				cleanup: { hostId: source.hostId, operationId },
-			};
-		};
+		const becomes = (latest: PlacementRecord) => takingOver(latest, source, intent, size, input.owner, clock.now());
 		let failed: unknown;
 		try {
 			const placement = await settle(sandboxId, becomes, sandbox, target);
