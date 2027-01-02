@@ -211,20 +211,37 @@ export function localLeft(
 	return next.size === local.size ? local : next;
 }
 
+/** The fewest changed sandboxes always read one by one, even on a single-page list. */
+export const READ_EACH_MIN = 10;
+
 /** The most changed sandboxes read one by one; more are read with the list. */
-export const READ_EACH = 10;
+export const READ_EACH = 50;
+
+/** How many changed sandboxes are read side by side: what a browser sends one server at once. */
+export const READ_AT_ONCE = 6;
+
+/** How many sandboxes one API list page holds, for weighing per-sandbox reads against reloading the list. */
+const LIST_PAGE_ROWS = 500;
 
 /** How long one that got no answer is left before it is read again. */
 export const READ_AGAIN_MS = 5_000;
 
+export interface ListKeeperCalls {
+	readList(): void;
+	read(sandboxId: string): Promise<void>;
+	gone(sandboxId: string): void;
+	/** How many sandboxes the list holds now, so a small list reloads in one page rather than dozens of reads. */
+	listSize?(): number;
+}
+
 /**
  * Keeps a list up with its account: what changes while something is being read waits for that to end, then has one read
- * of its own, of the sandboxes that changed or, where they are many or anything may have, of the list. However fast
- * they come, a read under way is never begun again, and one follows another. One that has gone is taken from the list,
- * and one that got no answer is read again by itself.
+ * of its own, of the sandboxes that changed (a few at a time) or, where they are many or anything may have, of the list.
+ * Deletes apply at once with no request. However fast changes come, a read under way is never begun again, and one
+ * follows another. One that has gone is taken from the list, and one that got no answer is read again by itself.
  */
 export class ListKeeper {
-	readonly #calls: { readList(): void; read(sandboxId: string): Promise<void>; gone(sandboxId: string): void };
+	readonly #calls: ListKeeperCalls;
 	/** What changed since the last read began; undefined, anything may have. */
 	#owed: Map<string, boolean> | undefined = new Map();
 	#listing = false;
@@ -233,7 +250,7 @@ export class ListKeeper {
 	readonly #unanswered = new Set<string>();
 	#waiting = false;
 
-	constructor(calls: { readList(): void; read(sandboxId: string): Promise<void>; gone(sandboxId: string): void }) {
+	constructor(calls: ListKeeperCalls) {
 		this.#calls = calls;
 	}
 
@@ -250,28 +267,73 @@ export class ListKeeper {
 		this.#next();
 	}
 
+	/** Most non-deleted changes worth reading individually before reloading all list pages is cheaper. */
+	#eachLimit(): number {
+		const size = this.#calls.listSize?.();
+		if (size === undefined) return READ_EACH;
+		const pages = Math.max(1, Math.ceil(size / LIST_PAGE_ROWS));
+		return Math.min(READ_EACH, Math.max(READ_EACH_MIN, pages * READ_AT_ONCE));
+	}
+
+	/** Whether queued non-deleted changes already exceed what individual reads should handle. */
+	#needsList(owed: ReadonlyMap<string, boolean>): boolean {
+		const limit = this.#eachLimit();
+		if (owed.size <= limit) return false;
+		let reads = 0;
+		for (const deleted of owed.values()) {
+			if (!deleted && ++reads > limit) return true;
+		}
+		return false;
+	}
+
+	#readList(): void {
+		// A full list reload refreshes every sandbox, so any earlier unanswered IDs are covered by it.
+		this.#unanswered.clear();
+		this.#listing = true;
+		this.#calls.readList();
+	}
+
 	#next(): void {
 		const owed = this.#owed;
 		if (this.#listing || this.#reading || owed?.size === 0) return;
 		this.#owed = new Map();
-		if (owed === undefined || owed.size > READ_EACH) {
-			this.#listing = true;
-			this.#calls.readList();
+		if (owed === undefined) {
+			this.#readList();
+			return;
+		}
+		const toRead: string[] = [];
+		for (const [id, deleted] of owed) {
+			if (deleted) this.#calls.gone(id);
+			else toRead.push(id);
+		}
+		if (toRead.length === 0) return;
+		if (toRead.length > this.#eachLimit()) {
+			this.#readList();
 			return;
 		}
 		this.#reading = true;
-		const reads = [...owed].map(async ([id, deleted]) => {
-			if (deleted) return this.#calls.gone(id);
-			try {
-				await this.#calls.read(id);
-			} catch (error) {
-				if ((error as { status?: unknown } | undefined)?.status === 404) this.#calls.gone(id);
-				else if (gotNoAnswer(error)) this.#unanswered.add(id);
-				// Refused some other way: the list says what is still theirs to see.
-				else this.#owed = undefined;
+		let nextIndex = 0;
+		const worker = async () => {
+			while (nextIndex < toRead.length) {
+				// Stop starting further per-sandbox requests if the page was left or a full list reload is already owed.
+				if (this.#listing || this.#owed === undefined || this.#needsList(this.#owed)) return;
+				const id = toRead[nextIndex];
+				nextIndex += 1;
+				if (id === undefined) return;
+				// Skip one that has since been deleted; its delete will apply on the next pass.
+				if (this.#owed.get(id) === true) continue;
+				try {
+					await this.#calls.read(id);
+				} catch (error) {
+					if ((error as { status?: unknown } | undefined)?.status === 404) this.#calls.gone(id);
+					else if (gotNoAnswer(error)) this.#unanswered.add(id);
+					// Refused some other way: the list says what is still theirs to see.
+					else this.#owed = undefined;
+				}
 			}
-		});
-		void Promise.all(reads).then(() => {
+		};
+		const workers = Math.min(READ_AT_ONCE, toRead.length);
+		void Promise.all(Array.from({ length: workers }, worker)).then(() => {
 			this.#reading = false;
 			this.#next();
 			if (this.#listing || this.#waiting || this.#unanswered.size === 0) return;
