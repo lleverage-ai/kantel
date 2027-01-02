@@ -7,7 +7,6 @@ package kantel
 // holds a key: the MCP server uses kantel's own sign-in.
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -812,23 +811,13 @@ func confirmOutside(c *cli.Context, steps []*setupStep, agents []string) error {
 	for _, st := range steps {
 		targets = append(targets, "  "+st.target())
 	}
-	if c.IO.StdinTTY && c.IO.StderrTTY {
-		c.Note("This changes things outside this project:\n" + strings.Join(targets, "\n"))
-		fmt.Fprint(c.IO.Stderr, "Go ahead? [y/N] ")
-		answer, _ := bufio.NewReader(c.IO.Stdin).ReadString('\n')
-		switch strings.ToLower(strings.TrimSpace(answer)) {
-		case "y", "yes":
-			return nil
-		}
-		return &cli.Error{Message: "changed nothing", Code: "declined", Exit: cli.ExitFailed}
-	}
 	line := setupCommandLine(c, agents)
-	return &cli.Error{
+	return confirm(c, "This changes things outside this project:\n"+strings.Join(targets, "\n")+"\nGo ahead?", &cli.Error{
 		Message: "this changes things outside this project, so it needs --yes:\n" + strings.Join(targets, "\n"),
 		Code:    "usage",
 		Hint:    "To go ahead, run: " + line + " --yes (or " + line + " --dry-run to see everything it would do)",
 		Exit:    cli.ExitUsage,
-	}
+	})
 }
 
 // setupCommandLine is this agent setup as a command line, without --yes, --dry-run or a key.

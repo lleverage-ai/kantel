@@ -59,14 +59,14 @@ func exposePort(c *cli.Context) error {
 func access() cli.Section {
 	return cli.Section{Title: "Ports, SSH, desktop and browser", Commands: []*cli.Command{
 		{
-			Name: "port expose", Summary: "Give a port in a sandbox an HTTPS URL, and print it", Args: idPortArgs,
+			Name: "port expose", Summary: "Give a port an HTTPS URL, and print it", Args: idPortArgs,
 			Flags: []cli.Flag{publicFlag},
 			Details: "The URL carries a token unless --public: anyone holding the whole URL can open it. Asking again for the\n" +
 				"same port gives the same URL. Start the server first, with kantel exec <sandbox> --detach -- <command>.\n" +
 				"kantel port list shows a sandbox's ports, and kantel port hide <sandbox> <port> stops one working.",
 			Examples: []cli.Example{
-				{What: "A private HTTPS URL for port 3000 (it carries a token)", Line: "kantel port expose sbx_4kq9x2mt 3000"},
-				{What: "One anyone may open", Line: "kantel port expose sbx_4kq9x2mt 8080 --public"},
+				{What: "A private HTTPS URL for port 3000 (it carries a token)", Line: "kantel port expose web 3000"},
+				{What: "One anyone may open", Line: "kantel port expose web 8080 --public"},
 			},
 			Run: exposePort,
 		},
@@ -134,9 +134,9 @@ func access() cli.Section {
 			},
 		},
 		{
-			Name: "desktop", Summary: "Open a microVM's desktop in your browser, and print its URL", Args: SandboxArg,
+			Name: "desktop", Summary: "Open a microVM's desktop in your browser", Args: SandboxArg,
 			Flags:   []cli.Flag{viewOnlyFlag, viewTTLFlag, printURLFlag},
-			Details: "The URL carries a short-lived token: treat it as a secret.",
+			Details: "It prints the desktop's URL too, which carries a short-lived token: treat it as a secret.",
 			Run: func(c *cli.Context) error {
 				body, err := viewAccessBody(c)
 				if err != nil {
@@ -189,7 +189,7 @@ func access() cli.Section {
 func sshCommand() *cli.Command {
 	return &cli.Command{
 		Name:         "ssh",
-		Summary:      "A shell in a sandbox: SSH into a microVM, a pseudo-shell in an isolate; or run one command",
+		Summary:      "A shell in a sandbox, or one command run there",
 		Args:         SandboxArg,
 		Rest:         "command…",
 		RestOptional: true,
@@ -208,10 +208,10 @@ func sshCommand() *cli.Command {
 			"the directory and exported variables. When a command needs a microVM it is run again there (autoUpgrade),\n" +
 			"or you're asked whether to upgrade, and then it switches to SSH on the microVM. Lines piped in run in order.",
 		Examples: []cli.Example{
-			{What: "A shell", Line: "kantel ssh sbx_4kq9x2mt"},
-			{What: "One command", Line: "kantel ssh sbx_4kq9x2mt -- docker ps"},
-			{What: "The ssh command, for an editor's remote setup", Line: "kantel ssh sbx_4kq9x2mt --print"},
-			{What: "Lines piped to an isolate's pseudo-shell", Line: "printf 'cd app\\nnode test.js\\n' | kantel ssh sbx_4kq9x2mt"},
+			{What: "A shell", Line: "kantel ssh web"},
+			{What: "One command", Line: "kantel ssh web -- docker ps"},
+			{What: "The ssh command, for an editor's remote setup", Line: "kantel ssh web --print"},
+			{What: "Lines piped to an isolate's pseudo-shell", Line: "printf 'cd app\\nnode test.js\\n' | kantel ssh web"},
 		},
 		PassesCode: func(c *cli.Context) bool { return len(c.Rest) > 0 },
 		Run:        runSSHCommand,

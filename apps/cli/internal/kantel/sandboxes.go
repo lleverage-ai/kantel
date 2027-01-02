@@ -164,7 +164,7 @@ func infoCommand() *cli.Command {
 func renameCommand() *cli.Command {
 	return &cli.Command{
 		Name: "rename", Summary: "Give a sandbox another name", Args: []cli.Arg{{Name: sandboxWord}, {Name: "name"}},
-		Examples: []cli.Example{{What: "Call it lab, which then names it in any command", Line: "kantel rename sbx_4kq9x2mt lab"}},
+		Examples: []cli.Example{{What: "Call it lab, which then names it in any command", Line: "kantel rename web lab"}},
 		Run: func(c *cli.Context) error {
 			client, err := Client(c)
 			if err != nil {

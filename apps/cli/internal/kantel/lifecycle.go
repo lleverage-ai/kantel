@@ -49,8 +49,8 @@ func startCommand() *cli.Command {
 			noWaitFlag, sizeFlag,
 		},
 		[]cli.Example{
-			{What: "Boot a stopped sandbox", Line: "kantel start sbx_4kq9x2mt"},
-			{What: "Boot a paused one afresh, letting go of the memory it was paused with", Line: "kantel start sbx_4kq9x2mt --drop-memory"},
+			{What: "Boot a stopped sandbox", Line: "kantel start web"},
+			{What: "Boot a paused one afresh, letting go of the memory it was paused with", Line: "kantel start web --drop-memory"},
 		},
 		func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
 			body, err := resumeBody(c)
@@ -77,16 +77,17 @@ func pausedHint(id string) string {
 }
 
 func stopCommand() *cli.Command {
-	return lifecycle("stop", "Stop sandboxes, keeping their disks; they then cost nothing to run", "",
+	return lifecycle("stop", "Stop sandboxes, keeping their disks",
+		"A stopped sandbox costs nothing to run; kantel resume gets it running again.",
 		[]cli.Flag{
 			{Name: "pause", Type: cli.Bool, Description: "Pause instead, keeping its memory too (microVMs only)"},
 			{Name: "wait", Type: cli.Bool, Description: "Answer once it has stopped (the default)"},
 			{Name: "no-wait", Type: cli.Bool, Description: "Answer at once rather than once it has stopped"},
 		},
 		[]cli.Example{
-			{What: "Stop it, keeping its disk", Line: "kantel stop sbx_4kq9x2mt"},
+			{What: "Stop it, keeping its disk", Line: "kantel stop web"},
 			{What: "Stop several", Line: "kantel stop web api worker"},
-			{What: "Pause a microVM, keeping its memory too", Line: "kantel stop sbx_4kq9x2mt --pause"},
+			{What: "Pause a microVM, keeping its memory too", Line: "kantel stop web --pause"},
 		},
 		func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
 			wait, err := waits(c)
@@ -101,7 +102,7 @@ func stopCommand() *cli.Command {
 }
 
 func resumeCommand() *cli.Command {
-	return lifecycle("resume", "Carry on a paused or stopped sandbox, or try one in error again", whichToRun, []cli.Flag{noWaitFlag, sizeFlag}, nil,
+	return lifecycle("resume", "Carry on a paused or stopped sandbox", whichToRun, []cli.Flag{noWaitFlag, sizeFlag}, nil,
 		func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
 			body, err := resumeBody(c)
 			if err != nil {
@@ -115,8 +116,8 @@ func resumeCommand() *cli.Command {
 }
 
 func recoverCommand() *cli.Command {
-	return lifecycle("recover", "Restart a sandbox that isn't answering or that resume couldn't start: its files stay, its memory goes", whichToRun, []cli.Flag{noWaitFlag},
-		[]cli.Example{{What: "Restart one that stopped answering (one in error: try kantel resume first, which keeps its memory)", Line: "kantel recover sbx_4kq9x2mt"}},
+	return lifecycle("recover", "Restart a sandbox that isn't answering", whichToRun, []cli.Flag{noWaitFlag},
+		[]cli.Example{{What: "Restart one that stopped answering (one in error: try kantel resume first, which keeps its memory)", Line: "kantel recover web"}},
 		func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
 			if c.Bool("no-wait") {
 				return client.RecoverSandbox(c.Ctx, id, api.RecoverSandboxBody{}, api.Raw(raw))
@@ -127,18 +128,20 @@ func recoverCommand() *cli.Command {
 
 func deleteCommand() *cli.Command {
 	return &cli.Command{
-		Name: "delete", Summary: "Delete sandboxes for good (needs --yes)", Args: SandboxArgs,
-		Flags:   []cli.Flag{{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, delete it: this can't be undone"}},
+		Name: "delete", Summary: "Delete sandboxes for good", Args: SandboxArgs,
+		Flags:   []cli.Flag{yesFlag("delete it: this can't be undone")},
 		Details: "It erases the sandbox and its automatic snapshots; saved snapshots of it stay.",
 		Examples: []cli.Example{
-			{What: "Delete a sandbox for good", Line: "kantel delete sbx_4kq9x2mt --yes"},
-			{What: "Delete several", Line: "kantel delete web api worker --yes"},
+			{What: "Delete a sandbox for good", Line: "kantel delete web"},
+			{What: "Delete several, without being asked", Line: "kantel delete web api worker --yes"},
 		},
 		Run: func(c *cli.Context) error {
-			if !c.Bool("yes") {
-				return cli.Usage(fmt.Sprintf("deleting a sandbox is permanent: it erases %s and its automatic snapshots. "+
-					"To delete it, run: %s (or %s keeps it)", strings.Join(c.Typed, " and "),
-					commandFor("kantel delete", c.Typed, "--yes"), commandFor("kantel stop", c.Typed)))
+			refusal := cli.Usage(fmt.Sprintf("deleting a sandbox is permanent: it erases %s and its automatic snapshots. "+
+				"To delete it, run: %s (or %s keeps it)", strings.Join(c.Typed, " and "),
+				commandFor("kantel delete", c.Typed, "--yes"), commandFor("kantel stop", c.Typed)))
+			if err := confirmSandboxes(c, "Delete %s for good, with its automatic snapshots?",
+				"Delete these %d for good, with their automatic snapshots?", refusal); err != nil {
+				return err
 			}
 			return eachSandbox(c, "Deleting", func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
 				return client.DeleteSandbox(c.Ctx, id, api.Raw(raw))
@@ -147,10 +150,31 @@ func deleteCommand() *cli.Command {
 	}
 }
 
+// confirmSandboxes is confirm for the sandboxes the command was given: question of the one, by its ID and the name it was
+// given by, or several of how many, listed above it. What is then done is to those IDs, whoever has the names by then.
+func confirmSandboxes(c *cli.Context, question, several string, refusal error) error {
+	if c.Bool("yes") {
+		return nil
+	}
+	if err := refusedUnasked(c, refusal); err != nil {
+		return err
+	}
+	if _, err := Client(c); err != nil {
+		return err
+	}
+	if len(c.Args) == 1 {
+		return confirm(c, fmt.Sprintf(question, idAndName(c.Args[0], c.Typed[0])), refusal)
+	}
+	for i, id := range c.Args {
+		c.Note("  " + idAndName(id, c.Typed[i]))
+	}
+	return confirm(c, fmt.Sprintf(several, len(c.Args)), refusal)
+}
+
 func extendCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "extend",
-		Summary: "Move a sandbox's auto-stop to this long from now, or turn it off; or change its idle stop",
+		Summary: "Change when a sandbox stops by itself",
 		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "time|never", Optional: true}},
 		Flags:   []cli.Flag{idleStop},
 		Details: "A time is " + cli.TimeUnits + ": kantel extend <sandbox> 2h moves its auto-stop to two hours from now,\n" +
@@ -158,8 +182,8 @@ func extendCommand() *cli.Command {
 			"kantel extend <sandbox> --idle-stop 30m stops it once it goes 30 minutes unused, counting from now;\n" +
 			"--idle-stop never turns that off. Both may be given.",
 		Examples: []cli.Example{
-			{What: "Stop two hours from now", Line: "kantel extend sbx_4kq9x2mt 2h"},
-			{What: "Run until it is stopped, or has gone 30 minutes unused", Line: "kantel extend sbx_4kq9x2mt never --idle-stop 30m"},
+			{What: "Stop two hours from now", Line: "kantel extend web 2h"},
+			{What: "Run until it is stopped, or has gone 30 minutes unused", Line: "kantel extend web never --idle-stop 30m"},
 		},
 		Run: func(c *cli.Context) error {
 			body := api.UpdateSandboxBody{}

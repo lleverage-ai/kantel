@@ -40,12 +40,7 @@ func Table(s Styler, header []string, rows [][]string) string {
 type Field [2]string
 
 // Fields is `key  value` lines, keys padded and dimmed; a row with no value is left out.
-func Fields(s Styler, rows []Field) string { return fields(s, rows, false) }
-
-// PlainFields is Fields with its keys left plain, as help's flag lists are.
-func PlainFields(rows []Field) string { return fields(Styler{}, rows, true) }
-
-func fields(s Styler, rows []Field, plainKeys bool) string {
+func Fields(s Styler, rows []Field) string {
 	width := 0
 	for _, r := range rows {
 		if r[1] != "" && Width(r[0]) > width {
@@ -54,14 +49,9 @@ func fields(s Styler, rows []Field, plainKeys bool) string {
 	}
 	var out []string
 	for _, r := range rows {
-		if r[1] == "" {
-			continue
+		if r[1] != "" {
+			out = append(out, s.Paint(Dim, Pad(r[0], width))+"  "+r[1])
 		}
-		key := Pad(r[0], width)
-		if !plainKeys {
-			key = s.Paint(Dim, key)
-		}
-		out = append(out, key+"  "+r[1])
 	}
 	return strings.Join(out, "\n")
 }

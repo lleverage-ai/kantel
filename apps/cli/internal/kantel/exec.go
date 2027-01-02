@@ -109,7 +109,7 @@ func killed(c *cli.Context, raw json.RawMessage, command *api.Command) error {
 func execCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "exec",
-		Summary: "Run a command in a sandbox, with its output and exit code",
+		Summary: "Run a command, with its output and exit code",
 		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "command", Optional: true, Variadic: true}},
 		Rest:    "command…",
 		Usage:   "exec <sandbox> [flags] -- <command…>",
@@ -137,10 +137,10 @@ func execCommand() *cli.Command {
 			"A server or a job to leave running: --detach, then kantel attach <sandbox> <command>. It ends when its\n" +
 			"sandbox stops: kantel info says when that is, and kantel extend moves it.",
 		Examples: []cli.Example{
-			{What: "Run a shell command line", Line: "kantel exec sbx_4kq9x2mt 'cd my-app && npm test'"},
-			{What: "A command with flags of its own, after --", Line: "kantel exec sbx_4kq9x2mt --cwd my-app -- npm run lint -- --fix"},
-			{What: "A dev server, left running; attach follows it", Line: "kantel exec sbx_4kq9x2mt -d -- npm run dev"},
-			{What: "Tests that may hang, killed after five minutes", Line: "kantel exec sbx_4kq9x2mt --timeout 5m -- npm test"},
+			{What: "Run a shell command line", Line: "kantel exec web 'cd my-app && npm test'"},
+			{What: "A command with flags of its own, after --", Line: "kantel exec web --cwd my-app -- npm run lint -- --fix"},
+			{What: "A dev server, left running; attach follows it", Line: "kantel exec web -d -- npm run dev"},
+			{What: "Tests that may hang, killed after five minutes", Line: "kantel exec web --timeout 5m -- npm test"},
 		},
 		PassesCode: func(c *cli.Context) bool { return !c.Parsed.Explicit["status"] && !c.Parsed.Explicit["kill"] },
 		Run:        runExec,

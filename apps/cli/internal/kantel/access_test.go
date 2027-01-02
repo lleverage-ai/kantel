@@ -326,13 +326,11 @@ func TestSnapshotFilesAndRm(t *testing.T) {
 	r = run(t, []string{"snapshot", "delete", "snap_1", "-y", "--json"}, opts{routes: routes{"DELETE /v1/snapshots/snap_1": func(call) any { return nil }}})
 	eq(t, "rm json", r.Stdout, "{\n  \"deleted\": \"snap_1\"\n}\n")
 
-	// Without --yes it erases nothing, at a terminal or not, and says what to run.
-	for _, tty := range []bool{false, true} {
-		r = run(t, []string{"snapshot", "rm", "checks-warm"}, opts{tty: tty, stdinTTY: tty})
-		eq(t, "unasked exit", r.Code, 2)
-		contains(t, "unasked", r.Stderr, "kantel snapshot rm checks-warm --yes")
-		eq(t, "unasked calls", len(r.Calls), 0)
-	}
+	// Without --yes, and nobody to ask, it erases nothing and says what to run.
+	r = run(t, []string{"snapshot", "rm", "checks-warm"}, opts{})
+	eq(t, "unasked exit", r.Code, 2)
+	contains(t, "unasked", r.Stderr, "kantel snapshot rm checks-warm --yes")
+	eq(t, "unasked calls", len(r.Calls), 0)
 
 	// A saved one by its name, and a name no snapshot has.
 	named := routes{

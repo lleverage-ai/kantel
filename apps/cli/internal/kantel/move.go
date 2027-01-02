@@ -31,10 +31,10 @@ func moveCommand() *cli.Command {
 			"which each host does before you move it. If a move fails after the stop, it starts again where it was.\n" +
 			"Its automatic snapshots from before stay on the old host.",
 		Examples: []cli.Example{
-			{What: "Move a sandbox to whichever host the scheduler picks, with its memory where it can", Line: "kantel move sbx_4kq9x2mt"},
-			{What: "See where it may go, and whether each keeps its memory", Line: "kantel move sbx_4kq9x2mt --dry-run"},
-			{What: "To a host of your choosing", Line: "kantel move sbx_4kq9x2mt --to box-b"},
-			{What: "Move a running sandbox, restarting it on the new host", Line: "kantel move sbx_4kq9x2mt --drop-memory"},
+			{What: "Move a sandbox to whichever host the scheduler picks, with its memory where it can", Line: "kantel move web"},
+			{What: "See where it may go, and whether each keeps its memory", Line: "kantel move web --dry-run"},
+			{What: "To a host of your choosing", Line: "kantel move web --to box-b"},
+			{What: "Move a running sandbox, restarting it on the new host", Line: "kantel move web --drop-memory"},
 		},
 		Run: func(c *cli.Context) error {
 			wait, err := waits(c)
@@ -154,9 +154,9 @@ func upgradeCommand() *cli.Command {
 			"deleted. It keeps the snapshot's disk, so not with --disk. A snapshot saved with an older guest agent is\n" +
 			"refused: save it again from a sandbox started afresh on a current host, and upgrade into that.",
 		Examples: []cli.Example{
-			{What: "Make an isolate a microVM of the default size", Line: "kantel upgrade sbx_4kq9x2mt"},
-			{What: "A bigger one", Line: "kantel upgrade sbx_4kq9x2mt --vcpus 8 --memory 16"},
-			{What: "One from a saved snapshot with the project in it", Line: "kantel upgrade sbx_4kq9x2mt --from monorepo-ci"},
+			{What: "Make an isolate a microVM of the default size", Line: "kantel upgrade web"},
+			{What: "A bigger one", Line: "kantel upgrade web --vcpus 8 --memory 16"},
+			{What: "One from a saved snapshot with the project in it", Line: "kantel upgrade web --from monorepo-ci"},
 		},
 		Run: func(c *cli.Context) error {
 			size, resources, err := shapeOf(c)

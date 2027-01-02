@@ -430,17 +430,21 @@ func hostsMoveCommand() *cli.Command {
 
 func hostsRmCommand() *cli.Command {
 	return &cli.Command{
-		Name: "hosts rm", Summary: "Remove one of your hosts: revoke its credential and close its connection (needs --yes)", Args: hostArg,
-		Flags: []cli.Flag{{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, remove it: it can't join again"}},
+		Name: "hosts rm", Summary: "Remove one of your hosts: revoke its credential and close its connection", Args: hostArg,
+		Flags: []cli.Flag{yesFlag("remove it: it can't join again")},
 		Details: "Its sandboxes keep their disks on the machine but can't be reached. To take kantel-host off the\n" +
 			"machine too, run on it: sudo kantel-host uninstall",
 		Run: func(c *cli.Context) error {
-			if !c.Bool("yes") {
-				return cli.Usage(fmt.Sprintf("removing a host revokes its credential, and its sandboxes can't be reached. "+
-					"To remove it, run: %s (or %s stops new sandboxes going there)",
-					commandFor("kantel hosts rm", c.Args, "--yes"), commandFor("kantel hosts drain", c.Args)))
+			refusal := cli.Usage(fmt.Sprintf("removing a host revokes its credential, and its sandboxes can't be reached. "+
+				"To remove it, run: %s (or %s stops new sandboxes going there)",
+				commandFor("kantel hosts rm", c.Args, "--yes"), commandFor("kantel hosts drain", c.Args)))
+			if err := refusedUnasked(c, refusal); err != nil {
+				return err
 			}
 			return hostCommand(c, func(client *api.Client, id string, raw *json.RawMessage) (*api.Host, error) {
+				if err := confirm(c, "Remove "+idAndName(id, c.Arg(0))+"? It can't join again, and its sandboxes can't be reached.", refusal); err != nil {
+					return nil, err
+				}
 				return client.RemoveAccountHost(c.Ctx, id, api.Raw(raw))
 			}, func(h api.Host) string { return fmt.Sprintf("Removed %s (%s); it is %s.", h.ID, h.Name, h.State) })
 		},

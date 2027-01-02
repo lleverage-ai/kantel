@@ -23,7 +23,8 @@ const updateCheckEvery = 24 * time.Hour
 // updateCheckTimeout is how long one check may take; a test shortens it.
 var updateCheckTimeout = 1500 * time.Millisecond
 
-// agentVariables say a coding agent is running the command; CODEX_ is a prefix (CODEX_SANDBOX, CODEX_HOME…).
+// agentVariables say a coding agent is running the command, as does any that starts CODEX_ (CODEX_SANDBOX,
+// CODEX_THREAD_ID…) but CODEX_HOME, which is a person's own setting.
 var agentVariables = []string{"CLAUDECODE", "CURSOR_AGENT", "AI_AGENT", "GEMINI_CLI", "OPENCODE"}
 
 // quietCommands never get the notice: update says it itself, mcp's stderr is an agent's, and completion's is a shell's.
@@ -70,14 +71,22 @@ func noticeOff(c *cli.Context) string {
 	case set("CI"):
 		return "CI"
 	}
+	if name := agentIn(env); name != "" {
+		return "a coding agent (" + name + ")"
+	}
+	return ""
+}
+
+// agentIn is the variable that says a coding agent is running the command, or "".
+func agentIn(env cli.Env) string {
 	for _, name := range agentVariables {
-		if set(name) {
-			return "a coding agent (" + name + ")"
+		if env.Get(name) != "" {
+			return name
 		}
 	}
 	for name, value := range env {
-		if strings.HasPrefix(name, "CODEX_") && value != "" {
-			return "a coding agent (" + name + ")"
+		if strings.HasPrefix(name, "CODEX_") && name != "CODEX_HOME" && value != "" {
+			return name
 		}
 	}
 	return ""

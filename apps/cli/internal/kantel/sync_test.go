@@ -839,7 +839,7 @@ func TestSyncNeedsAWorkingTreeAndNoOtherArguments(t *testing.T) {
 		contains(t, "outside", outside.Stderr, plain+" isn't in a git working tree")
 		eq(t, "calls", len(outside.Calls), 0)
 	}
-	if !regexp.MustCompile(`(?m)^ {2}sync <sandbox> \[dir\] {2,}Bring a git checkout in a microVM`).MatchString(run(t, []string{"help", "--all"}, opts{}).Stdout) {
+	if !regexp.MustCompile(`(?m)^ {2}sync <sandbox> \[dir\] {2,}Bring a microVM's git checkout`).MatchString(run(t, []string{"help", "--all"}, opts{}).Stdout) {
 		t.Error("sync isn't in the help")
 	}
 	extra := run(t, []string{"sync", "sbx_test1", "a", "b"}, space(base))

@@ -5,6 +5,7 @@ package kantel
 
 import (
 	"encoding/json"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -17,7 +18,7 @@ func egressPolicyCommand() *cli.Command {
 		Name: "egress policy", Summary: "What every sandbox in the account may reach, and the domains it allows and denies",
 		Details: "It is the console's Egress page: anything, only the allowed domains, or nothing. Deny wins. An environment's and a\n" +
 			"sandbox's own grants apply on top (kantel env show <env>, kantel egress <sandbox>). Choose between the three, or\n" +
-			"send requests on through a proxy of your own, on that page.",
+			"send requests on through a proxy of your own, on that page: it prints the address.",
 		Examples: []cli.Example{
 			{What: "What sandboxes may reach", Line: "kantel egress policy"},
 			{What: "Let them all reach PyPI", Line: "kantel egress policy allow pypi.org files.pythonhosted.org"},
@@ -46,11 +47,18 @@ func egressPolicyCommand() *cli.Command {
 					{"allowed", strings.Join(policy.Allow, ", ")},
 					{"denied", strings.Join(policy.Deny, ", ")},
 					{"upstream proxy", upstream},
+					{"change it at", egressPage(client, policy)},
 				})
 			})
 			return nil
 		},
 	}
+}
+
+// egressPage is the address of the console's Egress page, which a gateway serves beside its API, for the policy's own
+// account: without it the console shows the one it was last used in.
+func egressPage(client *api.Client, policy *api.ProxySettings) string {
+	return cli.Origin(client.BaseURL) + "/egress?account=" + url.QueryEscape(policy.AccountID)
 }
 
 // mayReach is the policy in the console's words: a default of deny with nothing allowed is nothing.
@@ -143,7 +151,7 @@ func editEgressList(c *cli.Context, action string) error {
 		return text
 	})
 	if !c.JSON {
-		for _, note := range listNotes(policy, action, domains, remove) {
+		for _, note := range listNotes(policy, egressPage(client, policy), action, domains, remove) {
 			c.Note(note)
 		}
 	}
@@ -182,16 +190,16 @@ func listChangeText(action string, domains []string, remove, changed bool) strin
 
 // listNotes say why a change may not do what it was made for: the proxy is off, anything is allowed already, or a domain
 // allowed is denied too.
-func listNotes(policy *api.ProxySettings, action string, domains []string, remove bool) []string {
+func listNotes(policy *api.ProxySettings, page, action string, domains []string, remove bool) []string {
 	if !policy.Enabled {
-		return []string{"The proxy is off, so this doesn't apply yet. Turn it on on the console's Egress page."}
+		return []string{"The proxy is off, so this doesn't apply yet. Turn it on at " + page + "."}
 	}
 	if action != "allow" || remove {
 		return nil
 	}
 	var notes, denied []string
 	if policy.DefaultAction == api.ProxySettingsDefaultActionAllow {
-		notes = append(notes, "They may reach anything as it is: the list counts once allowed domains is chosen on the console's Egress page.")
+		notes = append(notes, "They may reach anything as it is: the list counts once allowed domains is chosen at "+page+".")
 	}
 	for _, domain := range domains {
 		for _, rule := range policy.Deny {
