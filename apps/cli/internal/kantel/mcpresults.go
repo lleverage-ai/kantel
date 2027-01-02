@@ -324,6 +324,8 @@ func kantelErrorResult(e *api.Error) toolResult {
 		hint = step.agent
 	} else if e.Code == "conflict" && strings.HasPrefix(e.Message, snapshotNameTaken) {
 		hint = "Choose another name, or pass replace to replace that snapshot."
+	} else if e.Reason == fileExists {
+		hint = "Read it with file_read, or write to another path. Without ifAbsent it is replaced."
 	} else {
 		hint = errorHints[e.Code]
 	}

@@ -695,7 +695,13 @@ Copy a local file (up to 1 MiB) into a sandbox.
 kantel files put <sandbox> <local> <remote> [flags]
 ```
 
-A local path of - reads stdin. A binary file is sent as base64; an executable keeps its mode. kantel scp copies a bigger file.
+A local path of - reads stdin. A binary file is sent as base64; an executable keeps its mode. kantel scp copies a bigger file, and replaces what is there.
+
+--no-replace is decided as the file is put in place, so a file made at the same moment isn't replaced either. With it, a file of any size goes into a microVM. An older Kantel or host can't do it, and refuses with nothing written.
+
+| Flag | What it does |
+| --- | --- |
+| `--no-replace` | Write it only if nothing is there: otherwise what is there stays, and this fails |
 
 ### kantel files get
 
