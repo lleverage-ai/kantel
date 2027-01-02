@@ -54,6 +54,12 @@ function withoutPortToken(url: string): string {
 	return parsed.toString();
 }
 
+/** How many times an expose asks the relay again where other calls change the same port meanwhile, before it gives up. */
+const EXPOSE_ATTEMPTS = 5;
+
+const samePort = (a: computeSchema.ExposedPort | undefined, b: computeSchema.ExposedPort | undefined): boolean =>
+	a?.url === b?.url && a?.public === b?.public && a?.createdAt === b?.createdAt;
+
 /** The largest file the files routes read or write. */
 export const MAX_FILE_BYTES = 1024 * 1024;
 
@@ -338,30 +344,37 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 				async () => {
 					const current = await requireRunning(principal, sandbox);
 					const isPublic = body.public === true;
-					const existing = current.ports.find((entry) => entry.port === body.port);
-					// A public port's URL holds no secret, so exposing it again answers it as it is. A gated port's token is shown
-					// once and kept only as a hash, so exposing it again gives it a new one, ending the old. The relay is asked
-					// either way: an earlier call may have changed what it keeps and failed before the record was told.
-					const { url } = await backend.exposePort(current.id, body.port, {
-						public: isPublic,
-						subdomain: current.subdomain,
-						grantee: encodeGrantee(principal),
-					});
-					const exposed: computeSchema.ExposedPort = {
-						port: body.port,
-						url,
-						public: isPublic,
-						createdAt: existing?.createdAt ?? now(),
-					};
-					const listed = { ...exposed, url: withoutPortToken(url) };
-					await patchSandbox(current.id, (latest) =>
-						latest.ports.some(
-							(entry) => entry.port === listed.port && entry.public === isPublic && entry.url === listed.url,
-						)
-							? undefined
-							: { ...latest, ports: [...latest.ports.filter((entry) => entry.port !== listed.port), listed] },
-					);
-					return exposed;
+					const listedAs = ({ ports }: StoredSandbox) => ports.find((entry) => entry.port === body.port);
+					let existing = listedAs(current);
+					for (let attempt = 1; attempt <= EXPOSE_ATTEMPTS; attempt++) {
+						// A public port's URL holds no secret, so exposing it again answers it as it is. A gated port's token is
+						// shown once and kept only as a hash, so exposing it again gives it a new one, ending the old. The relay is
+						// asked either way: an earlier call may have changed what it keeps and failed before the record was told.
+						const { url, createdAt } = await backend.exposePort(current.id, body.port, {
+							public: isPublic,
+							subdomain: current.subdomain,
+							grantee: encodeGrantee(principal),
+						});
+						const exposed: computeSchema.ExposedPort = {
+							port: body.port,
+							url,
+							public: isPublic,
+							createdAt: createdAt ?? existing?.createdAt ?? now(),
+						};
+						const listed = { ...exposed, url: withoutPortToken(url) };
+						// Only over what was listed before the relay was asked. Where another call has changed that since, the relay's
+						// answer may be older than that call's, so it is asked again: the two must not be left saying different things.
+						const was = existing;
+						let changed = false;
+						await patchSandbox(current.id, (latest) => {
+							existing = listedAs(latest);
+							changed = !samePort(existing, was);
+							if (changed || samePort(existing, listed)) return undefined;
+							return { ...latest, ports: [...latest.ports.filter((entry) => entry.port !== listed.port), listed] };
+						});
+						if (!changed) return exposed;
+					}
+					throw new KantelError("conflict", `Port ${body.port} is being changed by another call. Try again.`);
 				},
 				secret,
 			);

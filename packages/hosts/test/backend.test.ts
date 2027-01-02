@@ -337,10 +337,13 @@ function setup(options: { ports?: boolean; baseImages?: Parameters<typeof create
 	const tickets = createTunnelTickets(relay);
 	// The compute API comes after the router, as on a gateway: it is bound once there is one.
 	let compute: ComputeApi | undefined;
+	let exposedAt = 0;
 	const ports =
 		options.ports === true
 			? createPortRouter({
 					domain: "kantel-ports.test",
+					// No two exposures in one millisecond.
+					now: () => (exposedAt = Math.max(Date.now(), exposedAt + 1)),
 					openPort: (sandboxId, port, sink) => service.sandboxes.openPort(sandboxId, port, sink),
 					store: relay,
 					listed: async (...asked) => (await compute?.service.portListed(...asked)) ?? false,
@@ -811,6 +814,50 @@ describe("the compute API on kantel-host hosts", () => {
 						if (listed?.public !== (again === "public")) wrong.push(`${named}: listed wrongly`);
 						if (((await upgrade(bare))?.ok === true) !== (again === "public"))
 							wrong.push(`${named}: wrong without a token`);
+					}
+				}
+			}
+		}
+		expect(wrong).toEqual([]);
+	});
+
+	it("lists a port as it is served once two calls that change it at the same moment are done", async () => {
+		const { service, root, ports, relay } = setup({ ports: true });
+		const token = await root.createHostJoinToken({});
+		await new FakeHost(service, (await service.register({ token: token.token, facts })).hostId).online();
+		const { id, subdomain } = await root.createSandbox({ type: "microvm", wait: true });
+		const served = async (url: string) => {
+			const { host, search } = new URL(url);
+			return (await ports?.upgrade(host, `/${search}`, undefined, {}))?.ok === true;
+		};
+		let port = 4000;
+		const wrong: string[] = [];
+		for (const was of ["absent", "private", "public"] as const) {
+			for (const call of ["private", "public"] as const) {
+				for (const other of ["private", "public", "hide"] as const) {
+					// The other runs whole while the first's read, or write, of the relay has been made and not yet heard.
+					for (const held of ["getExposure", "putExposure"] as const) {
+						if (was === "absent" && other === "hide") continue;
+						port++;
+						const named = `${was}, ${call} held at ${held}, ${other} meanwhile`;
+						if (was !== "absent") await root.exposePort(id, { port, public: was === "public" });
+						const real = relay[held] as (...args: unknown[]) => Promise<unknown>;
+						const urls: string[] = [];
+						const spy = vi.spyOn(relay, held).mockImplementationOnce((async (...args: unknown[]) => {
+							const answer = await real(...args);
+							if (other === "hide") await root.hidePort(id, String(port));
+							else urls.push((await root.exposePort(id, { port, public: other === "public" })).url);
+							return answer;
+						}) as never);
+						urls.push((await root.exposePort(id, { port, public: call === "public" })).url);
+						spy.mockRestore();
+
+						const listed = (await root.listPorts(id)).items.find((entry) => entry.port === port);
+						const bare = await served(`https://${port}-${subdomain}.kantel-ports.test/`);
+						if (bare !== (listed?.public === true))
+							wrong.push(`${named}: listed ${listed?.public}, served bare ${bare}`);
+						// The first call ends last, so the URL it answered is the one that works.
+						if (!(await served(urls.at(-1) ?? ""))) wrong.push(`${named}: its URL isn't served`);
 					}
 				}
 			}

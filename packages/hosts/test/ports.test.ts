@@ -345,7 +345,8 @@ describe("an exposed port's name", () => {
 		expect(await store.exposuresOf("sbx_1")).toEqual([row]);
 		gone.add("ann");
 		expect((await router.fetch(new Request(first.url)))?.status).toBe(403);
-		expect(await expose("tom")).toEqual(first);
+		// Another exposure at the same URL, and told from the first by when it was made.
+		expect(await expose("tom")).toEqual({ ...first, createdAt: at });
 		expect((await router.fetch(new Request(first.url)))?.status).toBe(200);
 	});
 

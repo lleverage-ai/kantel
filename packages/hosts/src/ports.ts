@@ -134,7 +134,7 @@ export interface PortClient {
 export interface PortRouter {
 	readonly domain: string;
 	/**
-	 * The URL, with its token unless public: the only time the token is shown. A port exposed already gets a new exposure,
+	 * The URL, with its token unless public: the only time the token is shown, and when the exposure was made. A port exposed already gets a new exposure,
 	 * which ends the sessions of the one before; but one that is public, and asked for as public, is left as it is while
 	 * whoever exposed it has access. `ifAbsent`: only when the port isn't exposed already, which is then left as it is and
 	 * refused (`conflict`), so its token and grantee survive.
@@ -148,7 +148,7 @@ export interface PortRouter {
 			readonly grantee?: string;
 			readonly ifAbsent?: boolean;
 		},
-	): Promise<{ url: string }>;
+	): Promise<{ url: string; createdAt: number }>;
 	hide(sandboxId: string, port: number): Promise<void>;
 	/**
 	 * Ends a sandbox's ports (deleted, booted again): every one, or every one but those in `keep`, which stay as they
@@ -431,23 +431,25 @@ export function createPortRouter(options: PortRouterOptions): PortRouter {
 				// Its URL holds no secret, so one that is served already is answered as it is, and nobody on it is cut off.
 				const there = await store.getExposure(label);
 				if (there !== undefined && there.tokenHash === undefined) {
-					if ((await options.stillAllowed?.(there.grantee, sandboxId)) ?? true) return { url };
+					if ((await options.stillAllowed?.(there.grantee, sandboxId)) ?? true)
+						return { url, createdAt: there.createdAt };
 				}
 			}
 			const token = isPublic ? undefined : base64url(crypto.getRandomValues(new Uint8Array(32)));
+			const createdAt = now();
 			const written = await store.putExposure(
 				{
 					label,
 					sandboxId,
 					port,
-					createdAt: now(),
+					createdAt,
 					...(token === undefined ? {} : { tokenHash: await sha256Hex(token) }),
 					...(grantee === undefined ? {} : { grantee }),
 				},
 				{ ifAbsent: ifAbsent === true },
 			);
 			if (!written) throw new KantelError("conflict", `Port ${port} is exposed already`);
-			return { url: token === undefined ? url : `${url}?${PORT_TOKEN_PARAM}=${token}` };
+			return { url: token === undefined ? url : `${url}?${PORT_TOKEN_PARAM}=${token}`, createdAt };
 		},
 		hide(sandboxId, port) {
 			return store.removeExposures(sandboxId, port);
