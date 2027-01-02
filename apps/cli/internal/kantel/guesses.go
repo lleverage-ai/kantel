@@ -200,15 +200,62 @@ func eachByName(c *cli.Context) []cli.Guess {
 		turned(c, "See which there are", "list --all", cli.Line{}, cli.AnyOption))
 }
 
-// newMeant is the Meant of kantel new, which takes no argument: a name, or the snapshot to start from.
+// newMeant is the Meant of kantel new, which takes no argument. Each word given to it is put to the flag it is most likely
+// for (newFlagFor), and so is a flag that is such a word, as --isolate is. There is no guess where two words are for one
+// flag, or that flag was given too: nothing then says which of them was meant.
 func newMeant(c *cli.Context) []cli.Guess {
-	if len(c.Args) == 1 && strings.HasPrefix(c.Args[0], "snap_") {
-		return cli.StrayIs("from")(c)
+	var flags cli.Line
+	given := map[string]bool{}
+	// put adds flag with value to the line, and answers whether it may be there.
+	put := func(flag string, value cli.Line) bool {
+		if given[flag] || c.Parsed.Explicit[flag] {
+			return false
+		}
+		given[flag], flags = true, flags.Then(cli.Ours("--"+flag), value)
+		return true
 	}
-	if len(c.Args) == 1 && isSandboxID(c.Args[0]) {
+	for _, typed := range c.Untaken() {
+		flag, value := newFlagFor(typed)
+		if value == "" || !put(flag, cli.Ours(value)) {
+			return nil
+		}
+	}
+	if c.Parsed.HasRest {
 		return nil
 	}
-	return cli.StrayIs("name")(c)
+	for i, typed := range c.Args {
+		flag, value := newFlagFor(typed)
+		words := c.ArgWords(i)
+		if value != "" {
+			words = cli.Ours(value)
+		}
+		if flag == "" || !put(flag, words) {
+			return nil
+		}
+	}
+	if len(given) == 0 {
+		return nil
+	}
+	return turned(c, "", "new", flags)
+}
+
+// newFlagFor is the flag of kantel new that a word is most likely for, and the value it stands for where that isn't the
+// word itself. A word that is none of the kinds and sizes of sandbox is a name. One that can't be a name, such as a
+// sandbox's ID, a key or a variable, is for no flag.
+func newFlagFor(typed string) (flag, value string) {
+	switch word := strings.ToLower(typed); {
+	case slices.Contains([]string{"isolate", "isolates"}, word):
+		return "type", "isolate"
+	case slices.Contains([]string{"microvm", "microvms", "micro-vm", "vm"}, word):
+		return "type", "microvm"
+	case slices.Contains(Sizes, word):
+		return "size", word
+	case strings.HasPrefix(typed, "snap_"):
+		return "from", ""
+	case isSandboxID(typed), cli.HasKey(typed), cli.IsAssignment(typed):
+		return "", ""
+	}
+	return "name", ""
 }
 
 // psMeant is the Meant of kantel ps, which lists one sandbox's commands where docker ps lists the containers.

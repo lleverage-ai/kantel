@@ -417,8 +417,8 @@ curl -s -X POST "$KANTEL_URL/v1/sandboxes" \
 To put it on one host, give the create `host`, the host's ID or name. A super-admin may name any host; anyone else may name one of the account's [own hosts](/own-hosts/), and naming any other host answers `not_found`. When that host is offline, draining, doesn't run the type or lacks a label in `hostLabels`, the create answers `503` `unavailable` with `details.reason` `host_unavailable`, rather than placing the sandbox elsewhere. From the command line, and in the console's New sandbox under Host:
 
 ```sh
-kantel create --type microvm --on builder-1
-kantel create --type microvm --host-label zone=ams
+kantel new --type microvm --on builder-1
+kantel new --type microvm --host-label zone=ams
 kantel list --on builder-1
 ```
 
