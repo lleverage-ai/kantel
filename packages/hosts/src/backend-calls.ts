@@ -7,11 +7,16 @@ import { base64ToBytes, bytesToBase64, KantelError, placementError } from "@kant
 import { beforeSend, type CallOptions } from "./hub-calls.ts";
 import type { SandboxTier } from "./protocol.ts";
 import type { HostsService } from "./service.ts";
+import type { PlacementRecord } from "./store.ts";
 
 export interface BackendCallOptions extends Pick<CallOptions, "signal" | "timeoutMs" | "onEvent"> {
-	/** The sandbox's host, when the caller just read it: skips looking up placement again. */
+	/** The sandbox's host, when the caller just read it, with the sandbox there: skips looking up placement again. */
 	readonly hostId?: string;
 }
+
+/** Where a sandbox's placement says it is, as a backend routing its calls is told (`RoutedBackendOptions.hostOf`). */
+export const hostOfPlacement = (placement: Pick<PlacementRecord, "hostId" | "state"> | undefined) =>
+	placement === undefined ? undefined : { hostId: placement.hostId, gone: placement.state === "lost" };
 
 export interface BackendCalls {
 	/** A call relayed to the sandbox's host. */

@@ -45,15 +45,13 @@ export function createSandboxCalls({
 			const { hostId: knownHostId, ...hubOptions } = callOptions ?? {};
 			const placement = knownHostId === undefined ? await placementOf(sandboxId) : undefined;
 			// A host that said it has nothing of it is sent nothing of it until it says otherwise, and is only asked whether it
-			// has. It may say so as the call waits for it to be back, and whoever names the host may have read it before then.
+			// has. Whoever names the host has just read that it is there, but it may say so as the call waits for it to be back.
 			const refuseGone = ({ state }: { readonly state?: string } = {}) => {
 				if (state === "lost" && method !== HostMethods.get) throw goneFromHost();
 			};
 			refuseGone(placement);
 			const onSend = async (waited: boolean) => {
-				if (method !== HostMethods.get && (waited || placement === undefined)) {
-					refuseGone(await store.getPlacement(sandboxId));
-				}
+				if (waited && method !== HostMethods.get) refuseGone(await store.getPlacement(sandboxId));
 			};
 			const hostId = knownHostId ?? placement!.hostId;
 			const extra = method === HostMethods.stop && !("snapshotId" in params) ? { snapshotId: shortId("snap") } : {};

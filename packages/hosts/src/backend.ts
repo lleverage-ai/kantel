@@ -42,6 +42,7 @@ import type { TunnelTickets } from "./tunnel.ts";
 
 export { BROWSER_DISPLAY_RECORD, BROWSER_PORT, BROWSER_SURFACE_MARK, SSH_PORT } from "./backend-access.ts";
 export { START_ENDED, STOP_RECONNECT_WAIT_MS } from "./backend-boots.ts";
+export { hostOfPlacement } from "./backend-calls.ts";
 export {
 	EXEC_WAIT_MS,
 	FOREGROUND_RECONNECT_GRACE_MS,

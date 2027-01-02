@@ -5,13 +5,15 @@ import {
 	BACK_ON_HOST_REASON,
 	createComputeApi,
 	createMemoryStore,
+	createRoutedBackend,
+	createStubBackend,
 	GONE_FROM_HOST_REASON,
 	HOST_REVOKED_REASON,
 	hostExitReason,
 	joinTokenSpender,
 } from "@kantel/compute";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHostBackend } from "../src/backend.ts";
+import { createHostBackend, hostOfPlacement } from "../src/backend.ts";
 import { HOST_FEATURES, HostMethods, type HostSandbox } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
@@ -48,13 +50,14 @@ async function setup() {
 		publicUrl: "https://kantel.test",
 		log: () => undefined,
 	});
+	const backend = createHostBackend({
+		hosts: service,
+		publicUrl: "https://kantel.test",
+		tickets: createTunnelTickets(createMemoryRelayStore()),
+	});
 	const api = createComputeApi({
 		store,
-		backend: createHostBackend({
-			hosts: service,
-			publicUrl: "https://kantel.test",
-			tickets: createTunnelTickets(createMemoryRelayStore()),
-		}),
+		backend,
 		authenticatePerson: async (request) => (request.headers.get("authorization") === "Bearer root" ? ROOT : undefined),
 		fetch: async () => new Response(null, { status: 204 }),
 		publicUrl: "https://kantel.test",
@@ -107,6 +110,7 @@ async function setup() {
 		});
 	return {
 		service,
+		backend,
 		hostId,
 		api,
 		root,
@@ -261,20 +265,27 @@ describe("a sandbox its host no longer has", () => {
 		}
 	});
 
-	it("is sent nothing for it by a caller that names the host itself, but is asked whether it has it", async () => {
-		const { service, hostId, host, failing, connectsWith, id, held } = await setup();
-		const { call } = service.sandboxes;
+	it("is sent nothing for it through a router, which reads where it is itself, but is asked whether it has it", async () => {
+		const { service, backend, host, failing, connectsWith, id, held } = await setup();
+		const routed = createRoutedBackend({
+			primary: backend,
+			fallback: createStubBackend(),
+			hostOf: async (sandboxId) => hostOfPlacement(await service.sandboxes.placement(sandboxId)),
+			holdsSnapshot: () => true,
+		});
+		const run = { command: "env", env: ENV };
 		failing.writes = 1;
 		await connectsWith();
 		const before = host.calls.length;
-		for (const method of [HostMethods.exec, HostMethods.fileWrite, HostMethods.env]) {
-			await expect(call(id, method, { env: ENV }, { hostId })).rejects.toThrow("no longer has it");
+		for (const request of [run, { ...run, commandId: "cmd_1" }]) {
+			await expect(routed.exec(id, request)).rejects.toThrow("no longer has it");
 		}
-		await call(id, HostMethods.get, {}, { hostId }).catch(() => undefined);
+		await expect(routed.updateEnv(id, ENV)).rejects.toThrow("no longer has it");
+		await service.sandboxes.call(id, HostMethods.get).catch(() => undefined);
 		expect(host.calls.slice(before).map(({ method }) => method)).toEqual([HostMethods.get]);
 
 		await connectsWith(held);
-		await call(id, HostMethods.env, { env: ENV }, { hostId });
+		expect((await routed.exec(id, run)).exitCode).toBe(0);
 		expect(JSON.stringify(host.calls.at(-1))).toContain(ENV.TOKEN);
 	});
 

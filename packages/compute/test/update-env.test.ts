@@ -43,7 +43,7 @@ it("the routed backend sends a sandbox's env to the backend holding it", async (
 	const routed = createRoutedBackend({
 		primary: recording("primary"),
 		fallback: recording("fallback"),
-		hostOf: async (id) => (id.startsWith("sbx_p") ? "host_own" : undefined),
+		hostOf: async (id) => (id.startsWith("sbx_p") ? { hostId: "host_own" } : undefined),
 		holdsSnapshot: () => false,
 	});
 	await routed.updateEnv("sbx_p1", { A: "1" });

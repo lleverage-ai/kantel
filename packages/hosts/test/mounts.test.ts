@@ -5,7 +5,7 @@ import { type BackendMount, createRoutedBackend, type SandboxBackend, type Sandb
 import { createStubBackend } from "@kantel/compute/stub";
 import { isKantelError, type KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHostBackend, fileStreamEnd } from "../src/backend.ts";
+import { createHostBackend, fileStreamEnd, hostOfPlacement } from "../src/backend.ts";
 import type { HostComputeLink } from "../src/compute-link.ts";
 import { HostCallError } from "../src/host-call-error.ts";
 import { createHostsApi, HOSTS_BUNDLES_PATH } from "../src/http.ts";
@@ -1155,7 +1155,7 @@ describe("the backend's file streams", () => {
 		const routed = createRoutedBackend({
 			primary: backend,
 			fallback: createStubBackend(),
-			hostOf: async (id) => (await service.sandboxes.placement(id))?.hostId,
+			hostOf: async (id) => hostOfPlacement(await service.sandboxes.placement(id)),
 			holdsSnapshot: (ref) => ref.startsWith(`${hostId}/`),
 		});
 		const reads = vi.spyOn(store, "getPlacement");

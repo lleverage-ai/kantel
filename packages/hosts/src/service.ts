@@ -148,7 +148,10 @@ export interface HostsService
 		Upgrades &
 		Pick<Moves, "move" | "planMove" | "settleMove"> &
 		Pick<LeftCopies, "fence" | "placedOnHost"> & {
-			/** Any other method of a sandbox, on its host: stop, resume, exec, files, snapshots. */
+			/**
+			 * Any other method of a sandbox, on its host: stop, resume, exec, files, snapshots. `hostId` is that host where the
+			 * caller has just read it, and that it hasn't said the sandbox is gone: neither is read again, unless the call waits.
+			 */
 			call<T = unknown>(
 				sandboxId: string,
 				method: string,
