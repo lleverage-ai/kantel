@@ -2,7 +2,7 @@
 
 import { memo, type RefObject } from "react";
 import { ChevronRightIcon, ClockIcon } from "../../primitives/icons.tsx";
-import { type Sandbox, stopsInText } from "../compute-model.ts";
+import { idleLimitText, type Sandbox, stopsInText } from "../compute-model.ts";
 import { SandboxStateLabel } from "../parts.tsx";
 import { useStopClock } from "../stop-clock.ts";
 import { BaseOutdatedBadge } from "../templates/base-outdated.tsx";
@@ -41,6 +41,7 @@ export const SandboxPhoneRow = memo(function SandboxPhoneRow({
 }) {
 	const { place, shown, busy, pending, href, onLink, step, act } = useRowActions(sandbox, calls);
 	const stops = stopsInText(sandbox, useStopClock(sandbox, now, ticking));
+	const idle = idleLimitText(sandbox);
 	const failure = failureOf(sandbox);
 	const made = creator === "" ? undefined : creator;
 	const name = "min-w-0 wrap-anywhere text-md font-medium text-fg";
@@ -69,8 +70,11 @@ export const SandboxPhoneRow = memo(function SandboxPhoneRow({
 				{stops === "–" ? null : (
 					<span className="inline-flex flex-none items-center gap-1 tabular-nums">
 						<ClockIcon size="sm" />
-						<span className="kt-sr-only">{/^\d/.test(stops) ? "Stops in " : ""}</span>
-						{stops}
+						<span className="kt-sr-only">
+							{!/^\d/.test(stops) ? "" : sandbox.stopsAt === undefined ? "Stops after " : "Stops in "}
+						</span>
+						{/* A phone has no tooltip to name its idle stop in beside its auto-stop. */}
+						{idle === undefined || stops === idle ? stops : `${stops} or ${idle}`}
 					</span>
 				)}
 				{/* On a line of its own where there's no room beside the rest, and whole either way. */}
@@ -106,7 +110,7 @@ export const SandboxPhoneRow = memo(function SandboxPhoneRow({
 					text={failure}
 					step={step.first}
 					act={(what) => void act(what)}
-					onLike={calls.onLike}
+					calls={calls}
 					busy={busy}
 					className="basis-full flex-wrap pb-3 pl-6.5"
 				/>

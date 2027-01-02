@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -56,9 +56,15 @@ pub struct ShellHandle {
     pub tx: mpsc::UnboundedSender<ShellCmd>,
     pub mem_mib: usize,
     pub sandbox_id: Arc<str>,
+    /// True once V8 creation and any start-up warmup have finished on the isolate thread.
+    pub(crate) ready: Arc<AtomicBool>,
 }
 
 impl ShellHandle {
+    /// True once this isolate has finished V8 initialisation and warmup.
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
     /// Run one command in the sandbox's shell: `request` is what the guest's `exec` entry gets (as JSON), and the
     /// answer is its reply, or the runtime's own when it stopped the command (`terminated`, with `request["manifest"]`
     /// as the files, unchanged). `workspace` is the command's files ([`FilesystemProvider::open`]), which the shell's
@@ -125,6 +131,8 @@ impl ShellHandle {
 pub fn spawn_shell(sandbox_id: Arc<str>, mem_mib: usize, warmup: bool) -> ShellHandle {
     let (tx, mut rx) = mpsc::unbounded_channel::<ShellCmd>();
     let id = sandbox_id.clone();
+    let ready = Arc::new(AtomicBool::new(false));
+    let ready_flag = ready.clone();
     std::thread::Builder::new()
         .name("kt-shell".into())
         .stack_size(8 * MIB)
@@ -162,6 +170,7 @@ pub fn spawn_shell(sandbox_id: Arc<str>, mem_mib: usize, warmup: bool) -> ShellH
                 drop(guard);
                 unbind(&mut live.rt);
             }
+            ready_flag.store(true, Ordering::Release);
             // One block_on per step rather than one around the loop, so a stuck command's isolate can be dropped
             // between them, outside any poll (dropping it inside one aborts V8).
             while let Some(cmd) = rt.block_on(rx.recv()) {
@@ -318,6 +327,7 @@ pub fn spawn_shell(sandbox_id: Arc<str>, mem_mib: usize, warmup: bool) -> ShellH
         tx,
         mem_mib,
         sandbox_id,
+        ready,
     }
 }
 

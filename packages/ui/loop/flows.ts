@@ -714,6 +714,112 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "a command run from Logs is its newest row at once, open, and the field is ready for the next",
+		story: "compute--sandbox-logs--default",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			await field.fill("echo one");
+			// Two lines are one command, not run until Enter alone.
+			await field.press("Shift+Enter");
+			await field.pressSequentially("echo two");
+			is("the draft", await field.inputValue(), "echo one\necho two");
+			await field.press("Enter");
+			await settles("the field", () => field.inputValue(), "");
+			const row = page.locator("[data-log]").first().locator("button[aria-expanded]");
+			is("the newest row", await row.getAttribute("title"), "echo one\necho two");
+			is("it is open", await row.getAttribute("aria-expanded"), "true");
+			is("focus", await field.evaluate((element) => element === document.activeElement), true);
+			await page.getByText("You ran: echo one").waitFor();
+			await page.getByRole("status").filter({ hasText: "has ended with exit 0" }).waitFor({ state: "attached" });
+			// Pressed rather than entered: focus goes back to the field, as Run has nothing left to press.
+			await field.fill("ls");
+			await page.getByRole("button", { name: "Run", exact: true }).click();
+			await settles("the field", () => field.inputValue(), "");
+			is("focus", await field.evaluate((element) => element === document.activeElement), true);
+			is("its rows", await page.getByRole("button", { name: "ls", exact: true }).count(), 1);
+		},
+	},
+	{
+		name: "a command run while Logs shows events shows all, with it there",
+		story: "compute--sandbox-logs--default",
+		run: async (page) => {
+			await page
+				.getByRole("radio", { name: "Events" })
+				.or(page.getByRole("button", { name: "Events" }))
+				.first()
+				.click();
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			await field.fill("uptime");
+			await field.press("Enter");
+			await page.getByRole("button", { name: "uptime", exact: true }).waitFor();
+		},
+	},
+	{
+		name: "a command that is refused says why, keeps what was typed, and runs when pressed again",
+		story: "compute--sandbox-logs--run-refused",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			await field.fill("make all");
+			await field.press("Enter");
+			await page.getByText("as many commands as it may").waitFor();
+			is("the draft", await field.inputValue(), "make all");
+			await field.press("Enter");
+			await page.getByRole("button", { name: "make all", exact: true }).waitFor();
+			is("the refusal", await page.getByText("as many commands as it may").count(), 0);
+		},
+	},
+	{
+		name: "one run from here doesn't hide another's that started just before it",
+		story: "compute--sandbox-logs--run-between",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			await field.fill("mine");
+			await field.press("Enter");
+			await page.getByRole("button", { name: "mine", exact: true }).waitFor();
+			await page.getByRole("button", { name: "theirs", exact: true }).waitFor({ timeout: 12_000 });
+		},
+	},
+	{
+		name: "a command being typed, or on its way, outlasts its host going away",
+		story: "compute--sandbox-logs--run-host-away",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			const button = page.getByRole("button", { name: "Run", exact: true });
+			const host = (to: "away" | "back") => page.getByRole("button", { name: `Host ${to}` }).click();
+			await host("away");
+			await field.waitFor({ state: "detached" });
+			await host("back");
+			await field.fill("make all");
+			await host("away");
+			is("the draft while it is away", await field.inputValue(), "make all");
+			is("Run while it is away", await button.isDisabled(), true);
+			await field.press("Enter");
+			await host("back");
+			is("the draft", await field.inputValue(), "make all");
+			await field.press("Enter");
+			await page.getByText("Runs asked for: 1").waitFor();
+			await host("away");
+			await host("back");
+			is("it is on its way still", await button.getAttribute("aria-busy"), "true");
+			await field.press("Enter");
+			await page.getByText("Runs asked for: 1").waitFor();
+		},
+	},
+	{
+		name: "a command on its way isn't run twice",
+		story: "compute--sandbox-logs--run-slow",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			await field.fill("make all");
+			await field.press("Enter");
+			const button = page.getByRole("button", { name: "Run", exact: true });
+			await settles("busy", () => button.getAttribute("aria-busy"), "true");
+			await field.press("Enter");
+			await button.click({ force: true });
+			is("the draft", await field.inputValue(), "make all");
+		},
+	},
+	{
 		name: "Refresh, and coming back to the tab, read a live folder again and leave the person where they were",
 		story: "compute--sandbox-page--files-changing",
 		run: async (page) => {
@@ -748,6 +854,75 @@ const FLOWS: readonly Flow[] = [
 			await reads(3);
 			is("the last row's place", await row("run-59.json").evaluate((e) => e.getBoundingClientRect().top), top);
 			is("the open file", await preview.count(), 1);
+		},
+	},
+	{
+		name: "files chosen or dropped go into the open folder, and one that is there only once Replace is pressed",
+		story: "compute--sandbox-page--files",
+		run: async (page) => {
+			const row = (path: string) => page.locator(`[data-entry="${path}"]`);
+			const file = (name: string, text: string) => ({ name, mimeType: "text/plain", buffer: Buffer.from(text) });
+			const upload = async (...files: ReturnType<typeof file>[]) => {
+				const chooser = page.waitForEvent("filechooser");
+				await page.getByRole("button", { name: "Upload", exact: true }).press("Enter");
+				await (await chooser).setFiles(files);
+			};
+			await row("home/user/notes.md").waitFor();
+			await upload(file("new.txt", "new"), file("notes.md", "other words"));
+			await row("home/user/new.txt").waitFor();
+			await page.getByText("There's already one in /home/user. Replace it?").waitFor();
+			await row("home/user/notes.md").getByText("412 B").waitFor();
+			await page.getByRole("button", { name: "Replace notes.md" }).press("Enter");
+			await row("home/user/notes.md").getByText("11 B").waitFor();
+			for (const name of ["new.txt", "notes.md"]) await page.getByRole("button", { name: `Dismiss ${name}` }).click();
+			is("the list, once each is dismissed", await page.getByRole("region", { name: "Uploads" }).count(), 0);
+
+			// Dropped on the folder that is open now, which says where they go while they are over it.
+			await row("home/user/app").getByRole("button").click();
+			await row("home/user/app/package.json").waitFor();
+			const dropped = await page.evaluateHandle(() => {
+				const data = new DataTransfer();
+				data.items.add(new File(["a,b"], "data.csv", { type: "text/csv" }));
+				return data;
+			});
+			const over = row("home/user/app/package.json");
+			await over.dispatchEvent("dragenter", { dataTransfer: dropped });
+			await over.dispatchEvent("dragover", { dataTransfer: dropped });
+			await page.getByText("Drop to upload to /home/user/app").waitFor();
+			await over.dispatchEvent("drop", { dataTransfer: dropped });
+			await row("home/user/app/data.csv").waitFor();
+			is("what said where", await page.getByText("Drop to upload to").count(), 0);
+			// Beside it, a drop does nothing: the browser would leave the page to open the file.
+			is(
+				"a near miss is the page's",
+				await page.evaluate(
+					(data) =>
+						document.body.dispatchEvent(
+							new DragEvent("drop", { dataTransfer: data as DataTransfer, bubbles: true, cancelable: true }),
+						),
+					dropped,
+				),
+				false,
+			);
+		},
+	},
+	{
+		name: "an upload goes on while another tab shows, and Cancel lets go of it",
+		story: "compute--sandbox-page--files",
+		run: async (page) => {
+			const chooser = page.waitForEvent("filechooser");
+			await page.getByRole("button", { name: "Upload", exact: true }).click();
+			await (await chooser).setFiles([
+				{ name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("1") },
+				{ name: "two.txt", mimeType: "text/plain", buffer: Buffer.from("2") },
+			]);
+			await page.getByRole("button", { name: "Cancel two.txt" }).press("Enter");
+			is("rows", await page.locator("[data-upload]").count(), 1);
+			await page.getByRole("link", { name: "Overview" }).click();
+			await page.getByRole("link", { name: "Files" }).click();
+			await page.locator('[data-entry="home/user/one.txt"]').waitFor();
+			await page.locator("[data-upload=done]").waitFor();
+			is("one let go of", await page.locator('[data-entry="home/user/two.txt"]').count(), 0);
 		},
 	},
 	{

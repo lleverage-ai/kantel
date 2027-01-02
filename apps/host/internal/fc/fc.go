@@ -46,6 +46,8 @@ type Machine struct {
 	http *http.Client
 	done chan struct{}
 	err  error
+	// Ending counts it from when Kill gave up waiting for it until it has gone.
+	Ending *Ending
 	// id is the user and group a confined Firecracker runs as (0: the host's own), and names what the files it was given
 	// are called where it is.
 	id    uint32
@@ -114,15 +116,19 @@ type LaunchConfig struct {
 	Images, Snapshot []string
 	// Tap says the VM has a network device.
 	Tap bool
+	// Ending is the machine's.
+	Ending *Ending
 }
 
 // Launch starts Firecracker in cfg.Dir, with no VM configured yet. A Firecracker still working there (one an interrupted
 // run of the host left, or a kill that hadn't finished) is ended first (KillLeftover): the sockets are about to be
 // unlinked, which would leave it running a VM on the same disk that nothing can reach, and the path refusing once the
-// new one has gone.
+// new one has gone. None is started while that one hasn't gone, for the same reason.
 func Launch(ctx context.Context, cfg LaunchConfig) (*Machine, error) {
 	dir := cfg.Dir
-	KillLeftover(dir)
+	if !cfg.Ending.wait(ctx, dir) || !KillLeftover(dir) {
+		return nil, fmt.Errorf("the VM that ran in %s before was killed and hasn't gone yet", dir)
+	}
 	_ = os.Remove(filepath.Join(dir, APISocket))
 	_ = os.Remove(filepath.Join(dir, VsockSocket))
 	logFile, err := os.OpenFile(filepath.Join(dir, LogFile), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -136,7 +142,7 @@ func Launch(ctx context.Context, cfg LaunchConfig) (*Machine, error) {
 	// Its own process group, so stopping the host (or a restart for an update) doesn't take the VMs with it: the next
 	// run adopts them (Attach).
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	m := &Machine{Dir: dir, http: apiClient(dir), done: make(chan struct{})}
+	m := &Machine{Dir: dir, http: apiClient(dir), done: make(chan struct{}), Ending: cfg.Ending}
 	if cfg.Confine != nil {
 		err = cfg.Confine.start(m, cmd, cfg)
 	} else {
@@ -148,7 +154,7 @@ func Launch(ctx context.Context, cfg LaunchConfig) (*Machine, error) {
 	}
 	m.proc = cmd.Process
 	ScoreForOOM(cmd.Process.Pid)
-	_ = os.WriteFile(filepath.Join(dir, PidFile), []byte(fmt.Sprint(cmd.Process.Pid)), 0o600)
+	noted := os.WriteFile(filepath.Join(dir, PidFile), []byte(fmt.Sprint(cmd.Process.Pid)), 0o600)
 	go func() {
 		m.err = cmd.Wait()
 		logFile.Close()
@@ -157,6 +163,10 @@ func Launch(ctx context.Context, cfg LaunchConfig) (*Machine, error) {
 		}
 		close(m.done)
 	}()
+	if noted != nil {
+		m.Kill()
+		return nil, fmt.Errorf("noting firecracker's process: %w", noted)
+	}
 	socket := filepath.Join(dir, APISocket)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -598,12 +608,16 @@ func ReadBalloonStats(ctx context.Context, dir string) (BalloonStats, error) {
 // End kills the process, without waiting for it to have gone (Done).
 func (m *Machine) End() error { return m.proc.Kill() }
 
-// Kill ends the process and waits for it.
+// Kill ends the process and waits for it, for killedExit at most: one that hasn't gone by then is counted until it has
+// (Ending).
 func (m *Machine) Kill() {
-	_ = m.End()
+	has := memoryOf(m.proc.Pid)
+	var failed error
+	memoryMiB := has.after(m.End(), &failed)
 	select {
 	case <-m.done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(killedExit):
+		m.Ending.keep(&endingVM{dir: filepath.Clean(m.Dir), procs: []*os.Process{m.proc}, memoryMiB: memoryMiB}, failed, func() {})
 	}
 }
 
@@ -620,52 +634,59 @@ func (m *Machine) Shutdown(ctx context.Context, grace time.Duration) {
 // PidFile is where Launch notes the process, so a VM left behind by a crashed daemon can be found.
 const PidFile = "firecracker.pid"
 
-// leftoverExit is how long KillLeftover waits for a killed process to have gone.
-const leftoverExit = 10 * time.Second
-
-// KillLeftover ends the Firecracker process a crashed daemon left running in dir, if there is one, and waits (up to
-// leftoverExit) until it has exited, so its memory is free when it returns.
-func KillLeftover(dir string) {
+// notedPid is the process noted in a VM's directory, 0 where none is, or it can't be read.
+func notedPid(dir string) (pid int, err error) {
 	raw, err := os.ReadFile(filepath.Join(dir, PidFile))
-	if err != nil {
-		return
+	if err == nil {
+		_, err = fmt.Sscan(string(raw), &pid)
 	}
-	var pid int
-	if _, err := fmt.Sscan(strings.TrimSpace(string(raw)), &pid); err != nil {
-		return
-	}
+	return pid, err
+}
+
+// KillLeftover ends the Firecracker process noted in dir, if it still works there, and waits (up to LeftoverExit) until it
+// has exited, so its memory is free when it returns. False when it hasn't. It looks for no other: a start does (Processes).
+func KillLeftover(dir string) bool {
+	pid, _ := notedPid(dir)
 	proc := processIn(dir, pid)
 	if proc == nil {
-		return
+		return true
 	}
 	_ = proc.Kill()
-	for deadline := time.Now().Add(leftoverExit); !exited(proc) && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(LeftoverExit); !exited(proc); {
+		if time.Now().After(deadline) {
+			return false
+		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	return true
 }
 
 // processIn is process pid, if it is running and works in dir, as a VM's Firecracker does its own: a number noted by an
 // earlier run of the host may be some other process's by now. Nil otherwise. It is taken hold of before it is looked at,
-// and still running after, so what was looked at is what is held.
+// and still running after, so what was looked at is what is held. Nor is it one of another host's, in a container on this
+// machine (ofThisHost), whatever its directory is called there.
 func processIn(dir string, pid int) *os.Process {
 	if pid <= 1 {
 		return nil
 	}
 	proc, err := os.FindProcess(pid)
-	if err != nil || !workingIn(pid, dir) || !alive(proc) {
+	if err != nil || !workingIn(pid, dir) || !ofThisHost(pid) || !alive(proc) {
 		return nil
 	}
 	return proc
 }
 
-// alive says a process hasn't gone (a zombie hasn't).
-func alive(proc *os.Process) bool { return proc.Signal(syscall.Signal(0)) == nil }
+// alive says a process hasn't gone (a zombie hasn't), whether or not the host may signal it.
+func alive(proc *os.Process) bool {
+	err := proc.Signal(syscall.Signal(0))
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
 
 // workingIn says process pid's working directory is dir. They are compared as directories (device and inode), not
 // as paths: /proc gives the working directory's resolved path, so a dir reached through a symlink (the host's state
 // directory, say) never equals it as text. A working directory since removed (" (deleted)") is compared by path.
 func workingIn(pid int, dir string) bool {
-	proc := fmt.Sprintf("/proc/%d/cwd", pid)
+	proc := of(pid, "cwd")
 	if cwd, err := os.Stat(proc); err == nil {
 		if want, err := os.Stat(dir); err == nil && os.SameFile(cwd, want) {
 			return true
@@ -684,19 +705,8 @@ func workingIn(pid int, dir string) bool {
 	return cwd == filepath.Clean(dir)
 }
 
-// exited says a process is gone, or a zombie (its memory freed, waiting for its parent to reap it).
-func exited(proc *os.Process) bool {
-	if !alive(proc) {
-		return true
-	}
-	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", proc.Pid))
-	if err != nil {
-		return true
-	}
-	// pid (comm) state ...: comm may hold spaces and parentheses, so the state follows the last ")".
-	_, rest, ok := strings.Cut(string(raw[bytes.LastIndexByte(raw, ')')+1:]), " ")
-	return ok && strings.HasPrefix(rest, "Z")
-}
+// exited says a process is gone, or a zombie with no thread left (its memory freed, waiting for its parent to reap it).
+func exited(proc *os.Process) bool { return !alive(proc) || thread(proc.Pid) == "" }
 
 // Fingerprint identifies the files a snapshot was made with (Firecracker, the kernel, the root filesystem): a
 // snapshot only restores onto the same ones, so a template whose fingerprint differs is rebuilt.

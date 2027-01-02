@@ -230,6 +230,9 @@ func (m *Manager) customRootfs(ctx context.Context, build, owner string, img *pr
 		baseRef = strings.TrimSuffix(m.cfg.TemplateRegistry, "/") + "/" + base.BaseImage + "@" + base.BaseDigest
 	}
 	work := filepath.Join(b.dir, key+".builder")
+	if err := m.stillEnding(filepath.Join(work, "vm")); err != nil {
+		return "", "", "", err
+	}
 	_ = os.RemoveAll(work)
 	defer os.RemoveAll(work)
 	run := m.tpl.runBuilder
@@ -544,16 +547,10 @@ func (m *Manager) bootBuilder(ctx context.Context, job builderJob) (builderOutpu
 }
 
 // reapInterruptedBuilders ends the build microVMs a previous run of the host left running: each one's Firecracker
-// killed, its link removed and its directory with them.
-func (m *Manager) reapInterruptedBuilders(adopted map[int]bool) {
+// ended, and its link and directory removed once it has gone.
+func (m *Manager) reapInterruptedBuilders(vms *fc.Processes) {
 	works, _ := filepath.Glob(filepath.Join(m.cfg.Root, "images", "templates", "*.builder"))
 	for _, dir := range works {
-		fc.KillLeftover(filepath.Join(dir, "vm"))
-		raw, err := os.ReadFile(filepath.Join(dir, buildSlotFile))
-		slot, convErr := strconv.Atoi(strings.TrimSpace(string(raw)))
-		if err == nil && convErr == nil {
-			m.removeLeftoverLink(slot, adopted)
-		}
-		_ = os.RemoveAll(dir)
+		m.endLeft(vms, filepath.Join(dir, "vm"), buildSlot(dir), func() { _ = os.RemoveAll(dir) })
 	}
 }

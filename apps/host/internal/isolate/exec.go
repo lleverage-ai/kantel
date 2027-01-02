@@ -46,7 +46,7 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 		return proto.ExecResult{}, unsupported("stdin")
 	}
 	s.mu.Lock()
-	manifest, err := s.manifest()
+	manifest, manifestRaw, err := s.manifestRaw()
 	s.mu.Unlock()
 	if err != nil {
 		return proto.ExecResult{}, err
@@ -76,7 +76,7 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 	// /exec makes it again, with the runtime's default unless it's told the sandbox's.
 	// omitUnchangedManifest tells newer runtimes to omit `manifest` when the command left the workspace unchanged;
 	// older runtimes ignore the flag and return the full manifest as before.
-	err = r.call(callCtx, "/exec", map[string]any{"sandboxId": p.SandboxID, "command": commandLine(p), "cwd": cwd, "env": env, "manifest": manifest, "timeoutMs": timeout.Milliseconds(), "memoryMiB": memoryMiB, "omitUnchangedManifest": true}, &res)
+	err = r.call(callCtx, "/exec", map[string]any{"sandboxId": p.SandboxID, "command": commandLine(p), "cwd": cwd, "env": env, "manifest": manifestRaw, "timeoutMs": timeout.Milliseconds(), "memoryMiB": memoryMiB, "omitUnchangedManifest": true}, &res)
 	done()
 	if errors.Is(callCtx.Err(), context.DeadlineExceeded) {
 		return proto.ExecResult{ExitCode: 124, TimedOut: true, DurationMs: time.Since(started).Milliseconds()}, nil
@@ -97,7 +97,7 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 			s.keep(res.Manifest)
 		} else {
 			// writeJSONFile renames before syncing the directory, so on error the file on disk may already hold the new manifest.
-			s.man = nil
+			s.dropManifest()
 		}
 	}
 	s.mu.Unlock()

@@ -36,6 +36,7 @@ import { forgetSandbox, useFollowSandboxes, useReadOnTimer } from "../live-sandb
 import { type OpenAccount, OtherAccount } from "../other-account.tsx";
 import { computePage, messageOf } from "../parts.tsx";
 import type { FilesAt } from "../snapshots/snapshot-files.tsx";
+import { useUploads } from "./file-uploads.tsx";
 import { useActing } from "./sandbox-acting.ts";
 import { type SandboxMenuCalls, type SandboxNotice, useSandboxMenu } from "./sandbox-actions.tsx";
 import { SandboxControls } from "./sandbox-controls.tsx";
@@ -201,6 +202,7 @@ export function SandboxPage(props: SandboxPageProps) {
 		sandboxId,
 		hasWaysIn(sandbox) && isScreen(view) ? view : undefined,
 	);
+	const uploads = useUploads(source.files, sandboxId);
 	const newLike = newLikeHref === undefined || navigate === undefined ? undefined : () => navigate(newLikeHref);
 	const calls: SandboxMenuCalls = {
 		source,
@@ -311,6 +313,7 @@ export function SandboxPage(props: SandboxPageProps) {
 				now={now}
 				newLike={newLike}
 				newFrom={newFrom}
+				fork={calls}
 				restartOnLatest={menu.restartOnLatest}
 			/>
 			{notice === undefined ? null : <ActionNotice notice={notice} onDismiss={() => setNotice(undefined)} />}
@@ -367,6 +370,7 @@ export function SandboxPage(props: SandboxPageProps) {
 					sandbox={sandbox}
 					now={now}
 					at={files}
+					uploads={uploads}
 					onNavigate={goFiles}
 					{...(filesHref === undefined ? {} : { href: filesHref })}
 				/>

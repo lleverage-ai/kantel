@@ -624,3 +624,52 @@ func indexOf(words []string, w string) int {
 	}
 	return -1
 }
+
+// A flag that isn't there is named wherever it is, before a command, without one or on a group.
+func TestNamesAnUnknownFlagWithNoCommand(t *testing.T) {
+	for _, c := range []struct {
+		line, says string
+		code       int
+	}{
+		{"--verison", "kantel: unknown flag --verison. Did you mean --version?\n", 2},
+		{"-v", "kantel: unknown flag -v. Did you mean --version?\n", 2},
+		{"--url", "kantel: --url needs a value\n", 2},
+		{"--ulr http://127.0.0.1:1 list", "kantel: unknown flag --ulr. Did you mean --url?\n", 2},
+		{"--frobnicate http://127.0.0.1:1 list", "kantel: unknown flag --frobnicate\n", 2},
+		{"port --ulr http://127.0.0.1:1 list", "kantel: unknown flag --ulr. Did you mean --url?\n", 2},
+		{"port --url http://127.0.0.1:1 frobnicate", `kantel: there is no command "port frobnicate".`, 2},
+		{"port --all lst", `kantel: there is no command "port lst". Did you mean kantel port list?`, 2},
+		{"port --jsn", "kantel: unknown flag --jsn. Did you mean --json?\n", 2},
+		// A word near a command's is the likelier slip.
+		{"--all lst", `kantel: there is no command "lst". Did you mean kantel list?`, 2},
+		{"--url http://127.0.0.1:1", "kantel: give a command\n", 2},
+		{"--", "kantel: give a command\n", 2},
+		{"--json --version", "", 0},
+		{"--url http://127.0.0.1:1 --help", "", 0},
+		{"port --help", "", 0},
+	} {
+		r := run(t, strings.Fields(c.line), opts{})
+		eq(t, c.line, r.Code, c.code)
+		contains(t, c.line, r.Stderr, c.says)
+		eq(t, c.line+" calls", len(r.Calls), 0)
+		if c.code == 0 && (r.Stdout == "" || r.Stderr != "") {
+			t.Errorf("%s: %q, %q", c.line, r.Stdout, r.Stderr)
+		}
+	}
+}
+
+// A port is checked the same wherever one is given, before Kantel is asked.
+func TestRefusesWhatIsntAPort(t *testing.T) {
+	for _, port := range []string{"0", "65536", "99999", "-1", "web", "99999999999999999999"} {
+		for _, argv := range [][]string{{"port", "expose", "sbx_1", port}, {"port", "hide", "sbx_1", port}, {"new", "--port", port}} {
+			r := run(t, argv, opts{})
+			eq(t, strings.Join(argv, " "), r.Code, 2)
+			contains(t, strings.Join(argv, " "), r.Stderr, `not "`+port+`"`)
+			eq(t, "calls", len(r.Calls), 0)
+		}
+	}
+	r := run(t, []string{"port", "expose", "sbx_1", "65535"}, opts{routes: routes{
+		"POST /v1/sandboxes/sbx_1/ports": func(call) any { return map[string]any{"port": 65535, "url": "https://x.test", "public": false} },
+	}})
+	eq(t, "the highest", r.Code, 0)
+}

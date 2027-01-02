@@ -8,17 +8,18 @@ import { useLoad } from "../../primitives/load.ts";
 import { EnvironmentIcon, TemplateIcon } from "../../primitives/lucide.tsx";
 import { Notice } from "../../primitives/surface.tsx";
 import {
+	autoStopText,
 	HOST_UNREACHABLE_NOTICE,
 	idleStopText,
 	type Sandbox,
 	type SnapshotsSource,
 	stoppedByText,
-	stopsInText,
 } from "../compute-model.ts";
 import { ACTING_STATES, SandboxStateLabel } from "../parts.tsx";
 import { useStopClock } from "../stop-clock.ts";
+import { type ForkCalls, forkIsLeft } from "./sandbox-fork.ts";
 import { moveProgressText } from "./sandbox-move.tsx";
-import { lostText } from "./sandbox-row-failure.tsx";
+import { ForkFromSnapshot, lostText } from "./sandbox-row-failure.tsx";
 
 /** Its environments, each a link to its page where there is one. */
 function EnvironmentNames({
@@ -106,7 +107,7 @@ export function SandboxHeader({
 	children: ReactNode;
 }) {
 	const now = useStopClock(sandbox, pageNow, live);
-	const stops = stopsInText(sandbox, now);
+	const stops = autoStopText(sandbox, now);
 	const idle = idleStopText(sandbox, now);
 	const stoppedBy = stoppedByText(sandbox);
 	return (
@@ -124,16 +125,16 @@ export function SandboxHeader({
 				)}
 				<EnvironmentNames sandbox={sandbox} href={environmentHref} />
 				<TemplateName template={sandbox.template} href={templateHref} />
-				{stops === "–" ? null : (
+				{stops === undefined ? null : (
 					<span className="inline-flex items-center gap-1.5">
 						<ClockIcon size="sm" />
-						{/^\d/.test(stops) ? `Stops in ${stops}` : stops === "Now" ? "Stopping now" : stops}
+						{stops}
 					</span>
 				)}
 				{idle === undefined ? null : (
 					<span
 						className="inline-flex items-center gap-1.5"
-						title="Stops sooner if nobody uses it: no commands, SSH, desktop, browser or port traffic"
+						title="Stops if nobody uses it: no commands, SSH, desktop, browser or port traffic"
 					>
 						<ClockIcon size="sm" />
 						{idle}
@@ -216,6 +217,7 @@ export function SandboxNotices({
 	now,
 	newLike,
 	newFrom,
+	fork,
 	restartOnLatest,
 }: {
 	sandbox: Sandbox;
@@ -225,11 +227,20 @@ export function SandboxNotices({
 	newLike: (() => void) | undefined;
 	/** Opens New sandbox from a saved snapshot, by ID. */
 	newFrom: ((snapshotId: string) => void) | undefined;
+	/** Forks it, where its snapshot is what is left. */
+	fork: ForkCalls;
 	restartOnLatest: (() => void) | undefined;
 }) {
 	return (
 		<>
-			{sandbox.state === "error" && sandbox.error !== undefined ? <Notice level="error">{sandbox.error}</Notice> : null}
+			{sandbox.state === "error" && sandbox.error !== undefined ? (
+				<Notice
+					level="error"
+					{...(forkIsLeft(sandbox) ? { action: <ForkFromSnapshot sandbox={sandbox} calls={fork} /> } : {})}
+				>
+					{sandbox.error}
+				</Notice>
+			) : null}
 			{sandbox.state === "lost" ? (
 				<LostNotice sandbox={sandbox} snapshots={snapshots} now={now} newLike={newLike} newFrom={newFrom} />
 			) : null}

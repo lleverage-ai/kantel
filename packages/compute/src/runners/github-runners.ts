@@ -120,6 +120,7 @@ export interface GithubRunnersOptions {
 		| "githubRunnerMachines"
 		| "listRecentGithubRunnerJobs"
 		| "pruneGithubRunnerJobs"
+		| "deleteGithubRunnerJobs"
 	>;
 	readonly now: () => number;
 	readonly sealer: () => Sealer;
@@ -238,9 +239,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 					}
 					await store.githubRunnerMachines.delete(machine.id);
 				}
-				for (const job of await store.githubRunnerJobs.list({ integrationId: record.id })) {
-					await store.githubRunnerJobs.delete(job.id);
-				}
+				while ((await store.deleteGithubRunnerJobs({ integrationId: record.id }, 500)) >= 500) {}
 				await store.githubRunners.delete(record.id);
 				passes.forgetCaches(record.id);
 			}
@@ -249,7 +248,7 @@ export function createGithubRunners(options: GithubRunnersOptions): GithubRunner
 			for (const machine of await store.githubRunnerMachines.list({ accountId })) {
 				await store.githubRunnerMachines.delete(machine.id);
 			}
-			for (const job of await store.githubRunnerJobs.list({ accountId })) await store.githubRunnerJobs.delete(job.id);
+			while ((await store.deleteGithubRunnerJobs({ accountId }, 500)) >= 500) {}
 		},
 	};
 }

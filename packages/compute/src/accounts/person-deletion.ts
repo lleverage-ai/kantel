@@ -38,8 +38,16 @@ export function createPersonDeletion(options: PersonDeletionOptions): PersonDele
 		// is all there will be. Their record stays, with nothing of theirs but their ID, so no sign-in makes them afresh.
 		await retireUser(job);
 		const memberships = await store.members.list({ userId });
-		const named: { accountId: string; account: StoredAccount | undefined }[] = [];
-		for (const { accountId } of memberships) named.push({ accountId, account: await store.accounts.get(accountId) });
+		const accountIds = [...new Set(memberships.map(({ accountId }) => accountId))];
+		const accounts = new Map<string, StoredAccount>(
+			accountIds.length === 0
+				? []
+				: (await store.accounts.list(undefined, { id: accountIds })).map((account) => [account.id, account]),
+		);
+		const named: { accountId: string; account: StoredAccount | undefined }[] = memberships.map(({ accountId }) => ({
+			accountId,
+			account: accounts.get(accountId),
+		}));
 		const personal = personalAccountsOf(job, named);
 
 		// No host joins with a token of theirs before the accounts' hosts are revoked below.

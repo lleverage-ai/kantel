@@ -20,13 +20,16 @@ func TestInfoSaysABaseIsOutdatedAndWhatMovesItOn(t *testing.T) {
 		fields map[string]any
 		want   string
 	}{
-		"security":      {map[string]any{"image": "ubuntu-26.04", "base": base(map[string]any{"security": true})}, "ubuntu-26.04 (base outdated, with security fixes waiting: kantel restart sbx_test1 --latest --yes moves it on, ending its programs)"},
-		"outdated":      {map[string]any{"image": "ubuntu-26.04", "base": base(nil)}, "ubuntu-26.04 (base outdated: kantel restart sbx_test1 --latest --yes moves it on, ending its programs)"},
-		"no image name": {map[string]any{"base": base(nil)}, "host (base outdated: kantel restart sbx_test1 --latest --yes moves it on, ending its programs)"},
-		"paused":        {map[string]any{"image": "ubuntu-26.04", "state": "paused", "base": base(nil)}, "ubuntu-26.04 (base outdated)"},
-		"host away":     {map[string]any{"image": "ubuntu-26.04", "hostReachable": false, "base": base(nil)}, "ubuntu-26.04 (base outdated)"},
-		"current":       {map[string]any{"image": "ubuntu-26.04", "base": base(map[string]any{"outdated": false})}, "ubuntu-26.04"},
-		"not known":     {map[string]any{"image": "ubuntu-26.04"}, "ubuntu-26.04"},
+		"security":           {map[string]any{"image": "ubuntu-26.04", "base": base(map[string]any{"security": true})}, "ubuntu-26.04 (base outdated, with security fixes waiting: kantel restart sbx_test1 --latest --yes moves it on, ending its programs)"},
+		"outdated":           {map[string]any{"image": "ubuntu-26.04", "base": base(nil)}, "ubuntu-26.04 (base outdated: kantel restart sbx_test1 --latest --yes moves it on, ending its programs)"},
+		"in error":           {map[string]any{"state": "error", "base": base(nil)}, "host (base outdated: kantel restart sbx_test1 --latest --yes moves it on, ending its programs)"},
+		"its host hasn't it": {map[string]any{"state": "error", "nextStep": "wait", "base": base(nil)}, "host (base outdated)"},
+		"only deleted":       {map[string]any{"state": "error", "nextStep": "delete", "base": base(nil)}, "host (base outdated)"},
+		"no image name":      {map[string]any{"base": base(nil)}, "host (base outdated: kantel restart sbx_test1 --latest --yes moves it on, ending its programs)"},
+		"paused":             {map[string]any{"image": "ubuntu-26.04", "state": "paused", "base": base(nil)}, "ubuntu-26.04 (base outdated)"},
+		"host away":          {map[string]any{"image": "ubuntu-26.04", "hostReachable": false, "base": base(nil)}, "ubuntu-26.04 (base outdated)"},
+		"current":            {map[string]any{"image": "ubuntu-26.04", "base": base(map[string]any{"outdated": false})}, "ubuntu-26.04"},
+		"not known":          {map[string]any{"image": "ubuntu-26.04"}, "ubuntu-26.04"},
 	} {
 		r := run(t, []string{"info", "sbx_test1"}, opts{routes: routes{"GET /v1/sandboxes/sbx_test1": func(call) any { return sandbox(c.fields) }}})
 		got := ""

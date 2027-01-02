@@ -6,12 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
+	"github.com/lleverage-ai/kantel/apps/host/internal/fsutil"
 	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
@@ -355,9 +354,9 @@ func copyQuietDisk(disk, dst string, tries int, barrier func() error) error {
 	for try := 1; ; try++ {
 		watch, werr := watchDisk(disk)
 		if werr != nil {
-			if out, err := exec.Command("cp", "--reflink=always", disk, dst).CombinedOutput(); err != nil {
+			if err := fsutil.Reflink(disk, dst); err != nil {
 				_ = os.Remove(dst)
-				return fmt.Errorf("can't watch the disk for writes during its copy (%v), and can't clone it (%s): no copy of it can be shown whole", werr, strings.TrimSpace(string(out)))
+				return fmt.Errorf("can't watch the disk for writes during its copy (%v), and can't clone it (%v): no copy of it can be shown whole", werr, err)
 			}
 			return nil
 		}

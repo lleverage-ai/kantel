@@ -1,9 +1,11 @@
 // What went wrong with a sandbox, under its row in the list.
 
+import type { ReactNode } from "react";
 import { Button } from "../../primitives/button.tsx";
-import { PlusIcon } from "../../primitives/icons.tsx";
+import { ForkIcon, PlusIcon } from "../../primitives/icons.tsx";
 import { PlayIcon, ReconnectIcon } from "../../primitives/lucide.tsx";
 import type { Sandbox } from "../compute-model.ts";
+import { type ForkCalls, forkIsLeft, forkSandbox, useForking } from "./sandbox-fork.ts";
 
 /** What lost a sandbox, and what it cost. */
 export const lostText = (sandbox: Pick<Sandbox, "error">): string =>
@@ -19,13 +21,41 @@ export function failureOf(
 	return sandbox.state === "running" && sandbox.hostUnreachable !== true ? sandbox.unresponsive : undefined;
 }
 
-/** What went wrong, whole, with what to do about it beside it: Resume or Recover (`sandboxStep`), or New like this. */
+/** Forks a sandbox its host no longer has from its newest snapshot (`forkIsLeft`), which starts without it. */
+export function ForkFromSnapshot({
+	sandbox,
+	calls,
+	icon,
+}: {
+	sandbox: Sandbox;
+	calls: ForkCalls;
+	/** Beside its label in a row; none in a notice, which lines its button up by the label. */
+	icon?: ReactNode;
+}) {
+	const forking = useForking(sandbox.id);
+	return (
+		<Button
+			size="xs"
+			busy={forking}
+			icon={icon}
+			aria-label={`Fork ${sandbox.name} from its snapshot`}
+			onClick={() => forkSandbox(calls, sandbox)}
+		>
+			Fork from snapshot
+		</Button>
+	);
+}
+
+/**
+ * What went wrong, whole, with what to do about it beside it: Resume or Recover (`sandboxStep`), a fork of its snapshot, or
+ * New like this.
+ */
 export function Failure({
 	sandbox,
 	text,
 	step,
 	act,
-	onLike,
+	calls,
 	busy,
 	className = "",
 }: {
@@ -34,12 +64,13 @@ export function Failure({
 	/** Absent, nothing gets it running now. */
 	step: "resume" | "recover" | undefined;
 	act: (step: "resume" | "recover") => void;
-	/** Opens New sandbox set as this one was: offered for one lost, which nothing gets running again. */
-	onLike: ((sandbox: Sandbox) => void) | undefined;
+	/** Its fork's, and New sandbox set as this one was: offered for one lost, which nothing gets running again. */
+	calls: ForkCalls & { readonly onLike?: ((sandbox: Sandbox) => void) | undefined };
 	/** The call on its way, if any. */
 	busy: string | undefined;
 	className?: string;
 }) {
+	const { onLike } = calls;
 	const label = step === "resume" ? "Resume" : "Recover";
 	return (
 		<div className={`flex min-w-0 items-center gap-x-3 gap-y-2 text-sm text-status-error ${className}`}>
@@ -55,6 +86,7 @@ export function Failure({
 					{label}
 				</Button>
 			)}
+			{forkIsLeft(sandbox) ? <ForkFromSnapshot sandbox={sandbox} calls={calls} icon={<ForkIcon size="sm" />} /> : null}
 			{sandbox.state !== "lost" || onLike === undefined ? null : (
 				<Button
 					size="xs"

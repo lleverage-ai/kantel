@@ -34,6 +34,8 @@ func TestACommandOnASandboxInErrorSaysTheNextStep(t *testing.T) {
 	contains(t, "older", refusal(map[string]any{}), "Resume it with: kantel resume sbx_1\n")
 	contains(t, "resume", refusal(map[string]any{"nextStep": "resume"}), "kantel recover sbx_1")
 	eq(t, "delete", refusal(map[string]any{"nextStep": "delete"}), "It can't be started again. Delete it with: kantel delete sbx_1 --yes")
+	eq(t, "wait", refusal(map[string]any{"nextStep": "wait"}), "It can't start until its host has it again. If it has a snapshot, a new one starts from that with: kantel fork sbx_1")
+	eq(t, "one from a later Kantel", refusal(map[string]any{"nextStep": "dance", "hint": "Dance with it"}), "Dance with it")
 }
 
 func TestForkOffersToResumeOnlyTheCopiesThatCanBe(t *testing.T) {
@@ -84,6 +86,11 @@ func TestMCPSaysWhatToDoAboutASandboxThatIsntWorking(t *testing.T) {
 	}
 	fields = map[string]any{"state": "error", "reason": "It broke", "hostReachable": false}
 	fields["nextStep"] = "delete"
+	fields["nextStep"], fields["hostReachable"] = "wait", true
+	waits := resultOf(t, f.handle(t, toolCall(1, "sandbox_get", map[string]any{"sandboxId": "sbx_mcp1"}), nil)).text
+	contains(t, "its host hasn't it", waits, "It can't start until its host has it again")
+	notContains(t, "its host hasn't it", waits, "sandbox_resume")
+	fields["nextStep"], fields["hostReachable"] = "delete", false
 	contains(t, "its host revoked", resultOf(t, f.handle(t, toolCall(1, "sandbox_get", map[string]any{"sandboxId": "sbx_mcp1"}), nil)).text, "delete it with sandbox_delete")
 	delete(fields, "nextStep")
 	notContains(t, "its host away", resultOf(t, f.handle(t, toolCall(1, "sandbox_get", map[string]any{"sandboxId": "sbx_mcp1"}), nil)).text, "sandbox_resume")
@@ -118,6 +125,8 @@ func TestSaysWhatToTypeNextForASandboxThatIsntWorking(t *testing.T) {
 		"never ran":                       {map[string]any{"state": "error", "usage": map[string]any{"runningSeconds": 0}}, "  Try again:  kantel resume sbx_test1\n  Delete:     kantel delete sbx_test1 --yes\n"},
 		"no room":                         {map[string]any{"state": "error", "placementReason": "insufficient_capacity"}, "  " + placementSteps[api.PlacementReasonInsufficientCapacity].person + "\n" + resume},
 		"only deleted":                    {map[string]any{"state": "error", "nextStep": "delete"}, "  sbx_test1 can't be started again.\n  Delete:  kantel delete sbx_test1 --yes\n"},
+		"its host hasn't it":              {map[string]any{"state": "error", "nextStep": "wait"}, "  sbx_test1 can't start until its host has it again.\n"},
+		"nor has, but for its snapshot":   {map[string]any{"state": "error", "nextStep": "wait", "latestSnapshotId": "snp_1"}, "  sbx_test1 can't start until its host has it again.\n  Fork its snapshot:  kantel fork sbx_test1\n"},
 		"lost":                            {map[string]any{"state": "lost", "hostReachable": false}, "  sbx_test1 can't be started again.\n  Delete:  kantel delete sbx_test1 --yes\n"},
 		"not answering":                   {map[string]any{"health": "unresponsive"}, "  sbx_test1 isn't answering: a recovery restarts it on its disk, ending its programs.\n  Recover:  kantel recover sbx_test1\n"},
 		"its host is away":                {map[string]any{"state": "error", "hostReachable": false}, "  Its host isn't connected: try again once it is.\n"},

@@ -118,6 +118,21 @@ export class FilesRefusedError extends Error {
 	override readonly name = "FilesRefusedError";
 }
 
+/** There is a file where one was to be put, and nobody has said to replace it. */
+export class FileThereError extends Error {
+	override readonly name = "FileThereError";
+}
+
+/** How a file is put in a sandbox. */
+export interface FileUpload {
+	/** Replace a file that is there. Without it, one that is there is left, and `FileThereError` says so. */
+	readonly replace: boolean;
+	/** How many of its bytes have gone, as they go. */
+	readonly onSent: (bytes: number) => void;
+	/** Lets go of it: what was there stays, unless it had all arrived. */
+	readonly signal: AbortSignal;
+}
+
 /** How a running sandbox is saved. */
 export interface SaveSnapshotOptions {
 	/**

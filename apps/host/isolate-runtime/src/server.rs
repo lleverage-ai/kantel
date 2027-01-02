@@ -637,8 +637,9 @@ pub async fn prepare(id: &str, body: &Value) -> Result<Prepared, (StatusCode, St
 
 /// True once the pools are full and start-up work is done, so W3 can take the template snapshot (it waits for this).
 fn is_warm(app: &App) -> bool {
-    let idle = app.pool.lock().unwrap().len();
-    idle >= app.want.load(Ordering::Relaxed)
+    let pool = app.pool.lock().unwrap();
+    pool.len() >= app.want.load(Ordering::Relaxed)
+        && pool.iter().all(|h| h.is_ready())
         && PY_READY.load(Ordering::Relaxed) >= engine().cfg.python_pool
 }
 
@@ -732,6 +733,7 @@ mod tests {
                 tx: tokio::sync::mpsc::unbounded_channel().0,
                 mem_mib: DEFAULT_MEMORY_MIB,
                 sandbox_id: Arc::from(id),
+                ready: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             }),
             last_used: Instant::now(),
             inflight: Arc::new(AtomicUsize::new(0)),
