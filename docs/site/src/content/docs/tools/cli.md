@@ -364,7 +364,7 @@ For each coding agent it finds on this computer, it writes Kantel's block into `
 kantel key create coding-agent --preset agent --expires-days 30
 ```
 
-To do it by hand, `kantel agent show` prints each agent's setup. See [Use from your coding agent](/coding-agents/).
+To do it by hand, `kantel agent show` prints each agent's setup. See [Set up an agent by hand](/coding-agents-by-hand/).
 
 ## Output for scripts
 

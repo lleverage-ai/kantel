@@ -74,7 +74,7 @@ Most MCP clients take a JSON entry like this one. For Cursor it goes in `.cursor
 
 If your client has a tool timeout, make it at least 660 seconds.
 
-pi doesn't take MCP servers. It uses the `kantel` command through its shell instead: see [Use from your coding agent](/coding-agents/#pi-and-the-kantel-command).
+pi doesn't take MCP servers. It uses the `kantel` command through its shell instead: see [Use from your coding agent](/coding-agents/).
 
 ## Tools
 
