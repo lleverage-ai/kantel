@@ -20,7 +20,7 @@
 # (kantel-isolate-cargo) and the build, the V8 library with it, in KANTEL_ISOLATE_TARGET (default
 # apps/host/dist/.isolate-target).
 #
-# V8: by default rusty_v8's build script downloads its prebuilt library. KANTEL_V8_SANDBOX=1 links Kantel's build of
+# V8: by default rusty_v8's build script downloads its prebuilt library. KANTEL_V8_SANDBOX=1, as release.sh sets, links Kantel's build of
 # V8 with its sandbox on instead (amd64 or arm64), fetched and checked against the SHA-256s pinned in the crate's
 # v8/fetch-v8-sandbox.sh (or the RUSTY_V8_ARCHIVE given, checked as below), with the patched deno_core and serde_v8
 # (v8/sandbox-crate.sh) and the crate's v8-sandbox feature. RUSTY_V8_ARCHIVE (a path or URL to a librusty_v8 .a or .a.gz) picks any other, checked
