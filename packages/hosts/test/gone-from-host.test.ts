@@ -45,8 +45,17 @@ async function setup(...features: readonly string[]) {
 			},
 		},
 	};
+	const hosts = createMemoryHostStore();
+	/** What a hello waits for before anything is made of it. */
+	const hellos: { wait?: Promise<void> } = {};
 	const service = createHostsService({
-		store: createMemoryHostStore(),
+		store: {
+			...hosts,
+			async updateHost(...args) {
+				await hellos.wait;
+				return hosts.updateHost(...args);
+			},
+		},
 		publicUrl: "https://kantel.test",
 		log: () => undefined,
 	});
@@ -117,6 +126,7 @@ async function setup(...features: readonly string[]) {
 		root,
 		host,
 		failing,
+		hellos,
 		connectsWith,
 		beats,
 		id: sandbox.id,
@@ -360,6 +370,25 @@ describe("a sandbox its host no longer has", () => {
 		await earlier;
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		reports.mockImplementation(real);
+		expect((await now()).state).toBe("running");
+		beats();
+		await vi.waitFor(async () => expect(await now()).toMatchObject({ state: "error", reason: GONE_FROM_HOST_REASON }));
+	});
+
+	it("is said again by the later of two hellos, though the earlier one is only then looked at", async () => {
+		const { host, hellos, failing, connectsWith, beats, now } = await setup();
+		let go: () => void = () => undefined;
+		hellos.wait = new Promise((resolve) => {
+			go = resolve;
+		});
+		host.connect([]);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		hellos.wait = undefined;
+		failing.writes = 1;
+		await connectsWith();
+		expect(failing.writes).toBe(0);
+		go();
+		await new Promise((resolve) => setTimeout(resolve, 20));
 		expect((await now()).state).toBe("running");
 		beats();
 		await vi.waitFor(async () => expect(await now()).toMatchObject({ state: "error", reason: GONE_FROM_HOST_REASON }));
