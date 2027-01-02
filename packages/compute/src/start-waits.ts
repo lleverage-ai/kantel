@@ -4,7 +4,7 @@
  * queued on it here), and every `pollMs` besides, for a start that nothing here hears of.
  *
  * It says only what the sandbox has become. Who may use it, whether its host can be reached and what to answer are its
- * caller's to decide (`sandbox-access.ts`), each time it is told.
+ * caller's to decide (`sandbox-ready.ts`), each time it is told.
  */
 import type { LiveFeed } from "./live.ts";
 import { delay } from "./not-running.ts";

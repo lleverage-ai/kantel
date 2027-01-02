@@ -67,7 +67,7 @@ export interface CopyStorage {
 }
 
 export interface IndexCopier {
-	/** Begins a copy, if there is room and none was stopped before; answers whether it did. */
+	/** Begins a copy, if there is room, none was stopped before and nothing is left of one; answers whether it did. */
 	begin(): boolean;
 	/** Goes on, in the background, with one that was begun; answers whether there is one. */
 	goOn(): boolean;
@@ -288,13 +288,17 @@ export function createIndexCopier(
 		begin() {
 			const size = sql.databaseSize;
 			const stopped = kv.get(STOPPED_KEY);
-			if (options.off || stopped !== undefined || size * ROOM_FOR > OBJECT_STORAGE_LIMIT * FULL) {
+			// An old table it gave up emptying is in the way: the next copy's would need its name.
+			const left = state() !== undefined;
+			if (options.off || stopped !== undefined || left || size * ROOM_FOR > OBJECT_STORAGE_LIMIT * FULL) {
 				if (!saidWaiting) {
 					const why = options.off
 						? "it is switched off"
-						: stopped === undefined
-							? "there is no room"
-							: "it was stopped";
+						: stopped !== undefined
+							? "it was stopped"
+							: left
+								? `${OLD} is still to be emptied`
+								: "there is no room";
 					console.warn(
 						`kantel: the compute store isn't copied to its new indexes: ${why}`,
 						JSON.stringify({ bytes: size, stopped }),
