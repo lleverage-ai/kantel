@@ -74,6 +74,7 @@ function listKeeping(
 	readList: () => void,
 	changes: ChangeCounter,
 	show: (id: string, box: Sandbox | null) => void,
+	listSize: () => number,
 ) {
 	const change = (box: Sandbox | null, id: string, asked?: number) => {
 		const taken = changeTaken(changes, id, asked);
@@ -88,6 +89,7 @@ function listKeeping(
 			change(box.deleted === true ? null : box, id, asked);
 		},
 		gone: (id) => change(null, id),
+		listSize,
 	});
 	return { keeper, change, asked: (id: string) => changes.ask(id) };
 }
@@ -177,7 +179,7 @@ export function useSandboxes(
 	);
 	const changes = useRef(new ChangeCounter()).current;
 	const { keeper, change, asked } = useMemo(
-		() => listKeeping(source, reload, changes, show),
+		() => listKeeping(source, reload, changes, show, () => drawn.current.length),
 		[source, reload, changes, show],
 	);
 	// One that changed elsewhere (the CLI, the API, an auto-stop, its host going or coming back) is read again by itself,

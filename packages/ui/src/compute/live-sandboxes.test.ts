@@ -15,7 +15,9 @@ import {
 	lastSandboxes,
 	localLeft,
 	READ_AGAIN_MS,
+	READ_AT_ONCE,
 	READ_EACH,
+	READ_EACH_MIN,
 	readOnTimer,
 	WATCH_SETTLE_MS,
 } from "./live-sandboxes.ts";
@@ -246,15 +248,33 @@ describe("readOnTimer", () => {
 
 describe("ListKeeper", () => {
 	/** A list whose reads the test ends. */
-	function list() {
+	function list(listSize?: () => number) {
 		const ends: { id: string; end: (error?: Error) => void }[] = [];
+		let inFlight = 0;
+		let peakInFlight = 0;
 		const readList = vi.fn();
 		const gone = vi.fn();
-		const read = (id: string) =>
-			new Promise<void>((resolve, reject) => {
-				ends.push({ id, end: (error) => (error === undefined ? resolve() : reject(error)) });
+		const read = (id: string) => {
+			inFlight += 1;
+			peakInFlight = Math.max(peakInFlight, inFlight);
+			return new Promise<void>((resolve, reject) => {
+				ends.push({
+					id,
+					end: (error) => {
+						inFlight -= 1;
+						if (error === undefined) resolve();
+						else reject(error);
+					},
+				});
 			});
-		return { keeper: new ListKeeper({ readList, read, gone }), readList, gone, ends };
+		};
+		return {
+			keeper: new ListKeeper({ readList, read, gone, ...(listSize === undefined ? {} : { listSize }) }),
+			readList,
+			gone,
+			ends,
+			peakInFlight: () => peakInFlight,
+		};
 	}
 	const settle = () => vi.advanceTimersByTimeAsync(0);
 	const refusal = (status: number) => Object.assign(new Error("refused"), { status });
@@ -325,6 +345,65 @@ describe("ListKeeper", () => {
 		await vi.advanceTimersByTimeAsync(READ_AGAIN_MS * 3);
 		expect(ends).toHaveLength(2);
 		expect(readList).not.toHaveBeenCalled();
+	});
+
+	it("reads a medium burst up to READ_EACH at bounded concurrency, and applies deletes with no request", async () => {
+		const { keeper, readList, gone, ends, peakInFlight } = list(() => 5_000);
+		// 500 deletes apply immediately without reading the list or any sandbox.
+		const deletes = new Map(Array.from({ length: 500 }, (_, at) => [`gone_${at}`, true] as const));
+		keeper.changed(deletes);
+		expect(gone).toHaveBeenCalledTimes(500);
+		expect(readList).not.toHaveBeenCalled();
+		expect(ends).toHaveLength(0);
+
+		// A burst of 50 updates on a 5,000-sandbox list reads individually, capped at READ_AT_ONCE in flight.
+		const burst = changed(...Array.from({ length: READ_EACH }, (_, at) => `sbx_${at}`));
+		keeper.changed(burst);
+		expect(readList).not.toHaveBeenCalled();
+		expect(ends).toHaveLength(READ_AT_ONCE);
+		expect(peakInFlight()).toBe(READ_AT_ONCE);
+
+		let done = 0;
+		while (done < ends.length) {
+			ends[done]?.end();
+			done += 1;
+			await settle();
+		}
+		expect(ends).toHaveLength(READ_EACH);
+		expect(peakInFlight()).toBe(READ_AT_ONCE);
+		expect(readList).not.toHaveBeenCalled();
+	});
+
+	it("scales the individual-read threshold to the list size so a one-page account reloads in one request", () => {
+		const { keeper, readList, ends } = list(() => 200);
+		keeper.changed(changed(...Array.from({ length: READ_EACH_MIN + 1 }, (_, at) => `sbx_${at}`)));
+		expect(readList).toHaveBeenCalledTimes(1);
+		expect(ends).toHaveLength(0);
+	});
+
+	it("stops starting queued reads once the page is left or a reconnect/large burst queues a list reload", async () => {
+		const { keeper, readList, ends } = list(() => 5_000);
+		keeper.changed(changed(...Array.from({ length: 20 }, (_, at) => `sbx_${at}`)));
+		expect(ends).toHaveLength(READ_AT_ONCE);
+		// Reconnection arrives mid-burst: drain the 6 in-flight reads without starting the remaining 14, then read the list.
+		keeper.changed();
+		for (let at = 0; at < READ_AT_ONCE; at += 1) ends[at]?.end(at === 0 ? refusal(502) : undefined);
+		await settle();
+		expect(ends).toHaveLength(READ_AT_ONCE);
+		expect(readList).toHaveBeenCalledTimes(1);
+
+		// Earlier 502 was covered by readList(), so no stale retry fires later.
+		keeper.reading(false);
+		await vi.advanceTimersByTimeAsync(READ_AGAIN_MS * 2);
+		expect(ends).toHaveLength(READ_AT_ONCE);
+
+		// Leaving the page mid-burst also stops starting queued reads.
+		keeper.changed(changed(...Array.from({ length: 20 }, (_, at) => `other_${at}`)));
+		expect(ends).toHaveLength(READ_AT_ONCE * 2);
+		keeper.reading(true);
+		for (let at = READ_AT_ONCE; at < READ_AT_ONCE * 2; at += 1) ends[at]?.end();
+		await settle();
+		expect(ends).toHaveLength(READ_AT_ONCE * 2);
 	});
 });
 
