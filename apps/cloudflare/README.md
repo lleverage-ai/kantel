@@ -218,6 +218,25 @@ pnpm exec wrangler secret put KANTEL_RELEASE_CHECK_TOKEN --name harbour
 Unset, the endpoint refuses every call (403), the workflow step warns, and the release is still read within the
 hour. A super-admin's Check for updates on the Hosts page needs no token.
 
+### New indexes on a large store
+
+SQLite builds an index in one go, and nothing else is answered meanwhile. So when a version adds indexes, a compute store
+over 128 MiB gets them in a copy instead (`src/index-copy.ts`), in the background from the stack object's alarm: a second
+table with every index, filled in parts of about 150 ms while triggers repeat each write on it, compared with the first,
+then swapped for it in one transaction. The old table is then emptied in parts and dropped. It needs room for the store
+twice over (it isn't begun in one over about 4 GiB), and goes on by itself after an eviction or a deploy.
+
+- The log says when it began, how far it is about every 30 seconds, and when it `copied`, `swapped` and `emptied` the
+  store. `kantel: stopped copying the compute store` comes with why: the store is then as it was before the copy.
+- To stop it, set the Worker secret `KANTEL_INDEX_COPY` to `off`, which needs no deploy:
+  `pnpm exec wrangler secret put KANTEL_INDEX_COPY --name harbour`. Before the swap, the copy is given up. After it, the
+  old table waits to be emptied. Delete the secret to go on, or to begin again, also after a copy that stopped itself (the
+  secret must have been `off` while the alarm ran once).
+- A rollback at any point is safe: the version before keeps writing through the triggers until this one is back.
+- An index can't be renamed, so after a copy the store's have a number after their names, and the empty table
+  `compute_api_records_index_names` holds the plain ones, by which every version tells what is built. Never drop it: the
+  next start would build the unique indexes again over the whole store.
+
 ### Exposed ports
 
 With `KANTEL_COMPUTE_PORTS_DOMAIN` set (the repository variable; `kantel.run` for Kantel's own), the deploy routes
