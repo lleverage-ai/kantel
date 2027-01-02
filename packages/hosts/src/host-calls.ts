@@ -16,7 +16,7 @@
  */
 import { HostCallError } from "./host-call-error.ts";
 import type { HostHub } from "./hub.ts";
-import { type CallOptions, UNKNOWN_OPERATION } from "./hub-calls.ts";
+import { beforeSend, type CallOptions, UNKNOWN_OPERATION } from "./hub-calls.ts";
 import { OPEN_TIMEOUT_MS, type OpenedFile, type OpenOptions, type PortSink, type PortStream } from "./hub-streams.ts";
 import {
 	FILE_STREAM_FRAME_MAX_BYTES,
@@ -141,6 +141,11 @@ export interface HostCallOptions extends CallOptions {
 	 * host's hello called lost). False: it is no longer wanted, and is asked again only for what became of it.
 	 */
 	readonly onAskAgain?: () => Promise<boolean>;
+	/**
+	 * Right before each send, which it refuses by throwing: `waited` where the host may have said hello since the call was
+	 * made, as what its caller read before then may no longer hold.
+	 */
+	readonly onSend?: (waited: boolean) => Promise<void>;
 	/** Sent now or never, and never asked again: a call that must not reach its host once its caller has let go of it. */
 	readonly once?: true;
 }
@@ -329,9 +334,12 @@ export function createReliableHub(
 		hostId: string,
 		method: string,
 		params: unknown,
-		{ onAskAgain, once, ...callOptions }: HostCallOptions = {},
+		{ onAskAgain, onSend, once, ...callOptions }: HostCallOptions = {},
 	): Promise<T> => {
-		if (waitMs <= 0 || once === true) return hub.call<T>(hostId, method, params, callOptions);
+		if (waitMs <= 0 || once === true) {
+			if (onSend !== undefined) await beforeSend(onSend(false), callOptions.signal);
+			return hub.call<T>(hostId, method, params, callOptions);
+		}
 		const replay = replayOf(method);
 		const operationId = replay === "operation" ? `op_${crypto.randomUUID()}` : undefined;
 		const named = (params ?? {}) as Params;
@@ -344,8 +352,10 @@ export function createReliableHub(
 		/** The first send that went unanswered: what the call fails with if nothing better is learnt of it. */
 		let lost: HostCallError | undefined;
 		let run: string | undefined;
+		let waited = false;
 		try {
 			if (!hub.connected(hostId)) {
+				waited = true;
 				// Not back: the hub says why, not connected or aborted.
 				await reached(hostId, signal, limit);
 			}
@@ -355,6 +365,12 @@ export function createReliableHub(
 					const wanted = onAskAgain === undefined ? true : await within(onAskAgain(), deadline, signal);
 					if (wanted === undefined || (!wanted && run === undefined)) throw lost;
 				}
+				if (onSend !== undefined) {
+					await beforeSend(onSend(waited), signal).catch((error: unknown) => {
+						throw lost ?? (signal.aborted ? ends.over(false) : error);
+					});
+				}
+				waited = true;
 				const left = deadline - Date.now();
 				if (left <= 0 || signal.aborted) throw lost ?? ends.over(false);
 				try {

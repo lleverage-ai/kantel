@@ -204,6 +204,12 @@ export type StoredSandbox = Omit<
 	 */
 	readonly strandedOn?: readonly string[];
 	/**
+	 * Why it is in `error`, where that decides what can be done about it (`error-causes.ts`), written with the `reason` it
+	 * is worded as. Kept while it is stopped from there, as a stop that fails leaves it so still; cleared by any other
+	 * change of its state. Absent: any other `error`, or one from before it was kept (`errorCauseOf`).
+	 */
+	readonly errorCause?: "host_revoked" | "gone_from_host";
+	/**
 	 * The host's clock (ms) when it set the guest-agent health last taken (`ComputeService.reportHealth`): a report that
 	 * says an earlier or the same time is older than what is here, and is dropped.
 	 */
@@ -504,7 +510,7 @@ export type ListedSandbox = Omit<StoredSandbox, (typeof UNLISTED_SANDBOX_FIELDS)
 export type SandboxRuns = Pick<StoredSandbox, "id" | "type" | "state" | "runs" | "resources" | "shape" | "size">;
 
 /**
- * What of a sandbox its readings are answered from, and who may see them and which host is heard of it (`isServedBy`,
+ * What of a sandbox its readings are answered from, and who may see them and which host is heard of it (`isHeardOf`,
  * `isHeardOfSigning`, `signedBefore`) decided by (`ComputeStore.sandboxesRead`).
  */
 export type ReadSandbox = Pick<

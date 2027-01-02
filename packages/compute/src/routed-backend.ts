@@ -38,8 +38,11 @@ type Whole<T> = Exclude<keyof SandboxBackend, keyof T> extends never ? T : never
 export interface RoutedBackendOptions {
 	readonly primary: SandboxBackend;
 	readonly fallback: SandboxBackend;
-	/** The host `primary` placed the sandbox on, or none where it doesn't hold it. */
-	hostOf(sandboxId: string): Promise<string | undefined>;
+	/**
+	 * The host `primary` placed the sandbox on, or none where it doesn't hold it; `gone` where that host said it has nothing
+	 * of it, which is `primary`'s still, for it to refuse or delete.
+	 */
+	hostOf(sandboxId: string): Promise<{ readonly hostId: string; readonly gone?: boolean } | undefined>;
 	/**
 	 * Whether `fallback` holds a sandbox `primary` doesn't (its placement there is recorded). Absent, it is taken to hold
 	 * every such sandbox. One `fallback` has just made here is taken as held before then, so the calls of its boot (its
@@ -74,10 +77,13 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 	const made = (backend: SandboxBackend, sandboxIds: readonly string[]) => {
 		if (backend === fallback && fallbackHolds !== undefined) for (const id of sandboxIds) madeOnFallback.add(id);
 	};
-	/** The backend that holds the sandbox, with the host `primary` has it on, refused when neither does. */
+	/**
+	 * The backend that holds the sandbox, refused when neither does, with the host `primary` has it on: where that host says
+	 * it has, as a call that names its host isn't checked for that again.
+	 */
 	const held = async (sandboxId: string): Promise<{ readonly backend: SandboxBackend; readonly hostId?: string }> => {
-		const hostId = await options.hostOf(sandboxId);
-		if (hostId !== undefined) return { backend: primary, hostId };
+		const placed = await options.hostOf(sandboxId);
+		if (placed !== undefined) return { backend: primary, ...(placed.gone === true ? {} : { hostId: placed.hostId }) };
 		if (fallbackHolds === undefined) return { backend: fallback };
 		if (await fallbackHolds(sandboxId)) {
 			madeOnFallback.delete(sandboxId);

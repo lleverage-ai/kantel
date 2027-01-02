@@ -60,6 +60,7 @@ import {
 import { createSqlComputeStore, migrateComputeStore } from "@kantel/compute/sql";
 import { createStubBackend, STUB_HOST_ID } from "@kantel/compute/stub";
 import { type Authenticator, type IdentityDirectory, systemContext } from "@kantel/contracts";
+import { hostOfPlacement } from "@kantel/hosts/backend";
 import { joinCompute } from "@kantel/hosts/join-compute";
 import { hashSessionToken, isSessionToken } from "@kantel/identity/otp";
 import type { SqlDriver } from "@kantel/sql";
@@ -235,7 +236,7 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 				: createRoutedBackend({
 						primary: own.backend,
 						fallback: stub,
-						hostOf: async (sandboxId) => (await own.service.sandboxes.placement(sandboxId))?.hostId,
+						hostOf: async (sandboxId) => hostOfPlacement(await own.service.sandboxes.placement(sandboxId)),
 						// The stub's are those it placed. One no host holds and the stub never placed (its create on an account's
 						// host failed) isn't revived on the stub: it is made again where its create would put it, and its delete
 						// goes to the account's hosts, which settle it by the host its record names.

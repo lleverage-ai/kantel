@@ -52,6 +52,7 @@ export function joinCompute(
 		reportHealth: (...report) => service.reportHealth(...report),
 		reportExit: (...report) => service.reportExit(...report),
 		reportGone: (...report) => service.reportGone(...report),
+		reportBack: (...report) => service.reportBack(...report),
 		sandboxLost: (...report) => service.reportSandboxLost(...report),
 		recordUsage(hostId, usage, how) {
 			if (usage.sandboxes.length > 0) onUsage?.();

@@ -1,4 +1,5 @@
 /** What is asked of a placed sandbox on its host: any method, a port and a file as streams. */
+import { goneFromHost } from "@kantel/compute";
 import { KantelError } from "@kantel/contracts";
 import type { OnHost } from "./checked-calls.ts";
 import type { LinkedCompute } from "./compute-link.ts";
@@ -43,6 +44,15 @@ export function createSandboxCalls({
 			if (method.startsWith("host.")) throw new KantelError("forbidden", "Host methods aren't a sandbox's");
 			const { hostId: knownHostId, ...hubOptions } = callOptions ?? {};
 			const placement = knownHostId === undefined ? await placementOf(sandboxId) : undefined;
+			// A host that said it has nothing of it is sent nothing of it until it says otherwise, and is only asked whether it
+			// has. Whoever names the host has just read that it is there, but it may say so as the call waits for it to be back.
+			const refuseGone = ({ state }: { readonly state?: string } = {}) => {
+				if (state === "lost" && method !== HostMethods.get) throw goneFromHost();
+			};
+			refuseGone(placement);
+			const onSend = async (waited: boolean) => {
+				if (waited && method !== HostMethods.get) refuseGone(await store.getPlacement(sandboxId));
+			};
 			const hostId = knownHostId ?? placement!.hostId;
 			const extra = method === HostMethods.stop && !("snapshotId" in params) ? { snapshotId: shortId("snap") } : {};
 			const applied = async (
@@ -59,7 +69,7 @@ export function createSandboxCalls({
 			const unwritten = () => undefined;
 			let result: T;
 			try {
-				result = await onHost<T>(hostId, method, { ...params, ...extra, sandboxId }, hubOptions);
+				result = await onHost<T>(hostId, method, { ...params, ...extra, sandboxId }, { ...hubOptions, onSend });
 			} catch (error) {
 				// A stop that failed with its machine down holds no more on its host than one that didn't.
 				if (leftOnHost(error) !== undefined) await applied("stopped").catch(unwritten);

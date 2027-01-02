@@ -2,10 +2,10 @@
 import { KantelError } from "@kantel/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
-import { HOST_REVOKED_REASON } from "../src/hosts/host-admin.ts";
-import { GONE_FROM_HOST_REASON } from "../src/hosts/host-reports.ts";
+import { GONE_FROM_HOST_REASON, HOST_REVOKED_REASON, inErrorFor } from "../src/error-causes.ts";
+
 import { nextStepOf } from "../src/next-step.ts";
-import { sandboxNotRunning } from "../src/not-running.ts";
+import { portNotRunningText, sandboxNotRunning } from "../src/not-running.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
@@ -33,10 +33,19 @@ describe("a sandbox's next step", () => {
 		],
 		[
 			"one its host hasn't any more is resumed, as it can be once the host has it again",
-			{ state: "error", hostId: "h1", reason: GONE_FROM_HOST_REASON },
+			{ state: "error", hostId: "h1", ...inErrorFor("gone_from_host") },
 			"resume",
 		],
-		["one on a revoked host is deleted", { state: "error", hostId: "h1", reason: HOST_REVOKED_REASON }, "delete"],
+		[
+			"one on a revoked host is deleted, by its cause",
+			{ state: "error", hostId: "h1", errorCause: "host_revoked", reason: "the host didn't answer" },
+			"delete",
+		],
+		[
+			"or by its reason, kept before causes were",
+			{ state: "error", hostId: "h1", reason: HOST_REVOKED_REASON },
+			"delete",
+		],
 		[
 			"one whose delete isn't finished is deleted",
 			{ state: "error", hostId: "h1", deleteOwed: { at: 1, previousState: "running" } },
@@ -153,5 +162,16 @@ describe("a sandbox's next step", () => {
 		const refused = sandboxNotRunning({ id: "sbx_1", state: "error", reason: HOST_REVOKED_REASON }, "/v1");
 		expect(refused.message).toContain("it can only be deleted");
 		expect(refused.details).toMatchObject({ nextStep: "delete", hint: expect.stringContaining("kantel delete sbx_1") });
+	});
+
+	it("says that one its host no longer has is resumed only once its host has it again", () => {
+		const sandbox = { id: "sbx_1", name: "dev", ports: [], state: "error", ...inErrorFor("gone_from_host") } as const;
+		const refused = sandboxNotRunning(sandbox, "/v1");
+		expect(refused.message).toBe(`The sandbox is in error (${GONE_FROM_HOST_REASON})`);
+		expect(refused.details).toMatchObject({
+			nextStep: "resume",
+			hint: expect.stringMatching(/^Once its host has it again, resume it with kantel resume sbx_1 /),
+		});
+		expect(portNotRunningText(sandbox, "/v1")).toContain("/v1/sandboxes/sbx_1/resume) once its host has it again.");
 	});
 });

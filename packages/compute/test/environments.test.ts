@@ -748,11 +748,13 @@ describe("what is one sandbox's", () => {
 		expect(await given(STUB_HOST_ID, id)).toEqual(none);
 		release();
 		await service.idle();
+		placed = STUB_HOST_ID;
 		expect(await given("host_selected", id)).toEqual(none);
 		expect(await given(STUB_HOST_ID, id)).toEqual(all);
 
 		// Started again elsewhere: its record still names the host it stopped on.
 		await tom.stopSandbox(id, { wait: true });
+		placed = "host_selected";
 		release = hold();
 		await tom.startSandbox(id);
 		expect((await tom.getSandbox(id)).state).toBe("starting");

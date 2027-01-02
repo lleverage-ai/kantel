@@ -34,7 +34,7 @@ import { type HostHello, HostMethods, SANDBOX_MEMORY_KIND } from "./protocol.ts"
 import type { HostReleases } from "./releases.ts";
 import { createSandboxCalls } from "./sandbox-calls.ts";
 import { createSandboxDeletes } from "./sandbox-deletes.ts";
-import { createSandboxReports, type SandboxReports } from "./sandbox-reports.ts";
+import { createSandboxReports, type SandboxReports, type Words } from "./sandbox-reports.ts";
 import { sizeOn } from "./scheduler.ts";
 import type { HostStore, PlacementRecord } from "./store.ts";
 import { createTemplateBuilds, type TemplateBuilds } from "./template-builds.ts";
@@ -148,7 +148,10 @@ export interface HostsService
 		Upgrades &
 		Pick<Moves, "move" | "planMove" | "settleMove"> &
 		Pick<LeftCopies, "fence" | "placedOnHost"> & {
-			/** Any other method of a sandbox, on its host: stop, resume, exec, files, snapshots. */
+			/**
+			 * Any other method of a sandbox, on its host: stop, resume, exec, files, snapshots. `hostId` is that host where the
+			 * caller has just read it, and that it hasn't said the sandbox is gone: neither is read again, unless the call waits.
+			 */
 			call<T = unknown>(
 				sandboxId: string,
 				method: string,
@@ -244,8 +247,13 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	const compute: { link?: HostComputeLink } = {};
 	// Room given out on hosts that their reports don't count yet (`host-room.ts`).
 	const room = createHostRoom({ clock });
-	/** `heldStill`: whether the connection it came on is still the host's last. */
-	const hello = async (hostId: string, message: HostHello, heldStill: () => Promise<boolean>): Promise<void> => {
+	/** `heldStill`: whether the connection it came on is still the host's last. `unsaid`: what `reports.onHello` gave it. */
+	const hello = async (
+		hostId: string,
+		message: HostHello,
+		heldStill: () => Promise<boolean>,
+		unsaid: Words,
+	): Promise<void> => {
 		const host = await store.getHost(hostId);
 		if (host === undefined || host.revoked) throw new Error("This host is revoked");
 		const facts = parseHostFacts(message.facts);
@@ -273,7 +281,15 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		room.reported(hostId);
 		// Go marshals an empty list as null (kantel-host 0.1.0-dev on a host with no sandboxes).
 		const sandboxes = message.sandboxes ?? [];
-		const { held, leftovers } = await reports.reconcile(hostId, sandboxes, facts.value, reported, now, heldStill);
+		const { held, leftovers } = await reports.reconcile(
+			hostId,
+			sandboxes,
+			facts.value,
+			reported,
+			now,
+			heldStill,
+			unsaid,
+		);
 		snapshots.onHello(hostId, facts.value.features);
 		await copies.onHello(hostId, leftovers, held);
 		if (held.size > 0) {
@@ -295,9 +311,10 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			// takes calls here.
 			const link = linked(hostId);
 			const heldStill = stillHolds(hostId, link);
+			const unsaid = reports.onHello(hostId);
 			const claim = await link.claim;
 			try {
-				await hello(hostId, message, heldStill);
+				await hello(hostId, message, heldStill, unsaid);
 			} catch (error) {
 				// Its own: a later connection, which may be why it is refused, keeps the host.
 				cluster?.release(hostId, claim);
@@ -326,6 +343,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			room.reported(hostId);
 			welcomes.onHeartbeat(hostId);
 			snapshots.readSnapshots(hostId);
+			reports.onHeartbeat(hostId);
 			copies.onHeartbeat(hostId, receivedAt);
 			heartbeats.onHeartbeat(hostId, capacity, receivedAt);
 			holdings.recordHoldings(hostId, receivedAt, rawCapacity);

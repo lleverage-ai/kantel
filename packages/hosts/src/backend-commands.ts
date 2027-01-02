@@ -8,6 +8,7 @@ import {
 	DetachedWaitEnded,
 	type ExecRequest,
 	type ExecResult,
+	goneFromHost,
 	isDetachedWaitEnded,
 	type SandboxBackend,
 } from "@kantel/compute";
@@ -114,11 +115,13 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 		params: HostExecRef | HostExecOutputParams,
 		options?: BackendCallOptions,
 	): Promise<T> {
-		const asked = options?.hostId ?? (await placedOn(sandboxId));
+		const placed = options?.hostId === undefined ? await placedOn(sandboxId) : undefined;
+		if (placed?.gone === true) throw goneFromHost();
+		const asked = options?.hostId ?? placed?.hostId;
 		try {
 			return await call<T>(sandboxId, method, params, { ...options, hostId: asked });
 		} catch (error) {
-			if (isKantelError(error) && error.code === "not_found" && (await placedOn(sandboxId)) !== asked) {
+			if (isKantelError(error) && error.code === "not_found" && (await placedOn(sandboxId))?.hostId !== asked) {
 				throw new KantelError("unavailable", `${error.message}; the sandbox moved to another host meanwhile`);
 			}
 			throw error;

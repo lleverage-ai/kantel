@@ -46,7 +46,8 @@ import { createSandboxUse } from "./service/sandbox-use.ts";
 import { createTimedWork } from "./service/timed-work.ts";
 import type { ComputeService, ComputeServiceOptions } from "./service-types.ts";
 
-export { GONE_FROM_HOST_REASON, hostExitReason } from "./hosts/host-reports.ts";
+export { BACK_ON_HOST_REASON, GONE_FROM_HOST_REASON, HOST_REVOKED_REASON } from "./error-causes.ts";
+export { hostExitReason } from "./hosts/host-reports.ts";
 export { PLACEHOLDER_RATES, PROTECTED_VALUES_UNSUPPORTED } from "./service/ground.ts";
 export { BUCKET_CREDENTIALS_UNSUPPORTED } from "./service/sandbox-use.ts";
 export type { ComputeService, ComputeServiceOptions } from "./service-types.ts";

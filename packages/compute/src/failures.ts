@@ -5,6 +5,8 @@
 import type { computeSchema } from "@kantel/api";
 import { placementReasonOf } from "@kantel/contracts";
 import { loggedAs } from "@kantel/contracts/failure-log";
+import { isGoneFromHost } from "./backend.ts";
+import { inErrorFor } from "./error-causes.ts";
 import type { Events } from "./events.ts";
 import type { SandboxRecords } from "./sandbox-records.ts";
 import type { StoredSandbox } from "./store.ts";
@@ -44,7 +46,11 @@ export function createFailures(options: FailuresOptions): Failures {
 		/** What else the move to `error` writes, from the sandbox as it is then. */
 		also?: (current: StoredSandbox) => Partial<StoredSandbox>,
 	): Promise<StoredSandbox | undefined> {
-		const reason = messageOf(error);
+		const whyOf = ({ errorCause }: StoredSandbox): Pick<StoredSandbox, "errorCause" | "reason"> => {
+			// Whatever a stop of one on a revoked host failed with, its host is revoked still.
+			if (errorCause === "host_revoked") return inErrorFor(errorCause);
+			return isGoneFromHost(error) ? inErrorFor("gone_from_host") : { reason: messageOf(error) };
+		};
 		const placementReason = placementReasonOf(error);
 		const result = await transition(
 			sandboxId,
@@ -52,11 +58,11 @@ export function createFailures(options: FailuresOptions): Failures {
 			(sandbox) =>
 				withState(sandbox, "error", {
 					...also?.(sandbox),
-					reason,
+					...whyOf(sandbox),
 					...(placementReason === undefined ? {} : { placementReason }),
 				}),
 			still,
-			saying(() => [
+			saying(({ reason }) => [
 				{
 					type: "sandbox.error",
 					data: { previousState: from, reason, ...(placementReason === undefined ? {} : { placementReason }) },

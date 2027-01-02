@@ -4,7 +4,7 @@
  */
 import { KantelError } from "@kantel/contracts";
 import { isUpgradeOutcomeUnknown, type MoveOutcome, type Placement } from "./backend.ts";
-import { HOST_REVOKED_REASON } from "./hosts/host-admin.ts";
+import { inErrorFor } from "./error-causes.ts";
 import { ranOnBefore } from "./hosts/serving-host.ts";
 import { pendingMounts } from "./mounts/mount-statuses.ts";
 import { restartedByMove } from "./move-notes.ts";
@@ -129,7 +129,7 @@ export function undoneMove(
 	if ((state === "starting" || state === "running") && hostRevoked(latest)) {
 		return {
 			is: "revoked",
-			changes: { reason: HOST_REVOKED_REASON, ...portsAfter("host revoked"), ...mounts, moving: undefined },
+			changes: { ...inErrorFor("host_revoked"), ...portsAfter("host revoked"), ...mounts, moving: undefined },
 		};
 	}
 	if (live && state === "starting") return { is: "to start", changes: {} };

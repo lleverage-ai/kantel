@@ -47,7 +47,7 @@ describe("createRoutedBackend", () => {
 		const routed = createRoutedBackend({
 			primary: primary.backend,
 			fallback: fallback.backend,
-			hostOf: async (id) => (id.startsWith("sbx_p") ? "host_own" : undefined),
+			hostOf: async (id) => (id.startsWith("sbx_p") ? { hostId: "host_own" } : undefined),
 			holdsSnapshot: (ref) => ref.startsWith("host_"),
 		});
 		return { routed, primary, fallback };
@@ -83,7 +83,7 @@ describe("createRoutedBackend", () => {
 		const both = createRoutedBackend({
 			primary: backends,
 			fallback: backends,
-			hostOf: async () => "host_own",
+			hostOf: async () => ({ hostId: "host_own" }),
 			holdsSnapshot: () => true,
 		});
 		const page = { limit: 2, after: btoa("b") };
@@ -103,7 +103,7 @@ describe("createRoutedBackend", () => {
 			fallback: createStubBackend(),
 			hostOf: async (id) => {
 				asked.push(id);
-				return id === "sbx_held" ? "host_own" : undefined;
+				return id === "sbx_held" ? { hostId: "host_own" } : undefined;
 			},
 			holdsSnapshot: (ref) => ref.startsWith("host_"),
 		});
@@ -184,7 +184,7 @@ describe("createRoutedBackend", () => {
 		const routed = createRoutedBackend({
 			primary: destroying("primary", primary.backend),
 			fallback: destroying("fallback", fallback.backend),
-			hostOf: async (id) => (id.startsWith("sbx_p") ? "host_own" : undefined),
+			hostOf: async (id) => (id.startsWith("sbx_p") ? { hostId: "host_own" } : undefined),
 			fallbackHolds: async (id) => id.startsWith("sbx_f"),
 			holdsSnapshot: (ref) => ref.startsWith("host_"),
 		});
@@ -245,7 +245,7 @@ describe("createRoutedBackend", () => {
 		const routed = createRoutedBackend({
 			primary: { ...createStubBackend(), settling: whole({ create: async () => ({ state: "pending" }) }) },
 			fallback: createStubBackend(),
-			hostOf: async (id) => (id === "sbx_p1" ? "host_own" : undefined),
+			hostOf: async (id) => (id === "sbx_p1" ? { hostId: "host_own" } : undefined),
 			holdsSnapshot: () => false,
 		});
 		expect(await routed.settling?.create("sbx_p1", 0, { lastAt: 0, gone: true })).toEqual({ state: "pending" });
@@ -398,7 +398,7 @@ describe("createRoutedBackend's file streams and mounts", () => {
 		const routed = createRoutedBackend({
 			primary,
 			fallback: stub,
-			hostOf: async (id) => (id.startsWith("sbx_p") ? "host_own" : undefined),
+			hostOf: async (id) => (id.startsWith("sbx_p") ? { hostId: "host_own" } : undefined),
 			holdsSnapshot: () => false,
 		});
 

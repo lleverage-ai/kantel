@@ -288,7 +288,7 @@ describe("fallback usage cancellation", () => {
 			releaseExec = resolve;
 		});
 		host.hold = (method) => (method === "sandbox.exec" ? heldExec : undefined);
-		host.connect();
+		host.connect([{ id: "sbx_slow", tier: "microvm", size: "default", state: "running", createdAt: 1_000 }]);
 		await vi.waitFor(() => expect(host.welcomed()).toBe(true));
 
 		const backend = createHostBackend({

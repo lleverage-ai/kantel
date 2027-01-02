@@ -6,7 +6,7 @@ import { createSqlComputeStore, migrateComputeStore } from "@kantel/compute/sql"
 import type { SqlDriver, SqlRow, SqlValue } from "@kantel/sql";
 import { nodeSqliteDatabase } from "@kantel/sql/testing";
 import { afterEach, describe, expect, it } from "vitest";
-import { createHostBackend } from "../src/backend.ts";
+import { createHostBackend, hostOfPlacement } from "../src/backend.ts";
 import { HOST_FEATURES } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
@@ -90,7 +90,7 @@ async function setup(routed = false) {
 		? createRoutedBackend({
 				primary: own,
 				fallback: createStubBackend(),
-				hostOf: async (sandboxId) => (await service.sandboxes.placement(sandboxId))?.hostId,
+				hostOf: async (sandboxId) => hostOfPlacement(await service.sandboxes.placement(sandboxId)),
 				holdsSnapshot: () => true,
 			})
 		: own;

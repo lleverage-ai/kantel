@@ -15,7 +15,7 @@ import {
 } from "@kantel/compute";
 import { isKantelError, KantelError, placementReasonOf } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CREATE_LOST, createHostBackend, type HostBackend } from "../src/backend.ts";
+import { CREATE_LOST, createHostBackend, type HostBackend, hostOfPlacement } from "../src/backend.ts";
 import { unanswered } from "../src/host-errors.ts";
 import type { HostSandbox } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
@@ -291,7 +291,7 @@ describe("a create made again over two backends", () => {
 		const backend = createRoutedBackend({
 			primary,
 			fallback,
-			hostOf: async (sandboxId) => (await service.sandboxes.placement(sandboxId))?.hostId,
+			hostOf: async (sandboxId) => hostOfPlacement(await service.sandboxes.placement(sandboxId)),
 			holdsSnapshot: (ref) => ref.startsWith(`${hostId}/`),
 		});
 		const spec = (sandboxId: string, eligibleHosts: readonly string[]) => ({
@@ -781,7 +781,7 @@ describe("a sandbox whose host deleted it and forgot its placement", () => {
 					tickets: createTunnelTickets(createMemoryRelayStore()),
 				}),
 				fallback,
-				hostOf: async (sandboxId) => (await service.sandboxes.placement(sandboxId))?.hostId,
+				hostOf: async (sandboxId) => hostOfPlacement(await service.sandboxes.placement(sandboxId)),
 				fallbackHolds: async (sandboxId) => (await records?.sandboxes.get(sandboxId))?.hostId === STUB_HOST_ID,
 				holdsSnapshot: (ref) => ref.startsWith("host_"),
 			}),

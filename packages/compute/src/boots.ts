@@ -26,9 +26,9 @@ import type { Egress } from "./egress/egress.ts";
 import { signingIn } from "./egress/egress-resolution.ts";
 import { environmentIdsOf } from "./environments/environment-resolution.ts";
 import type { EnvironmentSetup, Provisioning } from "./environments/environment-setup.ts";
+import { inErrorFor } from "./error-causes.ts";
 import type { Events, Said } from "./events.ts";
 import type { Failures } from "./failures.ts";
-import { HOST_REVOKED_REASON } from "./hosts/host-admin.ts";
 import { pooled } from "./hosts/pools.ts";
 import { laterMountsAt, mountsAfter } from "./mounts/mount-statuses.ts";
 import { portsAfter } from "./ports-kept.ts";
@@ -391,7 +391,7 @@ export function createBoots(options: BootsOptions): Boots {
 					});
 				}
 				return withState(sandbox, "error", {
-					reason: HOST_REVOKED_REASON,
+					...inErrorFor("host_revoked"),
 					...portsAfter("host revoked"),
 					// A move's record names the host it left until now. One never placed stays so, for a start to make it again.
 					...(stored.hostId === undefined ? {} : { hostId: placement.hostId }),
@@ -400,7 +400,7 @@ export function createBoots(options: BootsOptions): Boots {
 			(sandbox) => fence(sandbox) && stateOf(sandbox) !== undefined,
 			saying((next) =>
 				next.state === "error"
-					? [{ type: "sandbox.error", data: { previousState: "starting", reason: HOST_REVOKED_REASON } }]
+					? [{ type: "sandbox.error", data: { previousState: "starting", reason: next.reason } }]
 					: [
 							{
 								type: "sandbox.running",

@@ -102,6 +102,11 @@ export const SANDBOX_RULES: readonly SandboxRule[] = [
 	),
 	onlyIn("deleteOwed", ["deleting", "error"], "The sweep would delete a sandbox that recovered"),
 	onlyIn("strandedOn", ["starting", "running"], "Only a boot or a move under way ends up on a host revoked meanwhile"),
+	{
+		rule: "errorCause only while error or stopping",
+		why: "It would say of a later `error` what was so of an earlier one",
+		broken: ({ state, errorCause }) => errorCause !== undefined && state !== "error" && state !== "stopping",
+	},
 	neverIn("recreating", ["lost"], "Lost again, its making again is over: it would be said made again, and isn't"),
 	neverIn("losing", ["lost", "deleting", "deleted"], "A loss is settled before a delete, or its event is never said"),
 	neverIn(

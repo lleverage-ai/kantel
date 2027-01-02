@@ -49,6 +49,9 @@ export interface SandboxReportsOptions {
 	readonly report: (work: Promise<unknown>) => void;
 }
 
+/** What the compute plane is to be told of a host's sandboxes, by sandbox. */
+export type Words = Map<string, () => Promise<unknown>>;
+
 export interface SandboxReports {
 	/**
 	 * Takes a hello's `sandboxes`, from the host with `facts`, stored as `reported`. Answers those with no placement there
@@ -62,8 +65,17 @@ export interface SandboxReports {
 		reported: HostRecord,
 		now: number,
 		heldStill: () => Promise<boolean>,
+		left: Words,
 	): Promise<{ readonly held: Map<string, HostSandbox>; readonly leftovers: ReadonlySet<string> }>;
 	onEvent(hostId: string, event: HostEvent): void;
+	/**
+	 * A host's hello has come: what the compute plane can't take of it goes in the answer, and an earlier hello's is said no
+	 * more. Called as each comes, before anything is waited for, so the last to come is the last here however long an
+	 * earlier one takes to be reconciled.
+	 */
+	onHello(hostId: string): Words;
+	/** Says again what the compute plane couldn't take of the host's last hello. */
+	onHeartbeat(hostId: string): void;
 	/**
 	 * Asks a placement's host what it has of its sandbox now, and records it on that placement, answered as it is then (the
 	 * size its host made, where that isn't the one admitted): `none` where it has none, or is revoked and never says, and
@@ -205,9 +217,26 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 		}
 	};
 
+	/**
+	 * What each host's last hello said of a sandbox there that the compute plane has still to take, by sandbox: that the
+	 * host hasn't it, or has it again. It is kept here alone, as it is the hello's: should this gateway go, or the host
+	 * connect elsewhere, the host says hello again. Each hello has a map of its own from when it comes (`onHello`), which alone
+	 * its words go back into: one that fails once a later hello has come is said no more.
+	 */
+	const unsaid = new Map<string, Words>();
+	/** Says each of `words`, leaving those that fail in `left`, to be said again on the host's next heartbeat. */
+	const sayOf = (hostId: string, words: Words, left: Words): Promise<void> =>
+		eachOf([...words], async ([sandboxId, say]) => {
+			await say().catch((error: unknown) => {
+				left.set(sandboxId, say);
+				const why = error instanceof Error ? error.message : String(error);
+				log(`[hosts] couldn't report whether host ${hostId} has sandbox ${sandboxId}, to be tried again: ${why}`);
+			});
+		});
+
 	return {
 		ask,
-		async reconcile(hostId, sandboxes, facts, reported, now, heldStill) {
+		async reconcile(hostId, sandboxes, facts, reported, now, heldStill, left) {
 			// Reconcile: what the host holds is the truth about state; a placement the host no longer has is lost.
 			const held = new Map(sandboxes.map((sandbox) => [sandbox.id, sandbox]));
 			const bases: { sandboxId: string; base: string; baseAt?: number }[] = [];
@@ -215,7 +244,14 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			// it was away is caught up.
 			const watchesHealth = facts.features?.includes(HOST_FEATURES.guestHealth) === true;
 			const exits: { sandboxId: string; error: string; healthAt?: number }[] = [];
-			const gone: string[] = [];
+			// Whether it has a sandbox, where it hasn't, or hadn't: what the compute plane is to be told.
+			const words: Words = new Map();
+			/** Whether that is the host's last word on `placement` yet: its connection's, and what is recorded of it there. */
+			const stands = (placement: PlacementRecord, gone: boolean) => async () => {
+				if (!(await heldStill())) return false;
+				const latest = await store.getPlacement(placement.sandboxId);
+				return latest !== undefined && samePlacement(latest, placement) && (latest.state === "lost") === gone;
+			};
 			// What is left here of sandboxes deleted since their upgrade, isolates still to delete (`forgetPlacement`): owed
 			// this host, not reconciled as its sandboxes are, on any gateway, after any restart.
 			const leftovers = new Set<string>();
@@ -257,8 +293,16 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 				if (exit !== undefined && sandbox !== undefined) {
 					exits.push({ sandboxId: placement.sandboxId, error: exit, healthAt: healthAtOf(sandbox) });
 				}
-				// Said at every hello, not only as it is found: one that couldn't be recorded would be taken to run for good.
-				if (sandbox === undefined) gone.push(placement.sandboxId);
+				// That it hasn't it is said at every hello, not only as it is found: this gateway may go before it is recorded,
+				// and it would be taken to run for good. That it has it again only once: it can be started whatever its record says.
+				const { sandboxId } = placement;
+				if (sandbox === undefined) {
+					const said = { at: now, still: stands(placement, true) };
+					words.set(sandboxId, async () => compute.link?.reportGone?.(hostId, sandboxId, said));
+				} else if (placement.state === "lost") {
+					const said = { still: stands(placement, false) };
+					words.set(sandboxId, async () => compute.link?.reportBack?.(hostId, sandboxId, said));
+				}
 				if (watchesHealth && sandbox?.state === "running" && compute.link?.reportHealth !== undefined) {
 					report(
 						compute.link.reportHealth(
@@ -290,12 +334,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 					log(`[hosts] couldn't report sandbox ${exit.sandboxId}'s exit on host ${hostId}: ${why}`);
 				});
 			});
-			await eachOf(gone, async (sandboxId) => {
-				await compute.link?.reportGone?.(hostId, sandboxId, { at: now, still: heldStill }).catch((error: unknown) => {
-					const why = error instanceof Error ? error.message : String(error);
-					log(`[hosts] couldn't report that host ${hostId} no longer has sandbox ${sandboxId}: ${why}`);
-				});
-			});
+			await sayOf(hostId, words, left);
 			if (starting.length > 0) startingOn.set(hostId, starting);
 			else startingOn.delete(hostId);
 			if (strays.length > 0) straysOn.set(hostId, strays);
@@ -375,6 +414,19 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 					.catch(() => undefined);
 			}
 			report(work);
+		},
+		onHello(hostId) {
+			const left: Words = new Map();
+			unsaid.set(hostId, left);
+			return left;
+		},
+		onHeartbeat(hostId) {
+			const left = unsaid.get(hostId);
+			if (left === undefined || left.size === 0) return;
+			// None is left while they are said, so two heartbeats never say the same one at once.
+			const words = new Map(left);
+			left.clear();
+			report(sayOf(hostId, words, left));
 		},
 		onWelcomed(hostId) {
 			const starting = startingOn.get(hostId) ?? [];
