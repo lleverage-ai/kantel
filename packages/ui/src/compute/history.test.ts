@@ -76,8 +76,8 @@ describe("a folder read in parts", () => {
 	});
 });
 
-function Live({ load }: { load: () => Promise<HistoryPage<SnapshotEntry>> }) {
-	folderShown = useFolder(load, [load]);
+function Live({ load, begins }: { load: () => Promise<HistoryPage<SnapshotEntry>>; begins?: () => () => void }) {
+	folderShown = useFolder(load, [load], begins);
 	return null;
 }
 
@@ -101,10 +101,10 @@ describe("a folder read again", () => {
 	}
 	const shown = () =>
 		folderShown?.state.status === "ready" ? folderShown.state.value.map(({ name }) => name).join("") : undefined;
-	async function open(load: () => Promise<HistoryPage<SnapshotEntry>>) {
+	async function open(load: () => Promise<HistoryPage<SnapshotEntry>>, begins?: () => () => void) {
 		const { document } = window;
 		const root = createRoot({ ...listens, nodeType: 1, tagName: "DIV", ownerDocument: document } as unknown as Element);
-		await act(async () => root.render(createElement(Live, { load })));
+		await act(async () => root.render(createElement(Live, { load, ...(begins === undefined ? {} : { begins }) })));
 		return () => act(async () => root.unmount());
 	}
 
@@ -123,6 +123,36 @@ describe("a folder read again", () => {
 		await act(async () => folderShown?.reload());
 		expect(shown()).toBe("aX");
 		expect(folderShown?.more).toBeUndefined();
+		await close();
+	});
+
+	it("says a read is over once it has every part, and never of one that failed or that a newer one replaced", async () => {
+		const names = { now: "abcdef" };
+		let failing = false;
+		let holding: (() => void)[] | undefined;
+		const gate = async (from: number) => {
+			if (from === 2 && failing) throw new TypeError("Failed to fetch");
+			if (from === 2 && holding !== undefined) await new Promise<void>((resolve) => holding?.push(resolve));
+		};
+		let begun = 0;
+		const over: number[] = [];
+		const close = await open(folder(names, gate), () => {
+			const read = ++begun;
+			return () => void over.push(read);
+		});
+		await act(async () => folderShown?.more?.());
+		expect(over).toEqual([1]);
+		failing = true;
+		await act(async () => folderShown?.reload());
+		failing = false;
+		expect([begun, over]).toEqual([2, [1]]);
+		holding = [];
+		await act(async () => folderShown?.reload());
+		await act(async () => folderShown?.reload());
+		await act(async () => {
+			for (const go of holding ?? []) go();
+		});
+		expect([begun, over]).toEqual([4, [1, 4]]);
 		await close();
 	});
 
