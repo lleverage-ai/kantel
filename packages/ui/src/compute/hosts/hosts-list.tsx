@@ -79,7 +79,7 @@ function HostsTable({ usage, children }: { usage: boolean; children: ReactNode }
 								Memory (GB)
 							</th>
 							<th className={head} scope="col" data-from="page">
-								Disk (GB)
+								Disk
 							</th>
 							<th className={`${head} text-right`} scope="col">
 								Sandboxes

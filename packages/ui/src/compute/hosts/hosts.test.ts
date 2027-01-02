@@ -9,6 +9,7 @@ import { joinedHost, looksLikeOrigin } from "./host-join.tsx";
 import { MoveHostDialog, oneAtATime, poolGroups, poolNameError, poolSummaryText } from "./host-pools.tsx";
 import { diskFigures } from "./host-row.tsx";
 import { HostGraphs } from "./host-usage.tsx";
+import { HostsList } from "./hosts-list.tsx";
 
 describe("the public URL field", () => {
 	it("takes an origin, with or without its trailing slash", () => {
@@ -25,11 +26,42 @@ describe("the public URL field", () => {
 });
 
 describe("a host's disk in the table", () => {
-	it("is in the column's GB, and in TB from 1,000 GB", () => {
-		expect(diskFigures(310, 960)).toEqual({ used: "310", total: "960" });
+	it("always names its unit, in GB under 1,000 GB and in TB from 1,000 GB", () => {
+		expect(diskFigures(22, 200)).toEqual({ used: "22", total: "200 GB" });
+		expect(diskFigures(310, 960)).toEqual({ used: "310", total: "960 GB" });
 		expect(diskFigures(310, 1_000)).toEqual({ used: "0.3", total: "1 TB" });
 		expect(diskFigures(3_570, 3_840)).toEqual({ used: "3.5", total: "3.8 TB" });
 		expect(diskFigures(90_112, 98_304)).toEqual({ used: "88", total: "96 TB" });
+	});
+
+	it("uses a unitless Disk column heading alongside both GB and TB cells", () => {
+		const { hosts: source } = createComputeFixtures();
+		if (source === undefined) throw new Error("no hosts source in fixtures");
+		const html = renderToStaticMarkup(
+			createElement(HostsList, {
+				hosts: HOSTS,
+				pools: undefined,
+				accountHosts: [],
+				poolActions: () => ({ onAdd: () => {}, onRename: () => {}, onDelete: () => {}, onMakeDefault: () => {} }),
+				usage: true,
+				narrow: false,
+				row: (host) => ({
+					host,
+					source,
+					now: 0,
+					names: new Map(),
+					actions: { onDrain: () => {}, onRemove: () => {} },
+					opened: false,
+					openings: 0,
+					poll: false,
+				}),
+			}),
+		);
+		const text = html.replace(/<[^>]+>/g, "");
+		expect(html).toContain(">Disk<");
+		expect(html).not.toContain("Disk (GB)");
+		expect(text).toContain("22 of 200 GB");
+		expect(text).toContain("0.3 of 1 TB");
 	});
 });
 

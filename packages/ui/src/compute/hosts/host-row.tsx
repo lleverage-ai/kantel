@@ -134,9 +134,9 @@ function HostMenu({
 	return <Menu label={`Actions for ${host.name}`} icon={<EllipsisIcon />} entries={entries} align="end" />;
 }
 
-/** A disk in its column's GB, or in TB from 1,000 GB of it, as what takes it is said once the row is opened. */
+/** A host's disk in its column, in GB under 1,000 GB and in TB from 1,000 GB, always naming its unit. */
 export function diskFigures(usedGb: number, totalGb: number): { used: string; total: string } {
-	if (totalGb < 1000) return { used: numberText(usedGb), total: numberText(totalGb) };
+	if (totalGb < 1000) return { used: numberText(usedGb), total: `${numberText(totalGb)} GB` };
 	const tb = (gb: number) => gbText(gbBytes(gb) / 1024);
 	return { used: tb(usedGb), total: `${tb(totalGb)} TB` };
 }
@@ -154,7 +154,7 @@ function Capacity({
 	const share = usedShare(used, total);
 	const tone = share >= 0.9 ? "bg-status-error" : share >= 0.75 ? "bg-status-approval" : "bg-muted";
 	return (
-		<span className="kt-capacity flex w-24 min-w-0 flex-col gap-1">
+		<span className="kt-capacity flex min-w-24 flex-col gap-1">
 			<span className="text-muted tabular-nums">
 				<span className="text-fg">{text.used}</span> of {text.total}
 			</span>
