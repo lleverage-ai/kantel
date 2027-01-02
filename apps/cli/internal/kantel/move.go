@@ -133,6 +133,7 @@ func moveTargetsText(c *cli.Context, id string, plan api.SandboxMovePlan) string
 func upgradeCommand() *cli.Command {
 	return &cli.Command{
 		Name: "upgrade", Summary: "Turn an isolate into a microVM, with the same ID, files and settings", Args: SandboxArg,
+		Meant: upgradeMeant,
 		Flags: []cli.Flag{
 			sizeFlag,
 			{Name: "vcpus", Type: cli.String, Value: "<n>", Description: "The microVM's vCPUs, in place of --size (default: the default size's, or the nearest --memory goes with)"},

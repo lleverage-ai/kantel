@@ -114,7 +114,7 @@ func execCommand() *cli.Command {
 		Rest:    "command…",
 		Usage:   "exec <sandbox> [flags] -- <command…>",
 		Flags: []cli.Flag{
-			{Name: "cwd", Type: cli.String, Value: "<dir>", Description: "Run it here (default the sandbox user's home)"},
+			{Name: "cwd", Type: cli.String, Value: "<dir>", Tried: []string{"w", "workdir", "dir"}, Description: "Run it here (default the sandbox user's home)"},
 			{Name: "env", Type: cli.String, Short: "e", Multiple: true, Value: "<K=V>", Description: "An environment variable; repeat it"},
 			{Name: "timeout", Type: cli.String, Value: "<time>",
 				Description: "Kill it after this long, " + cli.SecondUnits + ", at most 24h; default no limit (an isolate stops one after 30 s unless this says longer, up to 10m)"},
@@ -143,8 +143,31 @@ func execCommand() *cli.Command {
 			{What: "Tests that may hang, killed after five minutes", Line: "kantel exec web --timeout 5m -- npm test"},
 		},
 		PassesCode: func(c *cli.Context) bool { return !c.Parsed.Explicit["status"] && !c.Parsed.Explicit["kill"] },
+		Check:      checkExec,
+		Meant:      terminalMeant,
 		Run:        runExec,
 	}
+}
+
+// checkExec says what is wrong with where the command is, or that there is none.
+func checkExec(c *cli.Context) error {
+	if c.Parsed.Explicit["attach"] || c.Parsed.Explicit["status"] || c.Parsed.Explicit["kill"] {
+		return nil
+	}
+	before := len(c.Args) > 1
+	switch {
+	case before && c.Parsed.HasRest && c.Parsed.LetterAt["env"] <= 1:
+		line, _ := c.AfterDashes()
+		return c.RunAs("part of the command is before the --: put all of it after", "Run it as", line)
+	case !before && len(c.Rest) == 0:
+		return cli.Usage("give the command: kantel exec <sandbox> -- <command…>")
+	// perl -e 'x=1' has a flag of perl's own, which would otherwise be taken from it without a word, whatever a later -- is.
+	case c.Parsed.LetterAt["env"] > 1:
+		line, _ := c.AfterDashes()
+		return c.RunAs("-e after the command may be the command's own: put the command after --, and exec's flags before it",
+			"Run it as", line)
+	}
+	return nil
 }
 
 func runExec(c *cli.Context) error {
@@ -181,18 +204,7 @@ func runExec(c *cli.Context) error {
 func runGiven(c *cli.Context) error {
 	words := c.Args[1:]
 	if c.Parsed.HasRest {
-		if len(words) > 0 && c.Parsed.LetterAt["env"] <= 1 {
-			return cli.UsageHint("part of the command is before the --: put all of it after", "Run it as: "+c.AfterDashes())
-		}
 		words = c.Rest
-	}
-	if len(words) == 0 {
-		return cli.Usage("give the command: kantel exec <sandbox> -- <command…>")
-	}
-	// perl -e 'x=1' has a flag of perl's own, which would otherwise be taken from it without a word, whatever a later -- is.
-	if c.Parsed.LetterAt["env"] > 1 {
-		return cli.UsageHint("-e after the command may be the command's own: put the command after --, and exec's flags before it",
-			"Run it as: "+c.AfterDashes())
 	}
 	seconds, err := Time(c, "timeout", 0, cli.Seconds)
 	if err != nil {

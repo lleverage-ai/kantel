@@ -321,7 +321,7 @@ func telemetrySetCommand() *cli.Command {
 		Name: "telemetry set", Summary: "Send the account's metrics and events to an OTLP/HTTP collector",
 		Args: []cli.Arg{{Name: "endpoint"}},
 		Flags: []cli.Flag{
-			{Name: "header", Type: cli.String, Multiple: true, Value: "<K=V>", Description: "A header to send; repeat it"},
+			{Name: "header", Type: cli.String, Multiple: true, Value: "<K=V>", Secret: true, Description: "A header to send; repeat it"},
 			{Name: "signal", Type: cli.String, Multiple: true, Value: "<metrics|logs>", Description: "What to send; default both"},
 		},
 		Run: func(c *cli.Context) error {

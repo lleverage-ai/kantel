@@ -24,8 +24,8 @@ var (
 	// name it.
 	imageFlag = cli.Flag{Name: "image", Type: cli.String, Value: "<image>", Hidden: true,
 		Description: "The image microVMs are on; no other is taken"}
-	noWaitFlag = cli.Flag{Name: "no-wait", Type: cli.Bool, Description: "Answer at once rather than once it runs"}
-	cursorFlag = cli.Flag{Name: "cursor", Type: cli.String, Value: "<cursor>", Description: "The next page, from a list's More"}
+	noWaitFlag = cli.Flag{Name: "no-wait", Type: cli.Bool, Tried: []string{"d", "detach"}, Description: "Answer at once rather than once it runs"}
+	cursorFlag = cli.Flag{Name: "cursor", Type: cli.String, Value: "<cursor>", Own: true, Description: "The next page, from a list's More"}
 	idleStop   = cli.Flag{Name: "idle-stop", Type: cli.String, Value: "<time|never>",
 		Description: "Also stop once it goes this long unused, " + cli.TimeUnits + ": no command, SSH, desktop, browser or port traffic"}
 )
@@ -171,6 +171,7 @@ func sizesCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "sizes",
 		Summary: "The sizes and shapes a new microVM may be, from the hosts it may use",
+		Meant:   cli.StrayFor("new --size"),
 		Flags:   []cli.Flag{{Name: "on", Type: cli.String, Value: "<host>", Description: "Only what this host offers, its name or ID"}},
 		Details: "Each deployment's hosts decide which named sizes there are and what each holds, and may offer fewer than\n" +
 			"small, default, large and xlarge. kantel new --size takes one of these; --vcpus and --memory any other\n" +

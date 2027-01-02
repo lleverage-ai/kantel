@@ -20,6 +20,7 @@ func updateCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "update",
 		Summary: "Update kantel to the latest release",
+		Meant:   cli.StrayIs("version"),
 		Flags: []cli.Flag{
 			{Name: "version", Type: cli.String, Value: "<version>", Description: "Install this release, such as 0.2.0"},
 			{Name: "check", Type: cli.Bool, Description: "Only say whether there is a newer release"},

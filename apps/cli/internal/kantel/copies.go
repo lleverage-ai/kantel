@@ -39,7 +39,8 @@ func scpCommand() *cli.Command {
 		Name:    "scp",
 		Summary: "Copy files to or from <sandbox>:<path>",
 		Args:    []cli.Arg{{Name: "from"}, {Name: "to"}},
-		Flags:   []cli.Flag{{Name: "recursive", Type: cli.Bool, Short: "r", Description: "Copy a directory and everything in it"}},
+		Meant:   scpMeant,
+		Flags:   []cli.Flag{{Name: "recursive", Type: cli.Bool, Short: "r", Tried: []string{"R", "rf", "fr"}, Description: "Copy a directory and everything in it"}},
 		Details: "  kantel scp ./report.txt web:/home/user/      upload a file into a directory\n" +
 			"  kantel scp web:out.zip .                      download one (relative paths are under a microVM's /home/user, an isolate's /workspace)\n" +
 			"  kantel scp -r ./site web:/srv/site            upload a directory\n" +
@@ -181,6 +182,7 @@ func pushCommand() *cli.Command {
 		Name:    "push",
 		Summary: "Copy a local directory into a sandbox",
 		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "dir", Optional: true}},
+		Meant:   cli.StrayIs("to"),
 		Flags: []cli.Flag{
 			{Name: "to", Type: cli.String, Value: "<path>", Description: "Where in the sandbox (default <dir name>, under a microVM's /home/user or an isolate's /workspace)"},
 			allowHomeFlag("Push your home directory, or one holding it, leaving Kantel's config out"),
@@ -266,6 +268,7 @@ func syncCommand() *cli.Command {
 		Name:    "sync",
 		Summary: "Bring a microVM's git checkout to match yours",
 		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "dir", Optional: true}},
+		Meant:   cli.StrayIs("to"),
 		Flags: []cli.Flag{
 			// The one way sync works, which once had to be asked for.
 			{Name: "git", Type: cli.Bool, Hidden: true, Description: "As a git patch against the checkout's base commit"},

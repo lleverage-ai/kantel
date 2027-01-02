@@ -21,6 +21,7 @@ func envSetCommand() *cli.Command {
 		Usage:   "env set <env> <NAME>[=<value>]",
 		Summary: "Set a variable: plain, or protected so sandboxes get a placeholder and never the value",
 		Args:    []cli.Arg{{Name: "env", Optional: true}, {Name: "NAME=value", Optional: true}},
+		Check:   checkEnvSet,
 		Flags: []cli.Flag{
 			{Name: "env", Type: cli.String, Value: "<env>", Description: "The environment, instead of the first argument"},
 			{Name: "protected", Type: cli.Bool, Description: "Keep the value out of sandboxes: each gets a kph_… placeholder instead"},
@@ -50,23 +51,26 @@ func envSetCommand() *cli.Command {
 
 var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-func runEnvSet(c *cli.Context) error {
-	flagEnv, hasFlagEnv := c.Str("env")
-	expected := 2
-	if hasFlagEnv {
-		expected = 1
-	}
-	if len(c.Args) != expected {
-		if hasFlagEnv {
+// checkEnvSet says whether the environment and the variable are both there.
+func checkEnvSet(c *cli.Context) error {
+	if _, byFlag := c.Str("env"); byFlag {
+		if len(c.Args) != 1 {
 			return cli.Usage("give the variable once: kantel env set --env <env> NAME=value")
 		}
+		return nil
+	}
+	if len(c.Args) != 2 {
 		return cli.Usage("give the environment and the variable: kantel env set <env> NAME=value")
 	}
+	return nil
+}
+
+func runEnvSet(c *cli.Context) error {
 	ref := c.Arg(0)
-	if hasFlagEnv {
-		ref = flagEnv
+	if env, byFlag := c.Str("env"); byFlag {
+		ref = env
 	}
-	assignment := c.Arg(expected - 1)
+	assignment := c.Arg(len(c.Args) - 1)
 	name, inlineValue, hasInline := strings.Cut(assignment, "=")
 	// Never put the assignment in a message: it may hold the value.
 	if !variableName.MatchString(name) {
