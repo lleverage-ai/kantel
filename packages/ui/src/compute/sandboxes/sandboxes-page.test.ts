@@ -39,6 +39,7 @@ import {
 import { canRestartOnLatest, type StopInMenu, useSandboxMenu, whyNoSave } from "./sandbox-actions.tsx";
 import { filesShown } from "./sandbox-files.tsx";
 import {
+	allFilterCounts,
 	creatorCount,
 	creatorFilters,
 	creatorText,
@@ -739,6 +740,77 @@ describe("the sandboxes list", () => {
 			expect([...filterCounts(all, active, "type", TYPE_FILTERS, 0, matched)]).toEqual([
 				...filterCounts(all, active, "type", TYPE_FILTERS, 0),
 			]);
+		}
+	});
+
+	it("computes every filter's counts in one pass matching individual filterCounts across active filter combinations", () => {
+		const now = 10 * DAY;
+		const teamA = labelValue("team", "a");
+		const teamB = labelValue("team", "b");
+		const all: Sandbox[] = [
+			{
+				...box("api-1", "running"),
+				kind: "microvm",
+				creator: { kind: "user", id: "u_1" },
+				poolId: "pool_1",
+				hostId: "hst_1",
+				hostName: "box-1",
+				labels: { team: "a", env: "prod" },
+				snapshot: { id: "s1", takenAt: now - HOUR },
+			},
+			{
+				...box("api-2", "stopped"),
+				kind: "isolate",
+				creator: { kind: "user", id: "u_2" },
+				poolId: "pool_1",
+				hostId: "hst_2",
+				hostName: "box-2",
+				labels: { team: "b" },
+				snapshot: { id: "s2", takenAt: now - 3 * DAY },
+			},
+			{
+				...box("web-3", "error"),
+				kind: "microvm",
+				creator: { kind: "user", id: "u_1" },
+				poolId: "pool_2",
+				hostId: "hst_1",
+				hostName: "box-1",
+				labels: { team: "a" },
+			},
+			{
+				...box("worker-4", "running"),
+				kind: "isolate",
+				creator: { kind: "user", id: "u_2" },
+				poolId: "pool_2",
+				hostId: "hst_2",
+				hostName: "box-2",
+				snapshot: { id: "s4" },
+			},
+		];
+		const poolNames = new Map([
+			["pool_1", "ci"],
+			["pool_2", "gpu"],
+		]);
+		const hostNames = new Map([
+			["hst_1", "box-1"],
+			["hst_2", "box-2"],
+		]);
+		for (const active of [
+			NO_FILTERS,
+			{ ...NO_FILTERS, state: "running" as const },
+			{ ...NO_FILTERS, state: "running" as const, type: "microvm" as const },
+			{ ...NO_FILTERS, state: "running" as const, pool: "pool_1", label: teamA, search: "api" },
+			{ ...NO_FILTERS, snapshot: "day" as const, label: teamB },
+		]) {
+			const offered = filtersOffered(all, active, { viewerId: "u_1", poolNames, hostNames });
+			const matched = sandboxesShown(all, active, now);
+			const batchedWithMatched = allFilterCounts(all, active, offered, now, matched);
+			const batchedWithoutMatched = allFilterCounts(all, active, offered, now);
+			for (const filter of offered) {
+				const expected = [...filterCounts(all, active, filter.key, filter.options, now, matched)];
+				expect([...(batchedWithMatched.get(filter.key) ?? new Map())], filter.key).toEqual(expected);
+				expect([...(batchedWithoutMatched.get(filter.key) ?? new Map())], filter.key).toEqual(expected);
+			}
 		}
 	});
 

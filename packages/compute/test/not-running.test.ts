@@ -1,8 +1,9 @@
 /** Calls on a sandbox that isn't running. */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
 import { portNotRunningText } from "../src/not-running.ts";
-import type { StoredSandbox } from "../src/store.ts";
+import { createSandboxAccess, type SandboxAccessOptions, SHARED_HOSTS_REFUSED } from "../src/sandbox-access.ts";
+import { createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
 
@@ -140,6 +141,208 @@ describe("calls on a sandbox that isn't running", () => {
 		// Not `details.reason`, which the SDK reads as a placement's.
 		expect(refused.details).not.toHaveProperty("reason");
 		expect(refused.details?.hint).toContain(`kantel resume ${sandbox.id}`);
+	});
+
+	it("shares one boot poll across concurrent waiters and wakes immediately on relayed lifecycle changes", async () => {
+		const raw = createMemoryStore();
+		let gets = 0;
+		const store = {
+			...raw,
+			sandboxes: {
+				...raw.sandboxes,
+				async get(id: string) {
+					gets++;
+					return raw.sandboxes.get(id);
+				},
+			},
+		};
+		let receiveRemote:
+			| ((change: { sandboxId: string; accountId: string; state: "running"; at: number }) => void)
+			| undefined;
+		const { tom } = setup(createStubBackend(), {
+			store,
+			startPollMs: 5_000,
+			liveRelay: {
+				send() {},
+				start(receive) {
+					receiveRemote = receive;
+				},
+				stop() {},
+			},
+		});
+		const sandbox = await tom.createSandbox({ wait: true });
+		const running = await raw.sandboxes.get(sandbox.id);
+		if (running === undefined) throw new Error("No record");
+		await raw.sandboxes.put({ ...running, state: "starting" });
+
+		// 10 callers wait on the same starting sandbox with a 5s poll timer; a relayed change wakes all 10 at once
+		// with only a single shared poll read during the wait.
+		gets = 0;
+		const startedAt = Date.now();
+		setTimeout(() => {
+			void raw.sandboxes.put(running).then(() => {
+				receiveRemote?.({ sandboxId: sandbox.id, accountId: running.accountId, state: "running", at: Date.now() });
+			});
+		}, 30);
+		const results = await Promise.all(Array.from({ length: 10 }, () => tom.listFiles(sandbox.id)));
+		expect(results).toHaveLength(10);
+		expect(Date.now() - startedAt).toBeLessThan(1_000);
+		// 10 initial `sandboxFor` reads + 1 shared poll read on wake (not 10 + 10).
+		expect(gets).toBe(11);
+	});
+
+	it("still enforces each waiter's own access when a shared boot lands on a shared host", async () => {
+		const raw = createMemoryStore();
+		const { tom, ann } = setup(createStubBackend(), {
+			store: raw,
+			startPollMs: 15,
+			sharedHosts: async (userId) => userId !== "usr_ann",
+		});
+		const org = await tom.createOrganisation({ name: "Shared" });
+		await ann.listAccounts();
+		await raw.members.put({
+			id: `${org.id}:usr_ann`,
+			accountId: org.id,
+			userId: "usr_ann",
+			role: "member",
+			joinedAt: Date.now(),
+		});
+
+		const sandbox = await tom.createSandbox({ account: org.id, visibility: "organisation", wait: true });
+		const running = await raw.sandboxes.get(sandbox.id);
+		if (running === undefined) throw new Error("No record");
+		// Starting with no host yet so both Tom and Ann enter the shared boot wait.
+		const { hostId: _unplaced, ...withoutHost } = running;
+		await raw.sandboxes.put({ ...withoutHost, state: "starting" });
+
+		setTimeout(() => void raw.sandboxes.put(running), 45);
+		const [toms, anns] = await Promise.all([tom.listFiles(sandbox.id), failure(ann.listFiles(sandbox.id))]);
+		expect(toms.items).toBeDefined();
+		expect(anns.code).toBe("forbidden");
+		expect(anns.message).toBe(SHARED_HOSTS_REFUSED);
+	});
+
+	it("ends each waiter's wait on time, though one starting still is read as often as it is checked", async () => {
+		const store = createMemoryStore();
+		const stub = createStubBackend();
+		const { tom } = setup(
+			{
+				...stub,
+				hostConnected: async (hostId: string) => {
+					// Longer than a look takes to come round, so there is always one it hasn't seen.
+					await new Promise((resolve) => setTimeout(resolve, 30));
+					return stub.hostConnected(hostId);
+				},
+			},
+			{ store, startHoldMs: 150, startPollMs: 5 },
+		);
+		const sandbox = await tom.createSandbox({ wait: true });
+		const running = await store.sandboxes.get(sandbox.id);
+		if (running === undefined) throw new Error("No record");
+		await store.sandboxes.put({ ...running, state: "starting" });
+		const late = setTimeout(() => void store.sandboxes.put(running), 1_500);
+		const refused = await failure(tom.listFiles(sandbox.id));
+		clearTimeout(late);
+		expect(refused.details?.code).toBe("sandbox_starting");
+	});
+
+	it("reads a starting sandbox again at once where its queued work ends during a read", async () => {
+		vi.useFakeTimers();
+		try {
+			const starting = { id: "sbx_1", accountId: "acc_1", state: "starting" } as StoredSandbox;
+			let endWork = () => {};
+			const work = new Promise<void>((resolve) => {
+				endWork = resolve;
+			});
+			const pending = new Map<string, Promise<unknown>>([[starting.id, work]]);
+			const reads: ((sandbox: StoredSandbox) => void)[] = [];
+			const access = createSandboxAccess({
+				store: createMemoryStore(),
+				now: Date.now,
+				apiBasePath: "/v1",
+				startHoldMs: 60_000,
+				startPollMs: 1_000,
+				work: { pending, settledOn: async (id: string) => void (await pending.get(id)) },
+				records: { mustGetSandbox: () => new Promise((resolve) => reads.push(resolve)) },
+				hosts: { mayShare: async () => true, requireHostReachable: async () => undefined },
+				activity: { noteActivity: () => undefined },
+			} as unknown as SandboxAccessOptions);
+			const running = access.requireRunningByToken(starting.id, starting);
+			reads[0]?.(starting);
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(reads).toHaveLength(2);
+
+			// The work ends while the poll's read is out, which answers what it saw before that.
+			pending.delete(starting.id);
+			endWork();
+			await vi.advanceTimersByTimeAsync(0);
+			reads[1]?.(starting);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads).toHaveLength(3);
+			reads[2]?.({ ...starting, state: "running" });
+			expect((await running).state).toBe("running");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("consumes an unread terminal boot result published while a waiter's host check is in flight", async () => {
+		const raw = createMemoryStore();
+		const stub = createStubBackend();
+		let holdChecks = false;
+		let hostCheckCalls = 0;
+		let releaseSecondCheck: (() => void) | undefined;
+		let enterSecondCheck = () => {};
+		const secondCheckEntered = new Promise<void>((resolve) => {
+			enterSecondCheck = resolve;
+		});
+		const backend: SandboxBackend = {
+			...stub,
+			hostConnected: async (hostId: string) => {
+				if (holdChecks) {
+					hostCheckCalls++;
+					// Suspend the waiter's host check on the intermediate `starting` poll while the poller finishes.
+					if (hostCheckCalls === 2) {
+						enterSecondCheck();
+						await new Promise<void>((done) => {
+							releaseSecondCheck = done;
+						});
+					}
+				}
+				return stub.hostConnected(hostId);
+			},
+		};
+		const { tom } = setup(backend, {
+			store: raw,
+			startHoldMs: 120,
+			startPollMs: 15,
+		});
+		const sandbox = await tom.createSandbox({ wait: true });
+		const running = await raw.sandboxes.get(sandbox.id);
+		if (running === undefined) throw new Error("No record");
+		await raw.sandboxes.put({ ...running, state: "starting" });
+
+		// Detect when the shared poller has read `running` while the waiter's host check is suspended.
+		let sawRunning = false;
+		const originalGet = raw.sandboxes.get.bind(raw.sandboxes);
+		raw.sandboxes.get = async (id) => {
+			const got = await originalGet(id);
+			if (got !== undefined && got.id === sandbox.id && got.state === "running") sawRunning = true;
+			return got;
+		};
+
+		holdChecks = true;
+		const pending = tom.runCommand(sandbox.id, { command: "echo ok" });
+		await secondCheckEntered;
+		// Transition to running and wait for the shared poller to publish the terminal result while the check is held,
+		// and let the caller's hold timer expire before releasing the suspended check.
+		await raw.sandboxes.put(running);
+		await vi.waitFor(() => expect(sawRunning).toBe(true));
+		await new Promise((resolve) => setTimeout(resolve, 140));
+		releaseSecondCheck?.();
+
+		const result = await pending;
+		expect(result.stdout).toContain("ok");
 	});
 });
 

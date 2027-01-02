@@ -42,6 +42,7 @@ export function createAccessAndEvents(
 		records,
 		hosts: hostRegistry,
 		activity,
+		live,
 	});
 
 	// What may still be made in an account being deleted (`account-fence.ts`).

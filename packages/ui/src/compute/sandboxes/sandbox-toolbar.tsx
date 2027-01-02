@@ -16,6 +16,7 @@ import { useShortcutsOn } from "../../primitives/shortcuts.ts";
 import { Kbd } from "../../primitives/spinner.tsx";
 import type { Sandbox } from "../compute-model.ts";
 import {
+	allFilterCounts,
 	creatorCount,
 	creatorFilters,
 	filterCounts,
@@ -24,13 +25,14 @@ import {
 	labelFilters,
 	NO_FILTERS,
 	poolFilters,
+	type SandboxFilterKey,
 	type SandboxFilters,
 	SNAPSHOT_FILTERS,
 	STATE_FILTERS,
 	TYPE_FILTERS,
 } from "./sandbox-filters.ts";
 
-type FilterKey = "state" | "snapshot" | "type" | "creator" | "pool" | "host" | "label";
+type FilterKey = SandboxFilterKey;
 
 /** One filter as the toolbar shows it: its options and the one chosen; counts are worked out only while its menu is open. */
 interface Filter {
@@ -40,7 +42,13 @@ interface Filter {
 	readonly options: readonly { readonly value: string; readonly label: string; readonly short?: string }[];
 }
 
-type CountsOf = (filter: Filter) => ReadonlyMap<string, number>;
+/** Inputs needed to compute filter facet counts lazily when a menu or dialog is open. */
+interface CountSource {
+	readonly sandboxes: readonly Sandbox[];
+	readonly filters: SandboxFilters;
+	readonly matched: readonly Sandbox[] | undefined;
+	readonly now: number;
+}
 
 /** Whether it narrows the list: its first option is "any". */
 const narrows = (filter: Filter): boolean => filter.value !== filter.options[0]?.value;
@@ -98,16 +106,31 @@ export function filtersOffered(
 /** A filter's dropdown: "State: Running", with each option's count, the current one ticked. */
 function FilterMenu({
 	filter,
-	countsOf,
+	source,
 	onChange,
 }: {
 	filter: Filter;
-	countsOf: CountsOf;
+	source: CountSource;
 	onChange: (value: string) => void;
 }) {
 	const [open, setOpen] = useState(false);
 	const on = narrows(filter);
-	const counts = open ? countsOf(filter) : undefined;
+	// Clock ticks only affect snapshot age buckets; other filters skip recounting when `now` ticks.
+	const effectiveNow = filter.key === "snapshot" || source.filters.snapshot !== "all" ? source.now : 0;
+	const counts = useMemo(
+		() =>
+			open
+				? filterCounts<FilterKey>(
+						source.sandboxes,
+						source.filters,
+						filter.key,
+						filter.options,
+						effectiveNow,
+						source.matched,
+					)
+				: undefined,
+		[open, source.sandboxes, source.filters, source.matched, effectiveNow, filter],
+	);
 	return (
 		<Menu
 			label={`Filter by ${filter.name.toLowerCase()}`}
@@ -142,14 +165,20 @@ function FilterMenu({
 /** The filters behind one button, each with its options to the side. */
 function MoreFilters({
 	filters,
-	countsOf,
+	source,
 	onChange,
 }: {
 	filters: readonly Filter[];
-	countsOf: CountsOf;
+	source: CountSource;
 	onChange: (key: FilterKey, value: string) => void;
 }) {
 	const [open, setOpen] = useState(false);
+	const needsClock = source.filters.snapshot !== "all" || filters.some((filter) => filter.key === "snapshot");
+	const effectiveNow = needsClock ? source.now : 0;
+	const countsByKey = useMemo(
+		() => (open ? allFilterCounts(source.sandboxes, source.filters, filters, effectiveNow, source.matched) : undefined),
+		[open, source.sandboxes, source.filters, source.matched, effectiveNow, filters],
+	);
 	return (
 		<Menu
 			label="More filters"
@@ -163,10 +192,10 @@ function MoreFilters({
 			size="sm"
 			onOpenChange={setOpen}
 			entries={
-				!open
+				countsByKey === undefined
 					? []
 					: filters.map((filter) => {
-							const counts = countsOf(filter);
+							const counts = countsByKey.get(filter.key);
 							return {
 								kind: "choices",
 								id: filter.key,
@@ -175,7 +204,7 @@ function MoreFilters({
 								choices: filter.options.map((option) => ({
 									value: option.value,
 									label: option.label,
-									detail: String(counts.get(option.value) ?? 0),
+									detail: String(counts?.get(option.value) ?? 0),
 								})),
 								onChoose: (value) => onChange(filter.key, value),
 							};
@@ -189,7 +218,7 @@ function MoreFilters({
 function FilterDialog({
 	open,
 	filters,
-	countsOf,
+	source,
 	left,
 	onChange,
 	onClear,
@@ -197,13 +226,19 @@ function FilterDialog({
 }: {
 	open: boolean;
 	filters: readonly Filter[];
-	countsOf: CountsOf;
+	source: CountSource;
 	/** How many sandboxes the filters and the search leave. */
 	left: number;
 	onChange: (key: FilterKey, value: string) => void;
 	onClear: () => void;
 	onClose: () => void;
 }) {
+	const needsClock = source.filters.snapshot !== "all" || filters.some((filter) => filter.key === "snapshot");
+	const effectiveNow = needsClock ? source.now : 0;
+	const countsByKey = useMemo(
+		() => (open ? allFilterCounts(source.sandboxes, source.filters, filters, effectiveNow, source.matched) : undefined),
+		[open, source.sandboxes, source.filters, source.matched, effectiveNow, filters],
+	);
 	return (
 		<Dialog
 			open={open}
@@ -221,10 +256,10 @@ function FilterDialog({
 				</>
 			}
 		>
-			{open ? (
+			{countsByKey !== undefined ? (
 				<div className="flex flex-col gap-4 py-1">
 					{filters.map((filter) => {
-						const counts = countsOf(filter);
+						const counts = countsByKey.get(filter.key);
 						return (
 							<SelectField
 								key={filter.key}
@@ -232,7 +267,7 @@ function FilterDialog({
 								value={filter.value}
 								options={filter.options.map((option) => ({
 									value: option.value,
-									label: `${option.label} (${counts.get(option.value) ?? 0})`,
+									label: `${option.label} (${counts?.get(option.value) ?? 0})`,
 								}))}
 								onChange={(event) => onChange(filter.key, event.currentTarget.value)}
 							/>
@@ -293,7 +328,7 @@ export function SandboxToolbar({
 }) {
 	const [choosing, setChoosing] = useState(false);
 	const shortcutsOn = useShortcutsOn();
-	const { state, snapshot, type, creator, pool, host, label } = filters;
+	const { state, snapshot, type, creator, pool, host, label, search: searchText } = filters;
 	// Which filters to offer and their options don't depend on the search or the clock, so typing and 30 s ticks skip them.
 	const offered = useMemo(() => {
 		for (const box of sandboxes)
@@ -304,8 +339,24 @@ export function SandboxToolbar({
 			{ viewerId, poolNames, hostNames },
 		);
 	}, [sandboxes, state, snapshot, type, creator, pool, host, label, viewerId, poolNames, hostNames]);
-	const countsOf: CountsOf = (filter) =>
-		filterCounts<FilterKey>(sandboxes, filters, filter.key, filter.options, now, matched);
+	const stableFilters = useMemo<SandboxFilters>(
+		() => ({ state, snapshot, type, creator, pool, host, label, search: searchText }),
+		[state, snapshot, type, creator, pool, host, label, searchText],
+	);
+	const countSource: CountSource = useMemo(
+		() => ({ sandboxes, filters: stableFilters, matched, now }),
+		[sandboxes, stableFilters, matched, now],
+	);
+	const { front, rest } = useMemo(() => {
+		// In front, the state and who made it, or the type where one person made them all; the rest behind one button.
+		const inFront = offered.filter(
+			(filter) =>
+				filter.key === "state" ||
+				filter.key === "creator" ||
+				(filter.key === "type" && !offered.some((each) => each.key === "creator")),
+		);
+		return { front: inFront, rest: offered.filter((filter) => !inFront.includes(filter)) };
+	}, [offered]);
 	const active = offered.filter(narrows);
 	const set = (key: FilterKey, value: string) => onChange({ ...filters, [key]: value });
 	const clear = () => onChange({ ...NO_FILTERS, search: filters.search });
@@ -365,7 +416,7 @@ export function SandboxToolbar({
 				<FilterDialog
 					open={choosing}
 					filters={offered}
-					countsOf={countsOf}
+					source={countSource}
 					left={left}
 					onChange={set}
 					onClear={clear}
@@ -374,14 +425,6 @@ export function SandboxToolbar({
 			</div>
 		);
 	}
-	// In front, the state and who made it, or the type where one person made them all; the rest behind one button.
-	const front = offered.filter(
-		(filter) =>
-			filter.key === "state" ||
-			filter.key === "creator" ||
-			(filter.key === "type" && !offered.some((each) => each.key === "creator")),
-	);
-	const rest = offered.filter((filter) => !front.includes(filter));
 	return (
 		<div className="kt-sandbox-toolbar flex min-w-0 items-start gap-2">
 			<div className="min-w-48 max-w-(--kt-popover-width) grow basis-48">{search}</div>
@@ -391,16 +434,16 @@ export function SandboxToolbar({
 						<FilterMenu
 							key={filter.key}
 							filter={filter}
-							countsOf={countsOf}
+							source={countSource}
 							onChange={(value) => set(filter.key, value)}
 						/>
 					))}
-					{rest.length === 0 ? null : <MoreFilters filters={rest} countsOf={countsOf} onChange={set} />}
+					{rest.length === 0 ? null : <MoreFilters filters={rest} source={countSource} onChange={set} />}
 					{rest.filter(narrows).map((filter) => (
 						<FilterMenu
 							key={filter.key}
 							filter={filter}
-							countsOf={countsOf}
+							source={countSource}
 							onChange={(value) => set(filter.key, value)}
 						/>
 					))}
