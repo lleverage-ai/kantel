@@ -16,7 +16,7 @@ export function createArchives(
 	return {
 		extractArchive: async (principal, { params, query }, request) => {
 			const { sandbox } = await deps.sandboxFor(principal, params.sandboxId, "files");
-			const running = await deps.requireRunning(principal, sandbox);
+			const running = await deps.requireRunning(principal, sandbox, "files");
 			const target = resolvePath(query.path, homeFor(sandbox.type));
 			const touching = mountsTouching(running.mounts, target);
 			if (touching.length > 0) {

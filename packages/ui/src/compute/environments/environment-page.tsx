@@ -1,4 +1,4 @@
-// One environment (compute console): its variables, secret files, repositories and egress grants, each with its own add
+// One environment (compute console): its variables, secret files, repositories and egress rules, each with its own add
 // and remove.
 
 import { useEffect, useState } from "react";
@@ -213,7 +213,7 @@ export function EnvironmentPage({
 
 			<GrantsSection
 				id="environment-grants-title"
-				title="Egress grants"
+				title="Egress rules"
 				description={`On top of the account's egress policy. Deny wins.${
 					inspected.length === 0 ? "" : ` The proxy decrypts HTTPS only to ${inspected.join(", ")}.`
 				}`}
@@ -230,7 +230,7 @@ export function EnvironmentPage({
 							},
 							(grants, expected) => source.setGrants(env.id, grants, expected),
 						),
-						"Saved the grants.",
+						"Saved the rules.",
 					)
 				}
 			/>

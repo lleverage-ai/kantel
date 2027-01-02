@@ -223,9 +223,9 @@ var grantFlags = []cli.Flag{
 	{Name: "path", Type: cli.String, Multiple: true, Value: "<pattern>", Description: "Only these paths: * is one segment, ** the rest; repeat it"},
 }
 
-const grantDetails = "Grants apply on top of the account's policy (kantel egress policy): the environment's, then the sandbox's own,\n" +
+const grantDetails = "These rules apply on top of the account's policy (kantel egress policy): the environment's, then the sandbox's own,\n" +
 	"and deny wins.\n" +
-	"A grant with --method or --path has the egress proxy open that domain's HTTPS to read each request.\n" +
+	"One with --method or --path has the egress proxy open that domain's HTTPS to read each request.\n" +
 	"Quote a pattern so your shell leaves its * alone:"
 
 // addedGrantID is where a new grant went: ` (id)` of the grant in after whose ID wasn't in before.

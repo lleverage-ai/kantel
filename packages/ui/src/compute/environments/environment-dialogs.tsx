@@ -127,7 +127,7 @@ export function DeleteEnvironmentDialog({
 				<strong>{env.name}</strong> and its values go for good.{" "}
 				{env.sandboxCount === 0
 					? "No sandbox uses it."
-					: `It comes off the ${plural(env.sandboxCount, "sandbox", "sandboxes")} using it: its variables and grants go and its protected variables stop working. Files and repositories it gave them stay.`}
+					: `It comes off the ${plural(env.sandboxCount, "sandbox", "sandboxes")} using it: its variables and egress rules go and its protected variables stop working. Files and repositories it gave them stay.`}
 			</p>
 		</ConfirmDelete>
 	);

@@ -86,6 +86,10 @@ export interface SnapshotsPageProps {
 	readonly viewHref?: (view: SnapshotsView) => string;
 	/** A saved snapshot whose hosts show when the page opens: for a story. */
 	readonly hostsOf?: string;
+	/** What the saved snapshots are searched for when the page opens: for a story. */
+	readonly initialSearch?: string;
+	/** A phone. */
+	readonly narrow?: boolean;
 }
 
 /**
@@ -130,7 +134,10 @@ export function SnapshotsPage({
 	onStartFrom,
 	viewHref,
 	hostsOf,
+	initialSearch = "",
+	narrow = false,
 }: SnapshotsPageProps) {
+	const [search, setSearch] = useState(initialSearch);
 	const [own, setOwn] = useState<SnapshotsView>(initialView);
 	const view = controlled ?? own;
 	const go = useCallback(
@@ -202,6 +209,9 @@ export function SnapshotsPage({
 					{...(hostsOf === undefined ? {} : { hostsOf })}
 					onBrowse={(saved) => browse(saved.id, saved.name, saved.kind)}
 					say={(text) => setNotice({ level: "info", text })}
+					search={search}
+					onSearch={setSearch}
+					narrow={narrow}
 				/>
 			) : (
 				<BySandbox
@@ -296,6 +306,7 @@ export function SnapshotsRoute({
 	sandboxHref,
 	newFromHref,
 	navigate,
+	narrow,
 	timing,
 }: {
 	source: ComputeSource;
@@ -311,6 +322,7 @@ export function SnapshotsRoute({
 	/** The address of New sandbox from a snapshot. */
 	newFromHref: (snapshotId: string) => string;
 	navigate: (path: string) => void;
+	narrow: boolean;
 	timing: { readonly now?: number };
 }) {
 	const listed: SnapshotsView = sandboxId === undefined ? { name: "saved" } : { name: "sandbox", sandboxId };
@@ -349,6 +361,7 @@ export function SnapshotsRoute({
 			sandboxHref={sandboxHref}
 			account={account}
 			view={view}
+			narrow={narrow}
 			onViewChange={(next) => {
 				if (next.name === "files") {
 					if (next.label !== undefined) labels.set(next.snapshotId, next.label);

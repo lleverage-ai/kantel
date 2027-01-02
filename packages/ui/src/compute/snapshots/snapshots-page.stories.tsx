@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Story, StoryDefault } from "../../workbench/ladle.ts";
-import type { FileRange, HistoryPage, SnapshotEntry } from "../compute-model.ts";
+import type { FileRange, HistoryPage, SnapshotEntry, SnapshotsSource } from "../compute-model.ts";
 import {
 	API_SERVER,
 	type ComputeFixtureOptions,
@@ -20,12 +20,21 @@ function Scenario({
 	options,
 	initialView,
 	hostsOf,
+	search,
+	change = (saved) => saved,
+	narrow = false,
 }: {
 	options?: ComputeFixtureOptions;
 	initialView?: SnapshotsView;
 	hostsOf?: string;
+	search?: string;
+	change?: (saved: SnapshotsSource["saved"]) => SnapshotsSource["saved"];
+	narrow?: boolean;
 }) {
-	const [source] = useState(() => createComputeFixtures(options));
+	const [source] = useState(() => {
+		const made = createComputeFixtures(options);
+		return { ...made, snapshots: { ...made.snapshots, saved: change(made.snapshots.saved) } };
+	});
 	return (
 		<SnapshotsPage
 			source={source.snapshots}
@@ -35,6 +44,8 @@ function Scenario({
 			now={FIXTURE_NOW}
 			{...(initialView === undefined ? {} : { initialView })}
 			{...(hostsOf === undefined ? {} : { hostsOf })}
+			{...(search === undefined ? {} : { initialSearch: search })}
+			narrow={narrow}
 			// The console opens New sandbox with the snapshot chosen; here the menu item is only shown.
 			onStartFrom={() => {}}
 		/>
@@ -43,6 +54,52 @@ function Scenario({
 
 /** An organisation's saved snapshots: microVMs and an isolate, one whose sandbox has since gone. */
 export const Saved: Story = () => <Scenario />;
+
+/** The same on a phone. */
+export const SavedMobile: Story = () => <Scenario narrow />;
+SavedMobile.meta = { width: 390 };
+
+/** What a CI job saves by name, two hundred of them, after the others: the page has them all once it has read each part. */
+const many =
+	(rest: "comes" | "hangs"): ((saved: SnapshotsSource["saved"]) => SnapshotsSource["saved"]) =>
+	(saved) =>
+	async (accountId, show) => {
+		const first = await saved(accountId);
+		show?.(first);
+		if (rest === "hangs") return new Promise<never>(() => {});
+		const [like] = first;
+		const jobs = Array.from({ length: 200 }, (_, at) => ({
+			...(like as (typeof first)[number]),
+			id: `ssn_ci_${at}`,
+			name: `ci-web-${1000 + at}`,
+			description: "",
+			sandboxName: "ci-runner",
+			labels: { commit: `c0ffee${at.toString(16).padStart(2, "0")}`, job: "web" },
+			createdAt: FIXTURE_NOW - (at + 30) * 86_400_000,
+			uses: 0,
+		}));
+		return [...first, ...jobs];
+	};
+
+/** Two hundred in the console, whose page is as tall as its window: they scroll under the search, which stays in view. */
+export const SavedMany: Story = () => (
+	<main className="kt-fill flex h-screen flex-col overflow-y-auto">
+		<Scenario change={many("comes")} />
+	</main>
+);
+
+/** One found among two hundred by its label. */
+export const Searched: Story = () => <Scenario change={many("comes")} search="commit=c0ffee2a" />;
+
+/** The same on a phone. */
+export const SearchedMobile: Story = () => <Scenario change={many("comes")} search="commit=c0ffee2a" narrow />;
+SearchedMobile.meta = { width: 390 };
+
+/** None has what is searched for. */
+export const SearchedNone: Story = () => <Scenario search="no such snapshot" />;
+
+/** None of those read so far does, with the rest on its way. */
+export const SearchedNoneSoFar: Story = () => <Scenario change={many("hangs")} search="ci-web" />;
 
 /** node22-base was saved on an outdated base: sandboxes started from it start on the old one, its badge says. */
 export const BaseOutdated: Story = () => <Scenario />;

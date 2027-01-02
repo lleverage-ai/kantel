@@ -1010,7 +1010,9 @@ describe("signed file URLs", () => {
 		expect(await put.json()).toEqual({ path: "/home/user/run.sh", size: 19, mode: "0755" });
 		const mode = await tom.runCommand(sandbox.id, { command: "stat -c %a run.sh" });
 		expect(mode.stdout.trim()).toBe("755");
-		for (const wrong of ["0000", "rwx", "4755"]) {
+		// Only its permissions: a file here is given no set-user-ID.
+		expect((await tom.createUploadUrl(sandbox.id, { path: "run.sh", mode: "4755" })).mode).toBe("0755");
+		for (const wrong of ["0000", "rwx"]) {
 			const refused = await failure(tom.createUploadUrl(sandbox.id, { path: "run.sh", mode: wrong }));
 			expect(refused.code).toBe("invalid");
 		}
@@ -1127,6 +1129,33 @@ describe("signed file URLs", () => {
 		release();
 		expect((await Promise.all(held)).map(({ status }) => status)).toEqual([404, 404, 200]);
 		expect(opens).toEqual(["/home/user/kept"]);
+	});
+
+	it("say what became of a sandbox that didn't start only while they still hold", async () => {
+		let fail: () => void = () => {};
+		let clock = Date.now();
+		const { tom, client, fetchApi } = setup({
+			mounts: false,
+			now: () => clock,
+			backend: () => ({
+				resume: () =>
+					new Promise((_resolve, reject) => {
+						fail = () => reject(new Error("Its disk is full"));
+					}),
+			}),
+		});
+		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
+		const key = await tom.createApiKey({ name: "k", preset: "agent" });
+		const revoked = await client(key.secret).createDownloadUrl(sandbox.id, { path: "f", ttlSeconds: 3600 });
+		const kept = await tom.createDownloadUrl(sandbox.id, { path: "f", ttlSeconds: 3600 });
+		await tom.stopSandbox(sandbox.id, { wait: true });
+		await tom.resumeSandbox(sandbox.id, { wait: false });
+		const held = [fetchApi(revoked.url), fetchApi(kept.url)];
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		await tom.revokeApiKey(key.key.id);
+		clock += 10_000;
+		fail();
+		expect((await Promise.all(held)).map(({ status }) => status)).toEqual([404, 409]);
 	});
 
 	/** What is sent `first` and, once `between` is over, the rest: a body that keeps moving meanwhile, for all anyone sees. */

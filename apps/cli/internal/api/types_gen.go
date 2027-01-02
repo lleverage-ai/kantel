@@ -4030,7 +4030,7 @@ type WebhookWithSecret struct {
 type WriteFileBody struct {
 	Content  string        `json:"content"`
 	Encoding *FileEncoding `json:"encoding,omitempty"`
-	// Octal permissions, such as `0755`.
+	// The file's octal permissions, such as `0755` (default `0644`); not `0000`.
 	Mode *string `json:"mode,omitempty"`
 	Path string  `json:"path"`
 }

@@ -1431,6 +1431,8 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			expect(personWatch?.status).toBe(200);
 			const personReader = personWatch!.body!.getReader();
 			await personReader.read(); // hello
+			// Its stop has ended, so the start below has nothing to wait for, after which a sign-in that ended is refused.
+			await api.service.idle();
 			sessionOpen = false;
 			await person.startSandbox(box.id);
 			expect(await cutOff(personReader, "starting"), `${kind.name} ended session watch cutoff`).toBe(true);

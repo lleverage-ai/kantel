@@ -86,7 +86,7 @@ export function createFileUrls(deps: FileUrlsDeps) {
 		request: Request,
 	): Promise<computeSchema.FileUrl> {
 		const { sandbox } = await access.sandboxFor(principal, sandboxId, "files");
-		const running = await access.requireRunning(principal, sandbox);
+		const running = await access.requireRunning(principal, sandbox, "files");
 		const path = resolvePath(body.path, homeFor(sandbox.type));
 		const mode = fileMode(body.mode);
 		if (path === "/") throw new KantelError("invalid", "A file URL is for a file, not /");
@@ -173,8 +173,14 @@ export function createFileUrls(deps: FileUrlsDeps) {
 			// One that is starting is waited for, as for any call that needs it running; a stopped one stays stopped. The URL
 			// may have ended during that wait, or one for the host's link: asked again only after either.
 			const asked = now();
-			const sandbox = await access.requireRunningByToken(grant.sandboxId, read);
-			if (sandbox !== read || now() - asked >= ASKED_FOR_MS) await stillGood(grant);
+			const askAgain = async (waited: boolean) => {
+				if (waited || now() - asked >= ASKED_FOR_MS) await stillGood(grant);
+			};
+			const sandbox = await access.requireRunningByToken(grant.sandboxId, read).catch(async (error: unknown) => {
+				await askAgain(false);
+				throw error;
+			});
+			await askAgain(sandbox !== read);
 			// The URL is the permission: no page it is opened from, or goes on to, is told it.
 			const headers = {
 				"cache-control": "no-store",

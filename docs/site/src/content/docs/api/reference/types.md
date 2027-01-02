@@ -3223,4 +3223,4 @@ An HTTPS endpoint that gets an account's events, signed as Standard Webhooks are
 | `path` | string | yes |  |
 | `content` | string | yes |  |
 | `encoding` | [FileEncoding](/api/reference/types/#fileencoding) | no |  |
-| `mode` | string | no | Octal permissions, such as `0755`. |
+| `mode` | string | no | The file's octal permissions, such as `0755` (default `0644`); not `0000`. |

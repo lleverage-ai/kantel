@@ -107,7 +107,7 @@ kantel-admin host add --name host-1
 ## Next
 
 - [Hosts](/hosts/): more machines, labels, where sandboxes go, updates and removing a host.
-- [Egress proxy](/sandboxes/egress-proxy/): allow and deny lists, grants, and your own upstream proxy.
+- [Egress proxy](/sandboxes/egress-proxy/): allow and deny lists, rules for one environment or sandbox, and your own upstream proxy.
 - [Environments and protected variables](/sandboxes/environments/): give sandboxes credentials they can use but never read.
 - [Command line](/tools/cli/): everything `kantel` does.
 - [Install Kantel](/self-hosting/install/#your-own-settings): sign-in email, a TLS address and the other settings.

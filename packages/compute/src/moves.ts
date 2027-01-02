@@ -172,7 +172,7 @@ export function createMoves(options: MovesOptions): Moves {
 		role: MemberRole,
 		sandboxId: string,
 	): Promise<computeSchema.SandboxMovePlan> {
-		const current = await settledFor(principal, sandboxId);
+		const current = await settledFor(principal, sandboxId, "sandboxes:write");
 		const moves = movesOf(backend);
 		requireMovable(current);
 		requireSetupScope(principal, role, current);
@@ -215,7 +215,7 @@ export function createMoves(options: MovesOptions): Moves {
 	 * that settled first, once.
 	 */
 	async function readToMove(principal: Principal, sandboxId: string, settled = false): Promise<StoredSandbox> {
-		const current = await settledFor(principal, sandboxId);
+		const current = await settledFor(principal, sandboxId, "sandboxes:write");
 		movesOf(backend);
 		if (!claims.stale("moving", current)) return current;
 		if (settled) {

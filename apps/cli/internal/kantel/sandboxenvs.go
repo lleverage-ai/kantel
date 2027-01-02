@@ -14,7 +14,7 @@ import (
 // detaching one on a sandbox that exists.
 
 const sandboxEnvironmentsDetails = "A sandbox's environments are in order: where two set the same variable, secret file or repo path,\n" +
-	"the later one wins, and the sandbox's own variables (kantel new -e K=V) win over them all. Their grants\n" +
+	"the later one wins, and the sandbox's own variables (kantel new -e K=V) win over them all. Their egress rules\n" +
 	"add up. In the table of them, SHADOWED is what of an environment a later one sets instead, PENDING says\n" +
 	"its secret files and repos are set up when the sandbox next runs, and POSITION is what kantel env attach\n" +
 	"--position takes."
@@ -111,7 +111,7 @@ func envAttachCommand() *cli.Command {
 		Flags: []cli.Flag{{Name: "position", Type: cli.String, Value: "<n>",
 			Description: "Where it goes: 0 is first, so every other one wins over it (default last, so it wins)"}},
 		Details: "New commands see its variables, and on a host that supports it so do new shells, while running processes\n" +
-			"keep what they started with. A running sandbox has its grants and protected variables once this answers,\n" +
+			"keep what they started with. A running sandbox has its egress rules and protected variables once this answers,\n" +
 			"or is said to get them shortly where its host is slow or away. It gets its secret files and repos now, a\n" +
 			"stopped one when it next runs. Attaching one the sandbox has already moves it to --position. A sandbox\n" +
 			"has at most 10. An API key needs the exec scope.\n\n" +
@@ -153,7 +153,7 @@ func envDetachCommand() *cli.Command {
 	return &cli.Command{
 		Name: "env detach", Summary: "Take an environment off a sandbox",
 		Args: []cli.Arg{{Name: "sandbox"}, {Name: "env"}},
-		Details: "Its variables are worked out again without it. Its protected variables stop resolving and its grants go\n" +
+		Details: "Its variables are worked out again without it. Its protected variables stop resolving and its egress rules go\n" +
 			"once this answers, or shortly after, as it says, where the sandbox's host is slow or away. The secret\n" +
 			"files it wrote and the repos it cloned stay in the sandbox. An API key needs the exec scope.",
 		Examples: []cli.Example{{What: "Take npm off a sandbox", Line: "kantel env detach web npm"}},
