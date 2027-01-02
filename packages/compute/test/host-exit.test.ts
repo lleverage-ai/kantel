@@ -235,7 +235,10 @@ describe("the commands of a sandbox whose VM ended, its host still being asked h
 			]);
 			return ends.get(command)?.() ?? { running: true };
 		};
-		const gateway = () => {
+		/** Whether the gateway that hears of the end has gone: what it does next never gets done. */
+		let gone = false;
+		const never = new Promise<never>(() => undefined);
+		const gateway = (goes = false) => {
 			const api = createComputeApi({
 				backend: {
 					...stub,
@@ -247,7 +250,10 @@ describe("the commands of a sandbox whose VM ended, its host still being asked h
 					start: async (...start) => ({ ...(await stub.start(...start)), bootedCold: true }),
 					keptCommands: { result, output: async () => ({ data: "", size: 0, ended: true }) } as never,
 				},
-				store: memory,
+				store: {
+					...memory,
+					unendedCommands: (sandbox) => (goes && gone ? never : memory.unendedCommands(sandbox)),
+				},
 				authenticatePerson: async () => PEOPLE["tom-token"],
 			});
 			opened.push(api);
@@ -260,7 +266,7 @@ describe("the commands of a sandbox whose VM ended, its host still being asked h
 			return { api, client };
 		};
 		// What runs the commands, what hears that the VM ended, and another.
-		const [runs, hears, other] = [gateway(), gateway(), gateway()];
+		const [runs, hears, other] = [gateway(), gateway(true), gateway()];
 		const { id } = await runs.client.createSandbox({ type: "microvm", wait: true });
 		const run = async () => (await runs.client.runCommand(id, { command: "make", detached: true })).id;
 		const commands = { succeeded: await run(), failed: await run(), forgotten: await run(), cut: await run() };
@@ -275,7 +281,12 @@ describe("the commands of a sandbox whose VM ended, its host still being asked h
 					Object.entries(commands).map(async ([name, command]) => [name, (await memory.commands.get(command))?.state]),
 				),
 			);
-		return { id, run, commands, memory, hears, other, states, ends, said, breaks, answers: () => answers() };
+		const goes = () => {
+			gone = true;
+			// Nor is it waited for.
+			opened.splice(opened.indexOf(hears.api), 1);
+		};
+		return { id, run, commands, memory, hears, other, states, ends, said, breaks, goes, answers: () => answers() };
 	}
 
 	const MEANWHILE = {
@@ -284,6 +295,8 @@ describe("the commands of a sandbox whose VM ended, its host still being asked h
 		"a list of them": ({ client }: Gateway, id: string) => client.listCommands(id),
 		"a sweep": ({ api }: Gateway) => api.service.sweep(),
 		"a start of it": ({ client }: Gateway, id: string) => client.startSandbox(id, { wait: true }),
+		"a stop of it": ({ client }: Gateway, id: string) => client.stopSandbox(id, { wait: true }),
+		"a delete of it": ({ client }: Gateway, id: string) => client.deleteSandbox(id),
 	};
 	type Gateway = { readonly api: ComputeApi; readonly client: ReturnType<typeof createKantelClient> };
 
@@ -335,13 +348,26 @@ describe("the commands of a sandbox whose VM ended, its host still being asked h
 		},
 	);
 
+	it.each(["a stop of it", "a delete of it"] as const)(
+		"%s is no reason to take a failure for its own",
+		async (what) => {
+			const { id, commands, memory, hears, other, states, goes, answers } = await setupAsked();
+			goes();
+			await hears.api.service.reportExit(STUB_HOST_ID, id, GUARD_KILL);
+			answers();
+			await MEANWHILE[what](other, id);
+			await vi.waitFor(async () =>
+				expect(await states()).toEqual({ succeeded: "exited", failed: "killed", forgotten: "killed", cut: "killed" }),
+			);
+			expect((await memory.commands.get(commands.failed))?.stderr).toMatch(/out of memory: the host ran short/i);
+		},
+	);
+
 	it("a read is told of a success by the host itself, and never waits long for one that doesn't answer", async () => {
-		const { id, commands, memory, hears, other, answers } = await setupAsked();
+		const { id, commands, hears, other, goes, answers } = await setupAsked();
 		const began = performance.now();
-		// As it is once the gateway that heard of the end has gone.
-		vi.spyOn(memory, "unendedCommands").mockImplementation(() => new Promise(() => undefined));
-		void hears.api.service.reportExit(STUB_HOST_ID, id, GUARD_KILL);
-		await vi.waitFor(async () => expect((await memory.sandboxes.get(id))?.state).toBe("error"));
+		goes();
+		await hears.api.service.reportExit(STUB_HOST_ID, id, GUARD_KILL);
 		expect((await other.client.getCommand(id, commands.succeeded)).state).toBe("running");
 		expect(performance.now() - began).toBeLessThan(3_000);
 		answers();

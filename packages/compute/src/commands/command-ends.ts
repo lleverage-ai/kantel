@@ -57,7 +57,8 @@ export interface CommandEnds {
 	endable<C extends CommandHead>(
 		command: C,
 		answered?: boolean,
-		certain?: boolean,
+		succeeded?: boolean,
+		beforeStop?: boolean,
 	): Promise<{ readonly gone: C | StoredCommand } | "hold" | "unknown" | "end">;
 	endedWithMemory<C extends CommandHead>(
 		command: C,
@@ -172,21 +173,22 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 		command: C,
 		/** The end is the backend's answer from where it ran, not a failure of its call (which its machine's stop makes). */
 		answered = false,
-		/** The end can't be its machine going as it is stopped or deleted: it succeeded, or was read before that was asked. */
-		certain = false,
+		/** It succeeded, which is a real end, whatever has become of its machine or memory since. */
+		succeeded = false,
+		/** Read before the stop or delete its sandbox is in was asked of its host, so it can't be its machine going for that. */
+		beforeStop = false,
 	): Promise<{ readonly gone: C | StoredCommand } | "hold" | "unknown" | "end"> {
 		let sandbox: StoredSandbox | undefined;
 		try {
 			sandbox = await store.sandboxes.get(command.sandboxId);
-			// A success is a real end, whatever has become of the memory it ran in since.
-			const gone = certain ? undefined : await endedWithMemory(command, sandbox, answered);
+			const gone = succeeded ? undefined : await endedWithMemory(command, sandbox, answered);
 			if (gone !== undefined) return { gone };
 			// Its call failed as its machine ended, which says nothing of whether it had succeeded: its host may yet.
-			if (!certain && sandbox !== undefined && mayHaveSucceeded(command, sandbox, now())) return "hold";
+			if (!succeeded && sandbox !== undefined && mayHaveSucceeded(command, sandbox, now())) return "hold";
 		} catch {
 			return "unknown";
 		}
-		if (!certain && (sandbox?.state === "stopping" || sandbox?.state === "deleting")) return "hold";
+		if (!succeeded && !beforeStop && (sandbox?.state === "stopping" || sandbox?.state === "deleting")) return "hold";
 		// A boot from its disk under way that lets its paused memory go once it has booted fresh.
 		if (sandbox?.memoryDropping !== undefined) return "hold";
 		// A boot of a sandbox that ran under way: a failed call may be its machine reset, which its publishing ends it for.
