@@ -154,11 +154,14 @@ export type StoredSandbox = Omit<
 	 * (`StoredCommand.memoryGeneration`). Written as its new machine is published (`boot`), once the host has booted it
 	 * fresh, or with the `error` its machine's end puts it in (`reportExit`, `reportGone`).
 	 *
+	 * `at` is from when the sweep sees that each of those commands has ended: as it went, or `settlesAt`. It is absent once
+	 * none is left, and the sweep then reads nothing more of the sandbox for them (`killDroppedOf`).
+	 *
 	 * `settlesAt`, of a machine that ended: until then its host may still say that a command succeeded before that, and
 	 * whoever hasn't been told how one ended leaves it as it is (`endedWithMemory`).
 	 */
 	readonly memoryDropped?: {
-		readonly at: number;
+		readonly at?: number;
 		readonly generation: number;
 		readonly why: string;
 		readonly settlesAt?: number;

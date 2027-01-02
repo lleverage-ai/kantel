@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	ANY_TIME,
 	createDutyTimer,
+	DROPPED_SWEEP_MS,
 	type Duty,
 	evacuationDue,
 	IDLE_STOP_GRACE_MS,
@@ -59,6 +60,9 @@ const cases: readonly (readonly [string, Partial<SweepSandboxSummary>, Partial<S
 	["stopping", { state: "stopping", stopClaimedAt: T }, { remakeStop: T + STOP_LEASE_MS }],
 	["stopping with no claim", { state: "stopping" }, { lease: ANY_TIME }],
 	["in error", { state: "error" }, {}],
+	["in error as its machine ended", { state: "error", memoryDroppedAt: T }, { endCommands: T }],
+	["running afresh from its disk", { state: "running", memoryDroppedAt: T }, { endCommands: T }],
+	["the same, over an hour ago", { state: "running", memoryDroppedAt: T - DROPPED_SWEEP_MS }, {}],
 	["in error and owed a stop", { ...PLACED, state: "error", stopFor: "unenforced" }, { stop: ANY_TIME }],
 	[
 		"in error and owed a stop its host refused lately",
@@ -86,7 +90,7 @@ const cases: readonly (readonly [string, Partial<SweepSandboxSummary>, Partial<S
 describe("sandboxDue", () => {
 	it.each(cases)("%s", (_name, fields, expected) => {
 		const sandbox: SweepSandboxSummary = { id: "sbx_1", type: "microvm", state: "running", ...fields };
-		const due = sandboxDue(sandbox, { seenAt: undefined, settles: true });
+		const due = sandboxDue(sandbox, { seenAt: undefined, settles: true, now: T });
 		const owed = Object.fromEntries(Object.entries(due).filter(([, at]) => at !== NEVER));
 		expect(owed).toEqual(expected);
 		expect(soonest(due)).toBe(Math.min(NEVER, ...Object.values(expected)));
@@ -94,8 +98,8 @@ describe("sandboxDue", () => {
 
 	it("counts a use this gateway saw and hasn't stored, and leaves what its backend can't settle", () => {
 		const idle = { id: "sbx_1", type: "microvm", state: "running", startedAt: 1, idleStopMinutes: 1 } as const;
-		expect(sandboxDue(idle, { seenAt: T, settles: true }).stop).toBe(T + 60_000 + IDLE_STOP_GRACE_MS);
-		const none = { seenAt: undefined, settles: false };
+		expect(sandboxDue(idle, { seenAt: T, settles: true, now: T }).stop).toBe(T + 60_000 + IDLE_STOP_GRACE_MS);
+		const none = { seenAt: undefined, settles: false, now: T };
 		expect(soonest(sandboxDue({ id: "sbx_1", type: "microvm", state: "starting" }, none))).toBe(NEVER);
 		expect(soonest(sandboxDue({ id: "sbx_1", type: "microvm", state: "starting", ...PLACED }, none))).toBe(NEVER);
 	});

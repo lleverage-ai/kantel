@@ -12,9 +12,6 @@ import { type CommandEnds, ranInGoneMemory } from "./command-ends.ts";
 import { type CommandHead, noted } from "./command-output.ts";
 import type { CommandResults } from "./command-results.ts";
 
-/** How long after a boot let go of a sandbox's memory the sweep looks for its commands from before (`killDroppedOf`). */
-export const DROPPED_SWEEP_MS = 60 * 60_000;
-
 /** How many of a resumed sandbox's pending kills go at once, and how long its boot waits for them in all. */
 const KILLS_AT_ONCE = 8;
 const KILLS_HOLD_MS = 5_000;
@@ -238,16 +235,12 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 	 * Has nothing left to tell each of a sandbox's commands whose memory went (`ranInGoneMemory`): one running is killed
 	 * (`endedWithMemory`), and one killed already needs its kill sent no more. Straight after the boot that let that memory
 	 * go, and by the sweep after, in case that failed. One that fails is left for the next, as are those whose host may
-	 * still say how they ended (`settlesAt`).
+	 * still say how they ended (`settlesAt`). Once none is left the sandbox's record says so, for every gateway: its
+	 * `memoryDropped` keeps no time to be looked for from.
 	 */
 	async function killDroppedOf(sandbox: StoredSandbox): Promise<void> {
 		const dropped = sandbox.memoryDropped;
-		// Oldest first: the sweep no longer looks at those kept longer than it looks for.
-		for (const [id, { at }] of cleared) {
-			if (now() - at < DROPPED_SWEEP_MS) break;
-			cleared.delete(id);
-		}
-		if (dropped === undefined || cleared.get(sandbox.id)?.generation === dropped.generation) return;
+		if (dropped?.at === undefined) return;
 		if (now() < (dropped.settlesAt ?? 0)) return;
 		let all = true;
 		for (const command of await store.unendedCommands(sandbox.id)) {
@@ -263,14 +256,17 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 				all = false;
 			}
 		}
-		// None left from before: this gateway's sweep looks no more, until its memory goes again.
 		if (!all) return;
-		cleared.delete(sandbox.id);
-		cleared.set(sandbox.id, { generation: dropped.generation, at: now() });
+		const { generation, why } = dropped;
+		await store.sandboxes.update(
+			sandbox.id,
+			(latest) =>
+				latest.memoryDropped?.at !== undefined && latest.memoryDropped.generation === generation
+					? { ...latest, memoryDropped: { generation, why } }
+					: undefined,
+			sandbox,
+		);
 	}
-
-	/** The sandboxes whose commands from before their memory went this gateway has seen all ended, and when, in order. */
-	const cleared = new Map<string, { readonly generation: number; readonly at: number }>();
 
 	return {
 		killStored,

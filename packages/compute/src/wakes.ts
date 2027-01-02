@@ -33,6 +33,7 @@ export function createWakes(options: WakesOptions): Wakes {
 		sandboxDue(summary, {
 			seenAt: seenActivity(summary.id),
 			settles: backend.settling !== undefined,
+			now: now(),
 		});
 
 	/**
