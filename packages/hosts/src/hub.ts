@@ -6,8 +6,8 @@
  *
  * A welcomed host may call Kantel for `secrets.fetch`, `env.fetch`, `bucket.fetch` and `disk.locate`: the hub answers
  * them through `secrets`, `env`, `bucketSource` and `diskLocate`, naming the host the connection was checked against,
- * never one the host names, so a host is given only its own sandboxes' values and bucket sources, and grants naming it. Its egress proxy's `egress` events go to
- * `onEgress`, and its `sandbox.mounts` events, checked, to `onMounts`.
+ * never one the host names, so a host is given only its own sandboxes' values and bucket sources, and grants naming it.
+ * Its egress proxy's `egress` events go to `onEgress`, and its `sandbox.mounts` events, checked, to `onMounts`.
  *
  * Put together here from its parts: the connections it holds (`hub-connections.ts`), calls to hosts (`hub-calls.ts`),
  * port and file streams (`hub-streams.ts`), what hosts ask (`hub-answers.ts`) and report (`hub-reports.ts`), and welcomes

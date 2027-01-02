@@ -10,9 +10,10 @@
  * Every stored event is delivered, even when the gateway that stored it dies before queueing its deliveries: an event is
  * written with its outbox record (`EventWrites.put`), which `enqueue` deletes only once the deliveries are queued, and
  * `drain()` queues the deliveries of any record still there `OUTBOX_GRACE_MS` after its event, on whichever gateway gets
- * there first. A started dispatcher (`start`) polls for nothing: it drains as it queues, and when the next is due. A delivery's ID comes from its event's and its webhook's (`deliveryId`) and is inserted only when absent,
- * so queueing an event again (that, a retry or an event stored again under its ID) adds no delivery. Receivers drop
- * duplicates by `webhook-id`, the event's ID, the same on every attempt and every redelivery.
+ * there first. A started dispatcher (`start`) polls for nothing: it drains as it queues, and when the next is due. A
+ * delivery's ID comes from its event's and its webhook's (`deliveryId`) and is inserted only when absent, so queueing
+ * an event again (that, a retry or an event stored again under its ID) adds no delivery. Receivers drop duplicates by
+ * `webhook-id`, the event's ID, the same on every attempt and every redelivery.
  */
 import type { computeSchema } from "@kantel/api";
 import { KantelError } from "@kantel/contracts";

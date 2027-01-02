@@ -7,8 +7,9 @@ import type { SandboxBase } from "./images.ts";
 import type { SandboxMount } from "./mounts.ts";
 
 /**
- * Where a sandbox runs. `isolate`: a V8 isolate (kantel-isolate) running a bash written in TypeScript over its /workspace, up in milliseconds. `microvm`: a
- * Firecracker microVM with its own kernel, root, Docker and /dev/kvm inside.
+ * Where a sandbox runs. `isolate`: a V8 isolate (kantel-isolate) running a bash written in TypeScript over its
+ * /workspace, up in milliseconds. `microvm`: a Firecracker microVM with its own kernel, root, Docker and /dev/kvm
+ * inside.
  */
 export type SandboxKind = "isolate" | "microvm";
 

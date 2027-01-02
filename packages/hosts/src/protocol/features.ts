@@ -68,8 +68,9 @@ export const HOST_FEATURES = {
 	/**
 	 * Templates: `template.build` and `template.delete`, and `sandbox.create`'s `template` (a template snapshot restored,
 	 * or the template's base image booted fresh with its setup run). Reported only by a host that can make a template's
-	 * root filesystem from an image (Docker there, which pulls and exports it). A host without it is never sent a template: one that predates them would drop `template` and boot the
-	 * default image as if it had made the sandbox from it.
+	 * root filesystem from an image (Docker there, which pulls and exports it). A host without it is never sent a
+	 * template: one that predates them would drop `template` and boot the default image as if it had made the sandbox
+	 * from it.
 	 */
 	templates: "template-build",
 	/**

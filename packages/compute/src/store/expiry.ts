@@ -20,7 +20,8 @@ import type { StoredDelivery } from "./webhooks.ts";
 export interface ExpiryWrites {
 	/**
 	 * Of the oldest records after `afterSeq`, those made before `before` and no longer under way: idempotency keys whose
-	 * call was answered or whose claim lapsed before then too, or deliveries no longer `pending`. Records go in as they are made, so it ends at the first one that is newer.
+	 * call was answered or whose claim lapsed before then too, or deliveries no longer `pending`. Records go in as they
+	 * are made, so it ends at the first one that is newer.
 	 */
 	pruneOldest(
 		kind: "idempotency" | "deliveries",

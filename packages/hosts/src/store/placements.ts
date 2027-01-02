@@ -3,10 +3,13 @@ import type { SandboxTier } from "../protocol.ts";
 import { admits, type HostRecord, type SaidOn } from "./hosts.ts";
 import { copy } from "./memory.ts";
 
-/** States in which a placement's microVM books its host's CPUs. */
+/** The states in which a microVM takes up its vCPUs on its host. A stopped or paused one doesn't. */
 export const BOOKING_STATES: readonly string[] = ["starting", "running", "stopping"];
 
-/** The vCPUs `placements`' live microVMs book on `hostId`, but `except`'s (a create placed again under its ID). */
+/**
+ * The vCPUs that the live microVMs among `placements` book on `hostId`. `except` is the ID of a sandbox to leave out:
+ * one being placed again under its own ID must not be counted twice.
+ */
 export function bookedOn(placements: readonly PlacementRecord[], hostId: string, except?: string): number {
 	return placements
 		.filter(
@@ -20,8 +23,9 @@ export function bookedOn(placements: readonly PlacementRecord[], hostId: string,
 }
 
 /**
- * Which host a sandbox is on: one, as its disk and memory are there. A move, or an upgrade on another host, is kept here
- * until the one write that makes it the other host's (`move`, `upgrade`, `cleanup`).
+ * Which host a sandbox is on. That is always one host, as its disk and memory are there. A move to another host, or an
+ * upgrade on one, is kept here while it is under way (`move`, `upgrade`). One write then makes the placement the other
+ * host's, and what is left on the first host is still to be deleted (`cleanup`).
  */
 export interface PlacementRecord {
 	readonly sandboxId: string;
@@ -36,27 +40,32 @@ export interface PlacementRecord {
 	readonly createdAt: number;
 	readonly updatedAt: number;
 	/**
-	 * The create attempt it was admitted for (`CreateSandboxInput.attempt`), which the host's reports of it are about: a
-	 * create's settlement takes only these as word on its own attempt. Absent: a first attempt's (a fork by a gateway from
-	 * before they said theirs).
+	 * The create attempt the placement was made for (`CreateSandboxInput.attempt`), which is the one its host's reports
+	 * are about. A create that is being settled goes by a placement only where the attempt is its own, as an earlier
+	 * attempt's says nothing of it. Absent means the first attempt, as on a fork by a gateway from before forks said
+	 * theirs.
 	 */
 	readonly attempt?: number;
 	/**
-	 * The template snapshot ID (`tsn_…`) sent to the host on this create attempt (`HostTemplateBoot.snapshot`), so a
-	 * lost create settled after a disconnect or gateway restart still knows which runtime's snapshot was restored.
+	 * The ID of the template snapshot (`tsn_…`) sent to the host on this create attempt (`HostTemplateBoot.snapshot`).
+	 * A create whose answer was lost, to a disconnect or a gateway's restart, is settled later, and this still says
+	 * which snapshot was restored.
 	 */
 	readonly templateSnapshotId?: string;
-	/** Resolved base image provenance of `templateSnapshotId`, persisted alongside it for lost-create settlement. */
+	/** The base image that `templateSnapshotId` was made from, kept for the same reason. */
 	readonly templateImage?: string;
 	/**
-	 * True when this create attempt had a template snapshot but placement chose a fresh host instead (`bootsFreshInstead`),
-	 * so a lost create settles as a fresh boot rather than claiming the primary snapshot.
+	 * Set where this create attempt had a template snapshot, but its host was chosen to boot the template fresh instead
+	 * (`bootsFreshInstead`). Without it, a create whose answer was lost would be settled as restored from that
+	 * snapshot.
 	 */
 	readonly templateBootedFresh?: true;
 	/**
-	 * An isolate's upgrade to a microVM under way, kept before anything is sent: its operation ID, the host its microVM
-	 * is (or may be) on and at what size, and whether that host does it itself (`host`) or Kantel copies the files to it
-	 * (`copy`), so one whose answer or gateway is lost is settled, not guessed.
+	 * An isolate's upgrade to a microVM, while it is under way. It is written before anything is sent, so that an
+	 * upgrade whose answer is lost, or whose gateway goes, is settled by what this says and never guessed at.
+	 *
+	 * `target` is the host the microVM is on, or may be, and `size` the microVM's size. `phase` is `host` where the
+	 * isolate's own host does the upgrade, and `copy` where Kantel copies the files to another host.
 	 */
 	readonly upgrade?: {
 		readonly operationId: string;
@@ -69,36 +78,46 @@ export interface PlacementRecord {
 			readonly diskGiB: number;
 		};
 		/**
-		 * The copy's own name to its target (as `PlacementRecord.admission`, which it becomes), so what deletes it there
-		 * deletes no other upgrade's. Absent on one its own host does, and on one a gateway from before it began.
+		 * The copy's own name to its target, which becomes the placement's `admission`. A delete there names it, and so
+		 * never deletes another upgrade's copy. Absent where the isolate's own host does the upgrade, and on one begun
+		 * by a gateway from before copies had names.
 		 */
 		readonly admission?: string;
 		/**
-		 * Who is rolling it back (`by`, one rollback's own token) until when: the gateway that may send its compensating
-		 * calls, so two never roll back the same upgrade at once. Lapsed, its gateway is taken to be gone.
+		 * Who is rolling the upgrade back: `by` is that one rollback's own token, and the claim lasts until `until`.
+		 * Only the gateway that holds it may send the calls that undo the upgrade, so that two never do so at once.
+		 * After `until` that gateway is taken to be gone, and another may claim the rollback.
 		 */
 		readonly settling?: { readonly by: string; readonly until: number };
 		/**
-		 * A rollback has begun, as a move's `rollingBack`: the microVM is never made the sandbox from then on, since its
-		 * delete may have landed already. Only a rollback that finishes clears it, with the upgrade.
+		 * Set once a rollback has begun. From then on the microVM is never made the sandbox, as a call to delete it may
+		 * have reached its host already. Only a rollback that finishes clears this, along with the upgrade.
 		 */
 		readonly rollingBack?: true;
 	};
 	/**
-	 * The last upgrades settled as ones that didn't happen (their operation IDs, newest last, `UPGRADES_OVER_KEPT` at
-	 * most): none begins after that, however late its gateway gets to it, as the compute plane has the isolate back.
+	 * The operation IDs of the last upgrades that were settled as never having happened, newest last
+	 * (`UPGRADES_OVER_KEPT` at most). None of these may begin any more. The compute plane has its isolate back by then,
+	 * and a gateway that was slow to begin one would otherwise upgrade it all the same.
 	 */
 	readonly upgradesOver?: readonly string[];
 	/**
-	 * A microVM's move to another host under way (docs/design/disk-store.md, "Moving a sandbox to another host"), kept
-	 * before anything is sent: its operation ID (the version its source exports, `sandbox.export`), the host it is (or
-	 * may be) copied to and at what size, how far it got (`copy`: its files being exported and fetched; for a running
-	 * sandbox's, `stop`: being stopped, then `final-copy`: copied again over the first copy; `start`: started on the
-	 * target), and the export's map digest once its source has made it, which the target's `disk.locate` is answered
-	 * from. A running sandbox's move (`live`) first exports it as it runs, as the version `moveLiveVersion` names, whose
-	 * map digest is `liveDigest`. Until the placement switches, a failure rolls it back (`settling`, as an upgrade's):
-	 * the target's copies cancelled, the source's exports deleted, the sandbox left where it was (stopped, once its move
-	 * has stopped it: the compute plane starts it again).
+	 * A microVM's move to another host, while it is under way (docs/design/disk-store.md, "Moving a sandbox to another
+	 * host"). It is written before anything is sent, so that a move whose gateway goes can be settled by what this
+	 * says. `operationId` is also the version its source exports (`sandbox.export`). `target` is the host the sandbox
+	 * is copied to, or may be, and `size` its size there.
+	 *
+	 * `phase` is how far the move has got. In `copy`, the files are exported and fetched. A running sandbox is then
+	 * stopped (`stop`), and its files copied again over the first copy (`final-copy`). In `start`, the sandbox is
+	 * started on the target.
+	 *
+	 * `mapDigest` is the digest of the export's map, once the source has made it, and the target's `disk.locate` is
+	 * answered from it. A running sandbox's move (`live`) makes its first export while the sandbox runs, as the version
+	 * `moveLiveVersion` names, and `liveDigest` is that one's map digest.
+	 *
+	 * A move that fails before the placement switches is rolled back: the target's copies are cancelled, the source's
+	 * exports are deleted, and the sandbox stays where it was. Where the move had stopped the sandbox, the compute
+	 * plane starts it again.
 	 */
 	readonly move?: {
 		readonly operationId: string;
@@ -114,77 +133,91 @@ export interface PlacementRecord {
 		};
 		readonly mapDigest?: string;
 		/**
-		 * Its memory moves too (`HOST_FEATURES.sandboxMoveMemory`, the hosts' fingerprints matching): a running sandbox is
-		 * stopped keeping it, and its export makes the same version of its memory's object (`sandbox-memory`), whose map
-		 * digest is `memoryDigest`.
+		 * Set where the sandbox's memory moves too, which needs hosts with `HOST_FEATURES.sandboxMoveMemory` and
+		 * matching fingerprints. A running sandbox is then stopped with its memory kept, and its export makes the same
+		 * version of the memory's own object (`sandbox-memory`), whose map digest is `memoryDigest`.
 		 */
 		readonly memory?: true;
 		readonly memoryDigest?: string;
+		/** Who is rolling the move back, and until when, as an upgrade's `settling`. */
 		readonly settling?: { readonly by: string; readonly until: number };
 		/**
-		 * A rollback has begun (its first claim): the move never switches from then on, whatever becomes of that claim,
-		 * since a compensating call may have landed already. Only a rollback that finishes clears it, with the move.
+		 * Set once a rollback has begun. From then on the move never switches the placement, whatever becomes of that
+		 * rollback's claim, as a call that undoes the copy may have reached a host already. Only a rollback that
+		 * finishes clears this, along with the move.
 		 */
 		readonly rollingBack?: true;
 	};
 	/**
-	 * The last move that switched the sandbox here (its operation ID) and the host it came from: kept until another move
-	 * switches it, so a move whose gateway went after the switch (its source's copy deleted or not) is settled as done,
-	 * never taken for one rolled back.
+	 * The last move that switched the sandbox to this host: its operation ID, and the host the sandbox came from. It is
+	 * kept until another move switches the sandbox. Without it, a move whose gateway went just after the switch would
+	 * be taken for one that was rolled back, when it is done.
 	 */
 	readonly moved?: { readonly operationId: string; readonly from: string };
 	/**
-	 * What is still to be deleted from another host (`hostId`), once that host can be reached: an upgraded microVM's
-	 * isolate, or a moved microVM's source copy (`tier` `microvm`; absent, an isolate). `fenced`: the copy a lost host's
-	 * fence held there, of a sandbox made again on another host since (`CreateSandboxInput.replacesLost`): deleted as a
-	 * fence's is, when that host connects again and before it is used (`onFence`).
+	 * A copy of the sandbox that is still to be deleted on another host (`hostId`), once that host can be reached. It
+	 * is what an upgrade left there, an isolate, or what a move left there, a microVM (`tier` is `microvm`).
+	 *
+	 * With `fenced`, it is the copy on a lost host, of a sandbox that has since been made again on another host
+	 * (`CreateSandboxInput.replacesLost`). It is deleted as any fenced copy is: when its host connects again, and
+	 * before that host is used (`onFence`).
 	 */
 	readonly cleanup?: {
 		readonly hostId: string;
 		readonly operationId: string;
 		readonly tier?: SandboxTier;
 		readonly fenced?: true;
-		/** With `fenced`: the copy's name to that host (`admission`), so what is made there since is never taken for it. */
+		/**
+		 * With `fenced`, the copy's name to that host (its `admission`), so that the delete never takes a sandbox made
+		 * there since.
+		 */
 		readonly admission?: string;
 	};
 	/**
-	 * When its host was counted as lost with it there (`HostsService.sandboxes.fence`): its state is `lost`, nothing its
-	 * host reports changes it, and the host deletes it when it connects again, before it is used (`onFence`); then the
-	 * placement goes. Absent: not fenced.
+	 * When the sandbox was fenced, its host being counted as lost with the sandbox on it
+	 * (`HostsService.sandboxes.fence`). Its state is `lost` from then on, and nothing the host reports changes that.
+	 * When the host connects again it has to delete the sandbox before it is used (`onFence`), and then the placement
+	 * goes. Absent where there is no fence.
 	 */
 	readonly fenced?: number;
 	/**
-	 * A copy its host made after the sandbox's placement went (a create's or fork's late answer, `fenceOrphan`), fenced
-	 * only so it is deleted there as a lost host's copy is: never a loss of the sandbox, so it is never reported to the
-	 * compute plane (`ComputeHooks.sandboxLost`) nor offered to its loss passes. So too for the copy of an attempt at
-	 * making the sandbox that was given up on (`LeftCopies.letGo`). It names no attempt, and nothing is placed over it.
+	 * Set on a copy that no sandbox needs, and that is fenced only to have its host delete it. Either its host made it
+	 * after the sandbox's placement had gone (a create's or fork's late answer, `fenceOrphan`), or the attempt that
+	 * made it was given up on (`LeftCopies.letGo`). No sandbox was lost with it, so the compute plane is never told of
+	 * a loss (`ComputeHooks.sandboxLost`), and its loss passes never see it. It names no attempt, and nothing is placed
+	 * over it.
 	 */
 	readonly orphan?: true;
 	/**
-	 * Its name to its host: its create or fork carries it, and the host keeps it with the sandbox. So a delete of what
-	 * this placement's attempt made names that and nothing made since under the same ID (`HostMethods.delete`).
+	 * The sandbox's name to its host. The create or fork that makes the sandbox carries the name, and the host keeps
+	 * it. A delete names it too (`HostMethods.delete`), and so removes only what this placement's attempt made, never a
+	 * sandbox made since under the same ID.
 	 */
 	readonly admission?: string;
 	/**
-	 * On a late copy (`orphan`): what its host has under its ID isn't this placement's own, and isn't known yet. Its fence
-	 * asks the host, and records whose it is (`admission`), before it has it deleted.
+	 * Set on an `orphan` whose host has something under the sandbox's ID that this placement didn't make. Whose it is
+	 * isn't known yet, and a delete by this placement's own name wouldn't remove it. So the fence first asks the host,
+	 * and records the name it answers (`admission`), before it has the copy deleted.
 	 */
 	readonly unidentified?: true;
 	/**
-	 * The gateway's run that is deleting a fenced copy on its host (`LeftCopies.runFences`), and when that is over
-	 * whatever became of the run. One is at its host at a time, and nothing is placed over it until that has ended: a host
-	 * from before `admission` deletes by the sandbox's ID alone.
+	 * Which run is deleting a fenced copy on its host (`LeftCopies.runFences`): `by` is the run's own token, and by
+	 * `until` it is over, whatever became of its gateway. Only one run is at the host at a time, and nothing is placed
+	 * over the copy meanwhile. A host from before `admission` deletes by the sandbox's ID alone, so a late delete would
+	 * take a sandbox made there since.
 	 */
 	readonly deleter?: { readonly by: string; readonly until: number };
 	/**
-	 * When its host had it again, after saying it hadn't (`lost`), while the compute plane is still to be told so: written
-	 * with the state that says it has, and gone once it has been told of that very return. So it is told whatever becomes of
-	 * the gateway meanwhile.
+	 * When the host had the sandbox again after saying it hadn't (`lost`), for as long as the compute plane is still to
+	 * be told. It is written together with the state that says so, and removed once the compute plane has been told of
+	 * that very return. So the compute plane is told even if the gateway goes in between.
 	 */
 	readonly returned?: number;
 }
 
-/** What placement needs from each host's placements: its booked microVM vCPUs and isolate owners. */
+/**
+ * What placement needs to know of the sandboxes on a host: the vCPUs its live microVMs book, and who owns its isolates.
+ */
 export interface HostPlacementSummary {
 	readonly bookedVcpus: number;
 	readonly owners: ReadonlySet<string>;
@@ -192,26 +225,31 @@ export interface HostPlacementSummary {
 
 /** Sandboxes' placements. */
 export interface PlacementsStore {
+	/** Writes a placement over whatever its sandbox has. */
 	putPlacement(placement: PlacementRecord): Promise<void>;
-	/** Puts a placement only while its sandbox has none, judged in the same write: whether it did. */
+	/** Writes a placement only where its sandbox has none, which the write itself checks. Answers whether it did. */
 	insertPlacement(placement: PlacementRecord): Promise<boolean>;
 	/**
-	 * Puts a placement only over its own, judged in the same write: its sandbox's placement on the same host, written at
-	 * the same `createdAt`, by the same name (`admission`), no fence holding it, and `on` as `updatePlacement`
-	 * has it. Whether it did.
+	 * Writes a placement only over an earlier record of the same one, which the write itself checks: on the same host,
+	 * made at the same `createdAt`, under the same `admission`, and not fenced. `on` is as in `updatePlacement`.
+	 * Answers whether it did.
 	 */
 	replacePlacement(placement: PlacementRecord, on?: SaidOn): Promise<boolean>;
 	/**
-	 * Puts a new sandbox's placement only while its host admits it (`admits`: neither draining nor revoked, and in
-	 * `poolId` where that is given and the host's pool is known), as one write. A create that read its host before a
-	 * drain is refused here, so a host drained, found empty and moved to another pool never takes one after (the compute
-	 * plane's move). Answers the pool its host was in as it admitted it (absent where it has none yet), or undefined,
-	 * writing nothing, when it didn't. With `maxVcpus` (its pool's vCPU cap, `Placement.maxVcpus`), a microVM is put only
-	 * while the host's live microVMs' vCPUs (`bookedOn`) and its own are at most that, or the host has none booked, checked
-	 * in the same write: else it answers "vcpus", writing nothing, so creates at once can't both take the last of it.
-	 * Only over the placement its caller read and may replace (`over`, exactly as it was), or none, judged in the same
-	 * write: with any other there it answers "taken", writing nothing. So a create that was overtaken since it looked
-	 * never writes over what a later one placed.
+	 * Writes a new sandbox's placement only while its host admits it (`admits`, which says what `poolId` does). The
+	 * host is checked in the same write, so a create that read its host before a drain is refused here. A host that was
+	 * drained and found empty, and so moved to another pool, never takes a sandbox after that.
+	 *
+	 * With `maxVcpus`, its pool's cap (`Placement.maxVcpus`), a microVM is placed only while the vCPUs that the host's
+	 * live microVMs book (`bookedOn`) and its own come to that at most, or while the host has none booked. That is
+	 * checked in the same write too, or two creates at once could both take the last of it.
+	 *
+	 * `over` is the placement its caller read and may replace, exactly as it was read. Any other placement there is
+	 * left alone, so a create that was overtaken never writes over what a later one placed.
+	 *
+	 * Answers the host's pool as the host admitted the sandbox, absent where it has none yet. Where nothing was
+	 * written, it answers `taken` for another placement there, `vcpus` for the cap, and undefined for a host that
+	 * doesn't admit it.
 	 */
 	placeOnTakingHost(
 		placement: PlacementRecord,
@@ -220,22 +258,26 @@ export interface PlacementsStore {
 		over?: PlacementRecord,
 	): Promise<{ readonly poolId?: string } | "vcpus" | "taken" | undefined>;
 	/**
-	 * Everything that has something on `hostId`, in one read: its own placements (a lost one not), and placements on
-	 * other hosts with an upgrade under way whose microVM is (or may be) there, or an upgraded isolate there still to be
-	 * deleted (`cleanup`). One read, so a handover between hosts (one write) is seen on one side of it or the other.
+	 * Every placement that has something on `hostId`: those of its own sandboxes, except the lost ones, and those on
+	 * other hosts with an upgrade's microVM, a move's copy or a copy still to be deleted (`cleanup`) there. It is all
+	 * one read. A sandbox's handover between hosts is one write, so the read sees it on one side or the other, and
+	 * never misses it.
 	 */
 	occupying(hostId: string): Promise<PlacementRecord[]>;
 	/**
-	 * Every placement with a pending fence on `hostId`, in one read: placements on `hostId` with `fenced` set, and
-	 * placements elsewhere with a fenced cleanup owed to `hostId` (`cleanup.hostId === hostId && cleanup.fenced`).
+	 * Every placement with a fenced copy on `hostId` still to be deleted, in one read: those on that host with `fenced`
+	 * set, and those elsewhere whose `cleanup` is fenced and names that host.
 	 */
 	fencedOn(hostId: string): Promise<PlacementRecord[]>;
 	/**
-	 * Changes a placement as it is now, atomically, as `updateHost` does a host: `change` is given the stored record and
-	 * answers the next (undefined leaves it), and a write that raced another is redone on the newer record. A host's
-	 * report goes through it, so one read before an upgrade's handover never writes back the placement it read. With `on`,
-	 * only while that is still its host's last connection (`SaidOn`). Resolves what was written, or undefined. A `change`
-	 * that answers the record it was given writes nothing, and that is resolved, as long as `on` holds.
+	 * Changes a placement as it is now, in the way `updateHost` changes a host. `change` is given the stored record and
+	 * answers the next one, or undefined to leave it, and is run again on the newer record where another write lands
+	 * first. A host's reports go through here, so that one read before an upgrade's handover never writes back the
+	 * placement it read.
+	 *
+	 * With `on`, the change is made only while that is still the last connection of its host (`SaidOn`). Resolves to
+	 * what was written, or undefined where nothing was. A `change` that answers the very record it was given writes
+	 * nothing, and that record is resolved, as long as `on` holds.
 	 */
 	updatePlacement(
 		sandboxId: string,
@@ -243,13 +285,15 @@ export interface PlacementsStore {
 		on?: SaidOn,
 	): Promise<PlacementRecord | undefined>;
 	/**
-	 * Changes a placement as `updatePlacement` does, only while the record of `hostId` still says it was last seen at
-	 * `seenAt` (absent: never), judged in the same write: a lost host's fence (`HostsService.sandboxes.fence`), which must
-	 * never land once the host has connected again, as its hello moves `lastSeenAt` before the host is used. A host with
-	 * no record never connects again, and doesn't stop it. On Postgres the host's row is locked in the same statement, so
-	 * a hello writing it waits for this write, and this one waits for a hello under way and then reads it. Resolves what
-	 * was written; undefined when `change` left it (so a placement fenced already is answered whatever its host did
-	 * since); `seen` when the host was seen since `seenAt`, writing nothing.
+	 * Changes a placement as `updatePlacement` does, but only while the record of `hostId` still says that the host was
+	 * last seen at `seenAt` (undefined: never). It is for a lost host's fence (`HostsService.sandboxes.fence`), which
+	 * must never land once the host has connected again. A hello moves `lastSeenAt` before the host is used, and the
+	 * host's record is checked in the same write as the placement. A host with no record never connects again, so it
+	 * doesn't stop the change.
+	 *
+	 * Resolves to what was written, or to `seen`, with nothing written, where the host was seen since `seenAt`.
+	 * Resolves to undefined where `change` leaves the placement, whatever its host did since, so that a placement
+	 * fenced already can be answered as fenced.
 	 */
 	updatePlacementUnseen(
 		sandboxId: string,
@@ -258,27 +302,32 @@ export interface PlacementsStore {
 		change: (placement: PlacementRecord) => PlacementRecord | undefined,
 	): Promise<PlacementRecord | "seen" | undefined>;
 	getPlacement(sandboxId: string): Promise<PlacementRecord | undefined>;
+	/** The placements on `hostId`, oldest first. */
 	placementsOn(hostId: string): Promise<PlacementRecord[]>;
-	/** The placements on each of `hostIds`, in one read: a host with none is absent. */
+	/** The placements on each of `hostIds`, oldest first. A host with none is absent. */
 	placementsOnHosts(hostIds: readonly string[]): Promise<Map<string, PlacementRecord[]>>;
-	/** Each host's booked microVM vCPUs (`BOOKING_STATES`) and isolate owners, in one read: a host with neither is absent. */
+	/** A summary of the placements on each of `hostIds`. A host with nothing to sum up is absent. */
 	placementSummaries(hostIds: readonly string[]): Promise<Map<string, HostPlacementSummary>>;
 	removePlacement(sandboxId: string): Promise<void>;
-	/** Removes a placement only if, as it is now, `should` says so, and `on` as `updatePlacement` has it: whether it did. */
+	/**
+	 * Removes a placement only where `should` says so of it as it is now, and only while `on` holds, as in
+	 * `updatePlacement`. Answers whether it did.
+	 */
 	removePlacementIf(sandboxId: string, should: (placement: PlacementRecord) => boolean, on?: SaidOn): Promise<boolean>;
 }
 
 /**
- * Whether a placement is what is left of a sandbox deleted while its upgrade still owed its old host the isolate's
- * removal: on that host, with its `cleanup` naming it.
+ * Whether a placement is only what is left of a deleted sandbox: the sandbox is gone, but a copy that an upgrade or a
+ * move left on another host is still to be deleted. The placement is then on that host itself, the one its `cleanup`
+ * names.
  */
 export function isLeftover(placement: PlacementRecord): boolean {
 	return placement.cleanup !== undefined && placement.cleanup.hostId === placement.hostId;
 }
 
 /**
- * Whether a placement has something on `hostId`: it is there (and not lost), or it is elsewhere with its upgrade's
- * microVM, its move's copy, or what is left of it to delete there.
+ * Whether a placement has something on `hostId`. Either its sandbox is there and isn't lost, or the sandbox is
+ * elsewhere, with its upgrade's microVM, its move's copy or a copy still to be deleted there.
  */
 export function occupies(placement: PlacementRecord, hostId: string): boolean {
 	if (placement.hostId === hostId) return placement.state !== "lost";
@@ -287,7 +336,7 @@ export function occupies(placement: PlacementRecord, hostId: string): boolean {
 	);
 }
 
-/** Whether a placement is as `other` was read, as it is kept (`JSON.stringify`). */
+/** Whether two placements are the same as they are kept, which is as `JSON.stringify` writes them. */
 export function sameRecord(placement: PlacementRecord, other: PlacementRecord | undefined): boolean {
 	return other !== undefined && JSON.stringify(placement) === JSON.stringify(other);
 }
@@ -350,7 +399,7 @@ export function memoryPlacements(hosts: ReadonlyMap<string, HostRecord>): Placem
 			return host.poolId === undefined ? {} : { poolId: host.poolId };
 		},
 		async updatePlacement(sandboxId, change, on) {
-			// Read, change and write with no await between them: nothing else runs in between.
+			// Nothing is awaited between the read and the write, so no other write lands between them.
 			const current = placements.get(sandboxId);
 			if (current === undefined) return undefined;
 			const next = change(copy(current));
@@ -359,7 +408,8 @@ export function memoryPlacements(hosts: ReadonlyMap<string, HostRecord>): Placem
 			return copy(next);
 		},
 		async updatePlacementUnseen(sandboxId, hostId, seenAt, change) {
-			// Read, change, check its host and write with no await between them: nothing else runs in between.
+			// Nothing is awaited between the read, the check of the host and the write, so no other write lands between
+			// them.
 			const current = placements.get(sandboxId);
 			if (current === undefined) return undefined;
 			const next = change(copy(current));

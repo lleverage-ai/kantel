@@ -88,9 +88,13 @@ export function lostCopyOf(
  *
  * | How it failed | Its placement |
  * | --- | --- |
- * | its host has something under its ID already, which can only be an earlier attempt's, made late | becomes that one's (`another's`), for its fence to find out whose it is and delete it by that: nothing it leaves is untracked |
- * | it was sent and never answered, so its host may have made it | stays (`kept`), `starting` and counted on that host, until the host says: its event once it is made, or its next hello (what it holds, or `lost`) |
+ * | its host has something under its ID already | becomes the record of that (`another's`), for its fence to delete it |
+ * | it was sent and never answered | stays (`kept`), `starting` and counted on that host |
  * | its host refused it, or was never reached | goes (`removed`): nothing was made |
+ *
+ * What a host has under the ID already can only be an earlier attempt's, made late. The fence finds out whose it is and
+ * deletes it by that name, so that nothing is left there untracked. After no answer, the host may have made the sandbox,
+ * and says so later: by its event once the sandbox is made, or by its next hello (what it holds, or `lost`).
  */
 export function failedPlacing(error: unknown): "another's" | "kept" | "removed" {
 	if (isKantelError(error, "conflict")) return "another's";

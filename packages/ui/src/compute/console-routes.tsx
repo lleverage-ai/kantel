@@ -66,7 +66,10 @@ export interface RouteProps {
 /** A page's chunk, and what its route passes on. */
 type PageRoute<K extends ComputeChunkKey> = (props: RouteProps & { readonly mod: ChunkModules[K] }) => ReactNode;
 
-/** The address of a sandbox's view, the same from one render to the next, for the list's rows, which are drawn again only when something of theirs is. */
+/**
+ * The address of a sandbox's view, the same from one render to the next, for the list's rows, which are drawn again
+ * only when something of theirs is.
+ */
 function useSandboxHref({ base, search, tabQuery }: Pick<RouteProps, "base" | "search" | "tabQuery">) {
 	const screenQuery = screenSearch(search, tabQuery);
 	return useCallback(

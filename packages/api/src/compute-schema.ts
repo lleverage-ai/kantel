@@ -1,8 +1,8 @@
 /**
  * The compute plane's wire shapes: accounts and organisations, sandboxes and their commands, files, ports and access,
  * snapshots, scoped API keys, the egress proxy's settings, environments and sandboxes' egress, templates, webhooks,
- * OpenTelemetry export, events, and the super-admin's hosts. The schemas are the contract: the types below are read from them (`Static`), and the SDK's types
- * are generated from them, so there is one definition of each shape.
+ * OpenTelemetry export, events, and the super-admin's hosts. The schemas are the contract: the types below are read
+ * from them (`Static`), and the SDK's types are generated from them, so there is one definition of each shape.
  *
  * No shape carries a host's address, a machine's provider ID or a credential, except a secret the caller is shown once
  * when it is made (an API key's, a webhook's signing secret, a host's join token). A protected variable's value and a

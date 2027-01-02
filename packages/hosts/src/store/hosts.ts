@@ -2,6 +2,7 @@
 import type { HostCapacity, HostFacts } from "../protocol.ts";
 import { copy } from "./memory.ts";
 
+/** A host that has joined, as the registry keeps it. */
 export interface HostRecord {
 	readonly id: string;
 	readonly name: string;
@@ -10,49 +11,54 @@ export interface HostRecord {
 	readonly credentialHash: string;
 	readonly revoked: boolean;
 	readonly draining: boolean;
-	/** When the host entered draining state; absent when not draining. */
+	/** When the host began to drain. Absent from one that isn't draining. */
 	readonly drainedAt?: number;
 	readonly joinedAt: number;
 	readonly lastSeenAt?: number;
-	/** As it last said in its hello. */
+	/** What the host said of itself in its last hello. */
 	readonly facts?: HostFacts;
-	/** As it last said in a hello or heartbeat. */
+	/** The capacity the host last reported, in a hello or a heartbeat. */
 	readonly capacity?: HostCapacity;
-	/** When Kantel received `capacity`. Absent from a record kept before it was written. */
+	/** When Kantel received `capacity`. Absent from a record written before Kantel kept the time. */
 	readonly capacityAt?: number;
 	/**
-	 * The account whose own host it is: only that account's sandboxes go on it. Absent for a host
-	 * the operator joined, which every account shares.
+	 * The account that owns the host: only that account's sandboxes go on it. Absent for a host the operator joined,
+	 * which every account shares.
 	 */
 	readonly accountId?: string;
 	/**
-	 * The pool it is in, as the compute plane keeps pools: from the join token it spent, or a move. Absent for a host
-	 * joined before pools, or with the registry's own join token, until the compute plane says.
+	 * The pool the host is in. The compute plane keeps the pools, and a host's comes from the join token it spent or
+	 * from a later move. For a host that joined before there were pools, or with one of the registry's own join tokens,
+	 * it is absent until the compute plane says.
 	 */
 	readonly poolId?: string;
 	/**
-	 * Its address in its pool's mesh (`HOST_FEATURES.mesh`), and the pool it was given in: one /128 in the pool's /48
-	 * (`mesh.ts`), kept so it stays the same across reconnects, and given again once the host is in another pool. Its
-	 * public key and endpoints are its facts' (`HostFacts.mesh`), as its last hello said. Absent until a host with the
-	 * feature is in a pool.
+	 * The host's address in its pool's mesh (`HOST_FEATURES.mesh`): one /128 in the pool's /48 (`mesh.ts`). It is kept
+	 * so that the address stays the same when the host reconnects. `poolId` is the pool it was given in, as a host that
+	 * has moved to another pool needs a new one. The host's public key and endpoints are in `facts.mesh`. Absent until
+	 * a host with the feature is in a pool.
 	 */
 	readonly mesh?: { readonly poolId: string; readonly address: string };
 	/**
-	 * The latest drain or undrain the compute plane ordered (`StoredHost.drainEpoch`): one older than it isn't taken, so
-	 * one held up can't undo a later one. Absent until one is ordered.
+	 * The number of the latest drain or undrain the compute plane ordered (`StoredHost.drainEpoch`). Only an order with
+	 * a higher number is taken, or one held up on its way could undo a later one. Absent until one is ordered.
 	 */
 	readonly drainEpoch?: number;
 	/**
-	 * The connection it last said hello on, by a name of its own, written with what the hello says of it: what it said on
-	 * one before changes no placement from then on (`SaidOn`). Absent until it says hello to a gateway that writes it.
+	 * A name for the connection the host last said hello on, written together with what that hello says. From then on,
+	 * what the host said on an earlier connection changes no placement (`SaidOn`). Absent until the host says hello to
+	 * a gateway that writes it.
 	 */
 	readonly connection?: string;
 }
 
 /**
- * The connection a host said something on, as its record had it then (`HostRecord.connection`). A placement write given
- * it is made only while that is still the host's last, judged in the same write. As a hello names its own before it reads
- * the host's placements, an earlier connection's word is either there for it to read, or never written.
+ * The connection a host said something on, by the name its record had then (`HostRecord.connection`). A placement write
+ * that is given one is made only while that is still the host's last connection, which the write itself checks. Without
+ * it, something said on an old connection and written late would undo what the host has said since.
+ *
+ * A hello writes the name of its own connection before it reads the host's placements. So a write for an earlier
+ * connection either lands before that read, which then sees it, or never lands.
  */
 export interface SaidOn {
 	readonly hostId: string;
@@ -60,10 +66,13 @@ export interface SaidOn {
 }
 
 /**
- * Whether `host` admits a new placement (a create, a snapshot's restore, a fork) or an upgrade's microVM: there, neither
- * draining nor revoked, and, kept to `poolId`, in that pool where its pool is known here (a host the compute plane hasn't
- * told its pool yet admits). The one rule for every admission: `placeOnTakingHost` writes under it in one statement
- * (the SQL stores as its own predicate, kept the same), and an upgrade checks its target by it once its intent is written.
+ * Whether `host` may take a new placement (a create, a snapshot's restore, a fork) or an upgrade's microVM. The host
+ * must have a record, and be neither draining nor revoked. With `poolId` it must be in that pool too, though a host
+ * whose pool isn't known here yet passes.
+ *
+ * Every admission goes by this one rule, so that nothing lands on a host once it is draining. `placeOnTakingHost`
+ * checks it in the same write as the placement, for which the SQL store has the rule as a predicate of its own: a
+ * change here must be made there too. An upgrade checks its target by it once its intent is written.
  */
 export function admits(host: HostRecord | undefined, poolId: string | undefined): host is HostRecord {
 	if (host === undefined || host.draining === true || host.revoked === true) return false;
@@ -75,18 +84,23 @@ export interface HostRecordsStore {
 	insertHost(host: HostRecord): Promise<void>;
 	getHost(id: string): Promise<HostRecord | undefined>;
 	hostByCredential(hash: string): Promise<HostRecord | undefined>;
-	/** Every host, revoked ones too, oldest first. */
+	/** Every host, oldest first, the revoked ones included. */
 	listHosts(): Promise<HostRecord[]>;
+	/** Writes a host's whole record over whatever is there, except that a revoked host stays revoked. */
 	putHost(host: HostRecord): Promise<void>;
 	/**
-	 * Changes a host as it is now, atomically: `change` is given the stored record and answers the next (undefined
-	 * leaves it). A write that raced another is redone on the newer record, so a report never undoes an operator's
-	 * change (its name, labels, drain) or a revocation. Resolves what was written, or undefined.
+	 * Changes a host's record as it is now. `change` is given the stored record and answers the next one, or undefined
+	 * to leave it. Where another write lands first, `change` is run again on the newer record, so that a host's report
+	 * never undoes an operator's change (of its name, labels or drain) or a revocation. Resolves to what was written,
+	 * or undefined where nothing was.
 	 */
 	updateHost(id: string, change: (host: HostRecord) => HostRecord | undefined): Promise<HostRecord | undefined>;
 }
 
-/** `HostRecordsStore` over a `Map`, which `memoryPlacements` reads too. */
+/**
+ * `HostRecordsStore` in memory. `memoryPlacements` is given the same `hosts`, for its writes that depend on a host's
+ * record.
+ */
 export function memoryHosts(hosts: Map<string, HostRecord>): HostRecordsStore {
 	return {
 		async insertHost(host) {
@@ -104,12 +118,13 @@ export function memoryHosts(hosts: Map<string, HostRecord>): HostRecordsStore {
 			return [...hosts.values()].sort((a, b) => a.joinedAt - b.joinedAt).map(copy);
 		},
 		async putHost(host) {
-			// Revocation sticks: a write that read the host before it was revoked doesn't bring its credential back.
+			// A revoked host stays revoked: whoever read it before then must not bring its credential back with this
+			// write.
 			const revoked = hosts.get(host.id)?.revoked === true;
 			hosts.set(host.id, copy(revoked ? { ...host, revoked: true } : host));
 		},
 		async updateHost(id, change) {
-			// Read, change and write with no await between them: nothing else runs in between.
+			// Nothing is awaited between the read and the write, so no other write lands between them.
 			const current = hosts.get(id);
 			if (current === undefined) return undefined;
 			const next = change(copy(current));

@@ -322,10 +322,10 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 
 	/**
 	 * Writes the intent to lose a sandbox with `hostId` (`StoredSandbox.losing`), under the `lastSeenAt` the host was judged
-	 * lost by (`seenAt`), before anything fences it, and answers the record holding it: only where it is `losableOn` that host (at `attempt`, for one whose record names no host) and
-	 * no other intent is, as it is when written, so a delete that went `deleting` first is never lost, and a delete after
-	 * finds the intent (`deleteSandbox`). One already intended for this host is answered as it is, one being deleted as
-	 * `deleting`, and any other as undefined.
+	 * lost by (`seenAt`), before anything fences it, and answers the record holding it: only where it is `losableOn`
+	 * that host (at `attempt`, for one whose record names no host) and no other intent is, as it is when written, so a
+	 * delete that went `deleting` first is never lost, and a delete after finds the intent (`deleteSandbox`). One
+	 * already intended for this host is answered as it is, one being deleted as `deleting`, and any other as undefined.
 	 */
 	async function intendLoss(
 		hostId: string,
@@ -370,10 +370,11 @@ export function createLostHosts(options: LostHostsOptions): LostHosts {
 	 * it (`lostEvent`), and its loss is finished (`finishLoss`). One whose delete was asked for (`deleteOwed`) is never
 	 * `lost` nor made again: it stays owed its delete, as one lost, which waits for no host (`finishOwedDelete`).
 	 *
-	 * Where nothing fences it (its host seen since the intent's `seenAt`, so the fence is refused, or its placement no longer there), the intent is dropped and nothing is lost. The
-	 * refusal is final: the fence lands only in a write that finds the host unseen since then (`BackendScheduler.fence`),
-	 * and one fenced already is answered, so no fence for this intent, another caller's under way included, lands after. A move or an upgrade under
-	 * way keeps it, fenced and intended, until settled. Any other failure leaves the intent for a later try.
+	 * Where nothing fences it (its host seen since the intent's `seenAt`, so the fence is refused, or its placement no
+	 * longer there), the intent is dropped and nothing is lost. The refusal is final: the fence lands only in a write
+	 * that finds the host unseen since then (`BackendScheduler.fence`), and one fenced already is answered, so no fence
+	 * for this intent, another caller's under way included, lands after. A move or an upgrade under way keeps it,
+	 * fenced and intended, until settled. Any other failure leaves the intent for a later try.
 	 */
 	async function settleLosing(sandbox: StoredSandbox): Promise<void> {
 		const intent = sandbox.losing;

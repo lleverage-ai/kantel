@@ -1,4 +1,7 @@
 /** What the memory store's parts share. */
 
-/** A record copied in or out, so that what its caller does with it never changes what is kept. */
+/**
+ * Copies a record on its way in or out of the store. Without that, a caller that changed the record it holds would
+ * change what the store keeps.
+ */
 export const copy = <T>(value: T): T => structuredClone(value);
