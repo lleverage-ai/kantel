@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -82,16 +83,79 @@ func (m *Manager) readManifestOf(id string) (account string, man Manifest, child
 		return "", nil, nil, err
 	}
 	if s.meta.Frozen != "" && s.children == nil {
-		s.children = map[string][]string{}
-		for k := range man {
-			dir := path.Dir(k)
-			if dir == "." {
-				dir = ""
-			}
-			s.children[dir] = append(s.children[dir], k)
-		}
+		s.man, s.children = man.byDirectory()
+		man = s.man
 	}
 	return s.meta.Owner, man, s.children, nil
+}
+
+// parentOf is the directory the entry at key is in, "" for the workspace's top.
+func parentOf(key string) string {
+	if dir := path.Dir(key); dir != "." && dir != "/" {
+		return dir
+	}
+	return ""
+}
+
+// byDirectory is man's names by the directory they are in, and man with a directory where one is only implied by what is
+// under it: a walk down from the top, as an upgrade to another host makes, finds every entry.
+func (man Manifest) byDirectory() (Manifest, map[string][]string) {
+	whole, children := maps.Clone(man), map[string][]string{}
+	for key := range man {
+		children[parentOf(key)] = append(children[parentOf(key)], key)
+		for dir := parentOf(key); dir != "" && dir != ".."; dir = parentOf(dir) {
+			if _, ok := whole[dir]; ok {
+				break
+			}
+			whole[dir] = Entry{Kind: "dir"}
+			children[parentOf(dir)] = append(children[parentOf(dir)], dir)
+		}
+	}
+	return whole, children
+}
+
+// under is the nearest thing above key that is there and isn't a directory, as "a file" or "a link"; "" where there is none.
+func (man Manifest) under(key string) (above, what string) {
+	for dir := parentOf(key); dir != ""; dir = parentOf(dir) {
+		switch e, ok := man[dir]; {
+		case !ok || e.Kind == "dir":
+		case e.Kind == "symlink":
+			return dir, "a link"
+		default:
+			return dir, "a file"
+		}
+	}
+	return "", ""
+}
+
+// takesFile refuses a file at key where a directory is, as the isolate's shell does, or under a file or a link: a path is
+// one thing. What is under a file no listing shows, and with an entry under a link the shell can't lay its files out at all.
+func (man Manifest) takesFile(key string) error {
+	if above, what := man.under(key); above != "" {
+		return conflict("/workspace/%s is %s, so nothing can be written under it", above, what)
+	}
+	e, there := man[key]
+	isDir := there && e.Kind == "dir"
+	if !there {
+		for k := range man {
+			isDir = isDir || strings.HasPrefix(k, key+"/")
+		}
+	}
+	if isDir {
+		return conflict("/workspace/%s is a directory", key)
+	}
+	return nil
+}
+
+// movable refuses an upgrade of a sandbox with an entry under a file or a link, which an older host's file writes and the
+// isolate's shell could leave: no directory of a microVM can hold both, and a copy that walks down misses the one under.
+func (man Manifest) movable() error {
+	for _, key := range slices.Sorted(maps.Keys(man)) {
+		if above, what := man.under(key); above != "" {
+			return conflict("it can't be upgraded: /workspace/%s is under /workspace/%s, which is %s. Delete one of them, or write it somewhere else, first", key, above, what)
+		}
+	}
+	return nil
 }
 
 // changeManifest has fn change the sandbox's manifest, unless run, which the change was asked for in, has ended. Its caller

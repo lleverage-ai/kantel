@@ -358,6 +358,40 @@ describe("an isolate's files on their way to another host", () => {
 		expect(await files.listWorkspace("sbx", "from")).toEqual([]);
 	});
 
+	// The rule is written twice, here and in kantel-host's own upgrade (apps/host/internal/isolate/upgrade.go), which its
+	// test holds to the same samples.
+	const links = JSON.parse(
+		readFileSync(new URL("../../../apps/host/internal/isolate/testdata/links.json", import.meta.url), "utf8"),
+	) as { files: string[]; links: Record<string, [string, string]>; refused: Record<string, string> };
+	const listedWith = async (targets: readonly (readonly [string, string])[]) => {
+		const workspace = new Map<string, Entry>(targets.map(([name, target]) => [name, { target }]));
+		for (const name of links.files) {
+			workspace.set(name, { kind: "file", data: bytes(1) });
+			const parts = name.split("/").slice(0, -1);
+			parts.forEach((_, index) => {
+				workspace.set(parts.slice(0, index + 1).join("/"), { kind: "dir" });
+			});
+		}
+		const entries = await hosts(workspace).files.listWorkspace("sbx", "from");
+		return new Map(entries.flatMap((entry) => (entry.kind === "symlink" ? [[entry.name, entry.target]] : [])));
+	};
+
+	it("have each link point at the same file there, as kantel-host's own upgrade has it", async () => {
+		const made = await listedWith(Object.entries(links.links).map(([name, [target]]) => [name, target]));
+		expect(Object.fromEntries(made)).toEqual(
+			Object.fromEntries(Object.entries(links.links).map(([name, [, becomes]]) => [name, becomes])),
+		);
+	});
+
+	it.each(Object.entries(links.refused))("leave a link to %s for the microVM to refuse", async (target, left) => {
+		const jump = links.links.jump?.[0] ?? "";
+		const made = await listedWith([
+			["jump", jump],
+			["out", target],
+		]);
+		expect(made.get("out")).toBe(left);
+	});
+
 	it("are refused where their names alone are too much to hold", async () => {
 		const { files, listsInstead } = hosts(new Map());
 		const long = "n".repeat(4000);

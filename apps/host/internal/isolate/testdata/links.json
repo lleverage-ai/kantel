@@ -1,0 +1,36 @@
+{
+	"files": ["src/a.txt", "src/x", "src/deep/x", "top.txt"],
+	"links": {
+		"abs": ["/workspace/src/a.txt", "src/a.txt"],
+		"src/up": ["/workspace/top.txt", "../top.txt"],
+		"top": ["/workspace", "."],
+		"top-slash": ["/workspace/", "."],
+		"src/deep/root": ["/workspace", "../.."],
+		"src/dir": ["/workspace/src/deep/", "../src/deep/"],
+		"dotdot": ["/workspace/src/../top.txt", "src/../top.txt"],
+		"missing": ["/workspace/nope.txt", "nope.txt"],
+		"double": ["/workspace//src/a.txt", "src/a.txt"],
+		"rel": ["src/a.txt", "src/a.txt"],
+		"jump": ["/workspace/src/deep", "src/deep"],
+		"to-file": ["/workspace/jump/../../top.txt", "top.txt"],
+		"rel-through": ["jump/../../top.txt", "top.txt"],
+		"src/rel-through": ["../jump/../../top.txt", "../top.txt"],
+		"through-to-top": ["jump/../..", "."],
+		"src/through-to-top": ["../jump/../..", ".."],
+		"src/via": ["../jump/../x", "../jump/../x"]
+	},
+	"refused": {
+		"/etc/passwd": "/etc/passwd",
+		"/workspace/../etc/passwd": "../etc/passwd",
+		"/workspaces/x": "/workspaces/x",
+		"jump/../../../etc/passwd": "jump/../../../etc/passwd",
+		"/workspace/jump/../../..": "jump/../../..",
+		"jump/../../missing/../top.txt": "jump/../../missing/../top.txt",
+		"jump/../../top.txt/../top.txt": "jump/../../top.txt/../top.txt",
+		"jump/../../top.txt/.": "jump/../../top.txt/.",
+		"jump/../../top.txt/./.": "jump/../../top.txt/./.",
+		"jump/../../top.txt/": "jump/../../top.txt/",
+		"jump/../../missing/.": "jump/../../missing/.",
+		"out/../../top.txt": "out/../../top.txt"
+	}
+}
