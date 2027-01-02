@@ -20,6 +20,7 @@ import type { HostViews } from "./host-views.ts";
 /** A host whose credential no running backend holds (an account's own, account hosts off) can't be revoked. */
 export const HOST_NOT_REVOCABLE =
 	"This host's credential is kept by a part of the deployment that is off (account hosts); turn it on to revoke the host";
+
 /** The states a revoked host's sandbox is moved to `error` from (`strandOn`): a delete under way is left to it. */
 const STRANDABLE: readonly computeSchema.SandboxState[] = ["starting", "running", "stopping", "stopped", "paused"];
 
