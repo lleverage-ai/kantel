@@ -30,8 +30,8 @@ afterEach(async () => {
 /** `stamps`: whether the host names each machine it boots (`HOST_FEATURES.exitStamps`). */
 async function setup(stamps = true) {
 	const memory = createMemoryStore();
-	/** How many of the next writes fail: of a sandbox's record, and of its placement. */
-	const failing = { records: 0, placements: 0 };
+	/** How many of the next writes fail, of a sandbox's record and of its placement, and of the reads of a placement. */
+	const failing = { records: 0, placements: 0, reads: 0 };
 	const fails = (which: keyof typeof failing) => {
 		if (failing[which] === 0) return;
 		failing[which] -= 1;
@@ -44,6 +44,10 @@ async function setup(stamps = true) {
 		quiet,
 	} = heldStore({
 		...hosts,
+		getPlacement: async (...args: Parameters<HostStore["getPlacement"]>) => {
+			fails("reads");
+			return hosts.getPlacement(...args);
+		},
 		updatePlacement: async (...args: Parameters<HostStore["updatePlacement"]>) => {
 			fails("placements");
 			return hosts.updatePlacement(...args);
@@ -77,6 +81,7 @@ async function setup(stamps = true) {
 			reportExit: (...report) => api.service.reportExit(...report),
 			reportGone: (...report) => api.service.reportGone(...report),
 			reportBack: (...report) => api.service.reportBack(...report),
+			reportHealth: (...report) => api.service.reportHealth(...report),
 		});
 		closers.push(() => to.close());
 	};
@@ -124,6 +129,7 @@ async function setup(stamps = true) {
 		host,
 		settled,
 		id,
+		running: held,
 		stopped: { ...held, state: "stopped" } as HostSandbox,
 		/** As the host has it once its machine ended without Kantel asking. */
 		ended: { ...held, state: "stopped", error: WHY } as HostSandbox,
@@ -267,8 +273,8 @@ describe.each([
 ])("that a sandbox's machine ended, on a host that $host,", ({ stamps }) => {
 	const inError = { state: "error", reason: hostExitReason(WHY) };
 
-	it.each(["records", "placements"] as const)(
-		"is said again on a heartbeat where its %s couldn't be written",
+	it.each(["records", "placements", "reads"] as const)(
+		"is said again on a heartbeat where its %s failed",
 		async (which) => {
 			const { root, failing, says, beats, id, ended, now } = await setup(stamps);
 			failing[which] = 1;
@@ -381,6 +387,86 @@ describe.each([
 		expect(reported).not.toHaveBeenCalled();
 		expect((await now()).state).toBe("running");
 	});
+});
+
+describe("that a running sandbox's guest agent answers, or doesn't,", () => {
+	const mute = (sandbox: HostSandbox, healthAt?: number) =>
+		({ ...sandbox, health: "unresponsive", healthReason: "no answer", healthAt }) as HostSandbox;
+	const well = (sandbox: HostSandbox, healthAt?: number) => ({ ...sandbox, healthAt }) as HostSandbox;
+	const later = Date.now() + 60_000;
+
+	it.each(["records", "reads", "placements"] as const)(
+		"is said again on a heartbeat where that it answers again met %s that failed",
+		async (which) => {
+			const { failing, says, beats, running, now } = await setup();
+			await says(mute(running, later));
+			expect((await now()).health).toBe("unresponsive");
+			failing[which] = 1;
+			await says(well(running, later + 1));
+			expect((await now()).health).toBe("unresponsive");
+			await beats();
+			expect((await now()).health).toBe("ok");
+		},
+	);
+
+	it("is said again where a hello said it", async () => {
+		const { failing, connects, beats, running, now } = await setup();
+		failing.records = 1;
+		await connects(mute(running, later));
+		expect((await now()).health).not.toBe("unresponsive");
+		await beats();
+		expect((await now()).health).toBe("unresponsive");
+	});
+
+	it.each([true, false])(
+		"is never said again once it has said more, a host that stamps it or not (%s)",
+		async (stamps) => {
+			const { api, failing, says, beats, running, now } = await setup(stamps);
+			const at = (n: number) => (stamps ? later + n : undefined);
+			failing.records = 1;
+			await says(mute(running, at(0)));
+			await says(well(running, at(1)));
+			const reported = vi.spyOn(api.service, "reportHealth");
+			await beats();
+			expect(reported).not.toHaveBeenCalled();
+			expect((await now()).health).not.toBe("unresponsive");
+		},
+	);
+
+	it("never counts against a machine booted since", async () => {
+		const { api, root, host, hosts, id, running, now } = await setup();
+		const hostId = (await hosts.getPlacement(id))?.hostId ?? "";
+		await root.stopSandbox(id, { wait: true });
+		await root.startSandbox(id, { wait: true });
+		const booted = host.sandboxes.get(id)?.healthAt ?? 0;
+		expect(booted).toBeGreaterThan(running.healthAt ?? 0);
+		await api.service.reportHealth(hostId, id, "unresponsive", "no answer", booted - 1);
+		expect((await now()).health).not.toBe("unresponsive");
+		await api.service.reportHealth(hostId, id, "unresponsive", "no answer", booted + 1);
+		expect((await now()).health).toBe("unresponsive");
+	});
+});
+
+describe("what a host says of a sandbox it has no placement for", () => {
+	it("isn't asked about again on its heartbeats, and leaves what it says of its own as it was", async () => {
+		const { hosts, failing, says, beats, id, ended, now } = await setup();
+		failing.records = 1;
+		await says(ended);
+		for (const other of ["sbx-none", "x".repeat(10_000)]) await says({ ...ended, id: other } as HostSandbox);
+		// An earlier attempt's, by another name: not the one that ended.
+		await says({ ...ended, state: "deleted", error: undefined, admission: "adm_earlier" } as HostSandbox);
+		const read = vi.spyOn(hosts, "getPlacement");
+		await beats();
+		expect(new Set(read.mock.calls.map(([sandboxId]) => sandboxId))).toEqual(new Set([id]));
+		expect((await now()).state).toBe("error");
+	});
+});
+
+it("passes over what a host says of an ID Kantel could never have given it, which it would otherwise keep", async () => {
+	const { failing, says, ended } = await setup();
+	failing.reads = 1;
+	await says({ ...ended, id: "x".repeat(10_000) } as HostSandbox);
+	expect(failing.reads).toBe(1);
 });
 
 describe("an exit said again", () => {

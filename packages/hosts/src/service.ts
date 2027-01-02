@@ -34,7 +34,7 @@ import { type HostHello, HostMethods, SANDBOX_MEMORY_KIND } from "./protocol.ts"
 import type { HostReleases } from "./releases.ts";
 import { createSandboxCalls } from "./sandbox-calls.ts";
 import { createSandboxDeletes } from "./sandbox-deletes.ts";
-import { createSandboxReports, type SandboxReports, type Words } from "./sandbox-reports.ts";
+import { createSandboxReports, type HelloReports, type SandboxReports } from "./sandbox-reports.ts";
 import { sizeOn } from "./scheduler.ts";
 import type { HostRecord, HostStore, PlacementRecord } from "./store.ts";
 import { createTemplateBuilds, type TemplateBuilds } from "./template-builds.ts";
@@ -270,13 +270,13 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			return { before, reported };
 		}
 	};
-	/** `heldStill`: whether the connection it came on is still the host's last. `unsaid`: what `reports.onHello` gave it. */
+	/** `heldStill`: whether the connection it came on is still the host's last. `came`: what `reports.onHello` gave it. */
 	const hello = async (
 		hostId: string,
 		connection: string,
 		message: HostHello,
 		heldStill: () => Promise<boolean>,
-		unsaid: Words,
+		came: HelloReports,
 	): Promise<void> => {
 		const facts = parseHostFacts(message.facts);
 		if (!facts.ok) throw new Error(`The hello's facts aren't valid: ${facts.reason}`);
@@ -301,15 +301,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		room.reported(hostId);
 		// Go marshals an empty list as null (kantel-host 0.1.0-dev on a host with no sandboxes).
 		const sandboxes = message.sandboxes ?? [];
-		const { held, leftovers } = await reports.reconcile(
-			hostId,
-			sandboxes,
-			facts.value,
-			reported,
-			now,
-			heldStill,
-			unsaid,
-		);
+		const { held, leftovers } = await reports.reconcile(hostId, sandboxes, facts.value, reported, now, heldStill, came);
 		snapshots.onHello(hostId, facts.value.features);
 		await copies.onHello(hostId, leftovers, held);
 		if (held.size > 0) {
@@ -331,13 +323,13 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			// takes calls here.
 			const link = linked(hostId);
 			const heldStill = stillHolds(hostId, link);
-			const unsaid = reports.onHello(hostId);
+			const came = reports.onHello(hostId);
 			const claim = await link.claim.catch((error: unknown) => {
 				link.settle(false);
 				throw error;
 			});
 			try {
-				await hello(hostId, link.connection, message, heldStill, unsaid);
+				await hello(hostId, link.connection, message, heldStill, came);
 				link.settle(true);
 			} catch (error) {
 				link.settle(false);
@@ -400,6 +392,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			snapshots.onDisconnected(hostId);
 			welcomes.onDisconnected(hostId);
 			copies.onDisconnected(hostId);
+			reports.onDisconnected(hostId);
 			heartbeats.onDisconnected(hostId);
 			holdings.onDisconnected(hostId);
 			unlinked(hostId);
