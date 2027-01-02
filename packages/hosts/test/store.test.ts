@@ -185,6 +185,10 @@ function behaves(open: () => Promise<HostStore>) {
 		expect(await store.replacePlacement({ ...named, admission: "adm_1", state: "running" })).toBe(false);
 		expect(await store.replacePlacement({ ...placement("s2", "host_b", 6), state: "running" })).toBe(false);
 		expect(await store.replacePlacement({ ...named, state: "stopped" })).toBe(true);
+		// Only from the states said, where any are.
+		const running = { ...named, state: "running" };
+		expect(await store.replacePlacement(running, undefined, ["starting", "lost"])).toBe(false);
+		expect(await store.replacePlacement(running, undefined, ["starting", "stopped"])).toBe(true);
 	});
 
 	it("places a new sandbox only on a host that is neither draining nor revoked, in one write", async () => {

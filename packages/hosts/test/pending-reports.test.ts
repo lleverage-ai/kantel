@@ -1,16 +1,18 @@
 // What a host has said is kept only while it is still to be taken, only the newest of each sandbox, and only so much of it.
 import { describe, expect, it } from "vitest";
-import { createPendingReports, type HostReport } from "../src/pending-reports.ts";
-import { barrier } from "./barrier.ts";
+import { createPendingReports, type HostReport, type PendingReportsOptions } from "../src/pending-reports.ts";
+import { createReportTurns } from "../src/report-turns.ts";
+import { barrier, turn } from "./barrier.ts";
 
 /** Reports by name, each failing while it is in `away`, and what came of their tries. */
-function setup() {
+function setup(options?: PendingReportsOptions) {
 	const away = new Set<string>();
 	const tried: string[] = [];
 	const failures: string[] = [];
 	const names = new Map<HostReport, string>();
-	const pending = createPendingReports((report, _, kept) =>
-		failures.push(`${names.get(report)} ${kept ? "kept" : "dropped"}`),
+	const pending = createPendingReports(
+		(report, _, kept) => failures.push(`${names.get(report)} ${kept ? "kept" : "dropped"}`),
+		options,
 	);
 	const report = (name: string, said: Partial<HostReport> & { readonly until?: Promise<void> } = {}): HostReport => {
 		const { until, ...rest } = said;
@@ -73,12 +75,14 @@ describe("what a host has said of a sandbox", () => {
 				});
 				trying = pending.retry();
 				await later.entered;
-				await pending.event(report("running"));
+				const newer = pending.event(report("running"));
 				later.open();
+				await newer;
 			} else {
-				await pending.event(report("running"));
+				const newer = pending.event(report("running"));
 				expect(pending.isNewest(exit)).toBe(false);
 				late.open();
+				await newer;
 			}
 			await trying;
 			expect(failures.at(-1)).toBe("exit dropped");
@@ -168,4 +172,109 @@ it("keeps one for each sandbox of its hello, and only so many more of others it 
 	await pending.retry();
 	expect(tried.filter((name) => name === "hello again")).toHaveLength(50);
 	expect(tried.filter((name) => name === "event again")).toHaveLength(1_000);
+});
+
+describe("while an older report of a sandbox is being taken", () => {
+	it.each([
+		{ said: ["running"], taken: ["running late"] },
+		{ said: ["running", "paused"], taken: ["paused late"] },
+		{ said: ["exit", "running"], taken: ["exit late", "running late"] },
+		{ said: ["exit", "running", "paused"], taken: ["exit late", "paused late"] },
+		{ said: ["running", "exit"], taken: ["exit late"] },
+		{ said: ["exit", "running", "exit 2"], taken: ["exit 2 late"] },
+		{ said: ["exit", "exit 2", "running"], taken: ["exit 2 late", "running late"] },
+	])("$said are taken after it as $taken", async ({ said, taken }) => {
+		const { tried, pending, report } = setup();
+		const slow = barrier();
+		const first = pending.event(report("slow", { until: slow.pass() }));
+		const rest = said.map((name) => pending.event(report(name, { ends: name.startsWith("exit") })));
+		await turn();
+		expect(tried).toEqual(["slow"]);
+		slow.open();
+		await Promise.all([first, ...rest]);
+		// A try made late is named as one made again is.
+		expect(tried).toEqual(["slow", ...taken.map((name) => name.replace("late", "again"))]);
+	});
+
+	it("those of other sandboxes are taken, and of another machine under the same ID", async () => {
+		const { tried, pending, report } = setup();
+		const slow = barrier();
+		const first = pending.event(report("slow", { until: slow.pass(), admission: "adm_earlier" }));
+		await pending.event(report("another", { sandboxId: "sbx-b" }));
+		await pending.event(report("now", { admission: "adm_now" }));
+		expect(tried).toEqual(["slow", "another", "now"]);
+		slow.open();
+		await first;
+	});
+
+	it("only two wait, however much its host says", async () => {
+		const { tried, pending, report } = setup();
+		const slow = barrier();
+		const first = pending.event(report("slow", { until: slow.pass() }));
+		let over = 0;
+		const rest = Array.from({ length: 1_000 }, (_, n) =>
+			pending.event(report(`${n}`, { ends: n % 2 === 0 })).then(() => {
+				over += 1;
+			}),
+		);
+		await turn();
+		// Let go of as they were replaced, before the slow one is done.
+		expect(over).toBe(998);
+		slow.open();
+		await Promise.all([first, ...rest]);
+		expect(tried).toEqual(["slow", "998 again", "999 again"]);
+	});
+});
+
+describe("what a hello says of a sandbox", () => {
+	it("isn't taken once an event has said more, though it waited behind others of the hello", async () => {
+		const { tried, pending, report } = setup();
+		const slow = barrier();
+		const reports = Array.from({ length: 10 }, (_, n) =>
+			report(`hello ${n}`, { sandboxId: `sbx-${n}`, until: slow.pass() }),
+		);
+		const hello = pending.hello(reports);
+		await pending.event(report("event", { sandboxId: "sbx-9" }));
+		slow.open();
+		await hello;
+		expect(tried).toContain("hello 8");
+		expect(tried).not.toContain("hello 9");
+	});
+
+	it("is taken before an event that came as it was, that its machine ended included", async () => {
+		for (const ends of [true, false]) {
+			const taken = barrier();
+			const made = setup({
+				hostId: "host-a",
+				isLast: () => true,
+				turns: createReportTurns(),
+				helloTaken: taken.pass(),
+			});
+			const event = made.pending.event(made.report("event"));
+			await turn();
+			await made.pending.hello([made.report("hello", { ends })]);
+			expect(made.tried).toEqual(ends ? ["hello"] : []);
+			taken.open();
+			await event;
+			expect(made.tried.at(-1)).toMatch(/^event/);
+		}
+	});
+
+	it("is taken after what an earlier connection said, and the hello doesn't wait for that", async () => {
+		const turns = createReportTurns();
+		const earlier = setup({ hostId: "host-a", isLast: () => true, turns });
+		const slow = barrier();
+		const first = earlier.pending.event(earlier.report("earlier", { until: slow.pass() }));
+		const other = setup({ hostId: "host-b", isLast: () => true, turns });
+		await other.pending.event(other.report("another host's"));
+		expect(other.tried).toEqual(["another host's"]);
+
+		const now = setup({ hostId: "host-a", isLast: () => true, turns });
+		await now.pending.hello([now.report("hello"), now.report("free", { sandboxId: "sbx-b" })]);
+		expect(now.tried).toEqual(["free"]);
+		slow.open();
+		await first;
+		await turn();
+		expect(now.tried).toEqual(["free", "hello again"]);
+	});
 });

@@ -22,3 +22,4 @@ vi.mock("../src/service.ts", async (original) => {
 await import("./host-calls.test.ts");
 await import("./service.test.ts");
 await import("./move.test.ts");
+await import("./reports-in-order.test.ts");

@@ -86,8 +86,12 @@ export interface HostHubOptions
 	 */
 	onHello(hostId: string, hello: HostHello): Promise<HostWelcome>;
 	onHeartbeat?(hostId: string, capacity: HostCapacity): void;
-	/** A sandbox changed state (an event not tied to a call). */
-	onEvent?(hostId: string, event: HostEvent): void;
+	/**
+	 * A sandbox changed state (an event not tied to a call). `frame`: which of all the frames from hosts it came in, so of
+	 * it and an answer (`CallOptions.onAnswer`) the host said the one with the higher number later. Absent from whoever
+	 * holds the host's link, where that is from before it said so.
+	 */
+	onEvent?(hostId: string, event: HostEvent, frame?: number): void;
 	/** A connection's hello was welcomed: the host is connected (`connected`) from now on. */
 	onWelcomed?(hostId: string): void;
 	/**
@@ -155,6 +159,9 @@ export function createHostHub(options: HostHubOptions): HostHub {
 	const { answer } = createHubAnswers(options);
 	const { egress, signing, signingDropped, mounts, takeUsage } = createHubReports(options);
 	const { refresh, rewelcome, remesh } = createHubWelcomes(options, connections);
+
+	/** How many frames have come from hosts here. Of all its connections, so that none is taken for earlier than the last's. */
+	let frames = 0;
 
 	const hello = async (connection: Connection, message: HostHello | undefined) => {
 		try {
@@ -290,6 +297,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 								: new HostCallError(hostError(message.error));
 						connection.pending.delete(id);
 						clearTimeout(pending.timer);
+						pending.onAnswer?.(frames);
 						if (failed !== undefined) pending.reject(failed);
 						else pending.resolve(message.result);
 						return;
@@ -320,7 +328,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 							if (connection.welcomed) mounts(hostId, message.event);
 							return;
 						}
-						options.onEvent?.(hostId, message.event);
+						options.onEvent?.(hostId, message.event, frames);
 						return;
 					}
 					case "stream.ack": {
@@ -348,6 +356,7 @@ export function createHostHub(options: HostHubOptions): HostHub {
 				receive(frame) {
 					if (connection.closed) return;
 					connection.heardAt = now();
+					frames += 1;
 					try {
 						handle(frame);
 					} catch (error) {

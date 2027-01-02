@@ -1,5 +1,5 @@
 /** What is asked of a placed sandbox on its host: any method, a port and a file as streams. */
-import { KantelError } from "@kantel/contracts";
+import { type Clock, KantelError } from "@kantel/contracts";
 import type { OnHost } from "./checked-calls.ts";
 import type { LinkedCompute } from "./compute-link.ts";
 import type { ReliableHub } from "./host-calls.ts";
@@ -9,6 +9,7 @@ import type { PortStream } from "./hub-streams.ts";
 import { shortId } from "./ids.ts";
 import { type PlacementRecords, requirePlaced, type SandboxAt, type SpokenOn } from "./placement-records.ts";
 import { HostMethods } from "./protocol.ts";
+import type { SaidSince } from "./said-since.ts";
 import type { HostsService } from "./service.ts";
 import type { HostStore, PlacementRecord, SaidOn } from "./store.ts";
 
@@ -22,6 +23,8 @@ export function createSandboxCalls({
 	records: { placementOf, sendsBy, readAt, applyReport },
 	spokenOn,
 	compute,
+	clock,
+	saidSince,
 }: {
 	readonly store: HostStore;
 	readonly hub: ReliableHub;
@@ -29,6 +32,8 @@ export function createSandboxCalls({
 	readonly records: Pick<PlacementRecords, "placementOf" | "sendsBy" | "readAt" | "applyReport">;
 	readonly spokenOn: SpokenOn;
 	readonly compute: LinkedCompute;
+	readonly clock: Clock;
+	readonly saidSince: Pick<SaidSince, "follow">;
 }): Pick<HostsService["sandboxes"], "call" | "openPort" | "openFile"> {
 	/**
 	 * Where a sandbox is, for a call or a stream: as its caller has read it (`at`), or as read now, and what refuses each
@@ -71,11 +76,15 @@ export function createSandboxCalls({
 			const { hostId, placement } = sent;
 			/** What its host was on as it was last sent the call, which its answer comes on. */
 			let on: SaidOn | undefined;
+			/** When it was last sent. */
+			let sentAt = 0;
+			const answer = STATED.has(method) ? saidSince.follow(hostId, sandboxId) : undefined;
 			const onSend = async (waited: boolean) => {
 				// Where that can't be read, the call goes all the same, and its host's event says what came of it. One not connected
 				// answers nothing.
 				if (STATED.has(method) && hub.connected(hostId)) on = await spokenOn(hostId).catch(() => undefined);
 				await sent.onSend(waited);
+				sentAt = clock.now();
 			};
 			const extra = method === HostMethods.stop && !("snapshotId" in params) ? { snapshotId: shortId("snap") } : {};
 			const applied = async (
@@ -83,28 +92,39 @@ export function createSandboxCalls({
 				{ size, tier }: { readonly size?: unknown; readonly tier?: unknown } = {},
 			) => {
 				if (on === undefined) return;
+				const at = clock.now();
 				const placed = placement ?? (await placementOf(sandboxId));
 				// Its host is read, as it is after the call, only for a size other than the one placed: the host's own sizes name it.
 				const host = size === undefined || size === placed.size ? undefined : await store.getHost(placed.hostId);
-				await applyReport(placed, tier ?? placed.tier, { state, size }, host, on, { heeded: false });
+				// What its host has said since, in an event, is newer than its answer, however much later this is written. Where
+				// another gateway has the host, its events are written there, and which came first isn't known here: whatever was
+				// written since the call was sent stands. A host says what it did before it answers, so that is said already.
+				const only = (latest: PlacementRecord) =>
+					answer?.ordered === true ? !answer.overtaken : latest.updatedAt <= sentAt;
+				await applyReport(placed, tier ?? placed.tier, { state, size }, host, on, { heeded: false, at, only });
 			};
 			// What a host says is the answer whether or not its placement could be written too: the host's event writes it as
 			// well, or its next hello.
 			const unwritten = () => undefined;
-			let result: T;
+			const how = { ...hubOptions, onSend, ...(answer === undefined ? {} : { onAnswer: answer.answered }) };
 			try {
-				result = await onHost<T>(hostId, method, { ...params, ...extra, sandboxId }, { ...hubOptions, onSend });
-			} catch (error) {
-				// A stop that failed with its machine down holds no more on its host than one that didn't.
-				if (leftOnHost(error) !== undefined) await applied("stopped").catch(unwritten);
-				throw error;
+				let result: T;
+				try {
+					result = await onHost<T>(hostId, method, { ...params, ...extra, sandboxId }, how);
+				} catch (error) {
+					// A stop that failed with its machine down holds no more on its host than one that didn't.
+					if (leftOnHost(error) !== undefined) await applied("stopped").catch(unwritten);
+					throw error;
+				}
+				const said = (result ?? {}) as { [field in "id" | "state" | "size" | "tier"]?: unknown };
+				if (method === HostMethods.stop) await applied("stopped", said).catch(unwritten);
+				else if (STATED.has(method) && typeof said.state === "string" && said.id === sandboxId) {
+					await applied(said.state, said).catch(unwritten);
+				}
+				return result;
+			} finally {
+				answer?.done();
 			}
-			const said = (result ?? {}) as { [field in "id" | "state" | "size" | "tier"]?: unknown };
-			if (method === HostMethods.stop) await applied("stopped", said).catch(unwritten);
-			else if (STATED.has(method) && typeof said.state === "string" && said.id === sandboxId) {
-				await applied(said.state, said).catch(unwritten);
-			}
-			return result;
 		},
 		async openPort(sandboxId, port, sink) {
 			if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new KantelError("invalid", "Not a port");

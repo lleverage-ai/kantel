@@ -191,7 +191,7 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 		options: CallOptions = {},
 	) => {
 		refuseAborted(method, options.signal);
-		const { timeoutMs = hooks.callTimeoutMs, operationId, run, onEvent } = options;
+		const { timeoutMs = hooks.callTimeoutMs, operationId, run, onEvent, onAnswer } = options;
 		const sent = {
 			...(timeoutMs === undefined ? {} : { timeoutMs }),
 			...(operationId === undefined ? {} : { operationId }),
@@ -203,7 +203,11 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 				: send(method, params, sent, (events) => {
 						for (const event of events) onEvent(event);
 					});
-		return (await answered(held, work, options)) as T;
+		const told = work.then((answer) => {
+			if (answer.frame !== undefined) onAnswer?.(answer.frame);
+			return answer;
+		});
+		return (await answered(held, told, options)) as T;
 	};
 
 	/** Opens a stream on the holder's link: what comes of it goes to `sink`, and the answer is this end of it. */
@@ -355,7 +359,7 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 					hooks.onHeartbeat?.(hostId, said.capacity);
 					break;
 				case "event":
-					hooks.onEvent?.(hostId, said.event);
+					hooks.onEvent?.(hostId, said.event, said.frame);
 					break;
 				case "usage": {
 					const settling = hooks.onUsage?.(hostId, said.usage);

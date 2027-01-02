@@ -26,6 +26,11 @@ export interface CallOptions {
 	/** Progress the host sends on the call (a streamed command's output). */
 	readonly onEvent?: (event: HostEvent) => void;
 	/**
+	 * Told as the host's answer comes, or its error, before anything that waits for it goes on: which of all the frames
+	 * from hosts it was (`HostHubOptions.onEvent`). Never where another gateway has the host.
+	 */
+	readonly onAnswer?: (frame: number) => void;
+	/**
 	 * Ends the wait for the answer, which is then dropped; the host is told nothing. What stops a command is its own call,
 	 * `sandbox.exec.kill` (`HOST_FEATURES.execControl`).
 	 */
@@ -117,6 +122,7 @@ export function createHubCalls(options: HubCallsOptions): HubCalls {
 				timer,
 				operation: operationId !== undefined,
 				...(callOptions.onEvent === undefined ? {} : { onEvent: callOptions.onEvent }),
+				...(callOptions.onAnswer === undefined ? {} : { onAnswer: callOptions.onAnswer }),
 			});
 			signal?.addEventListener("abort", onAbort, { once: true });
 			send(connection, {

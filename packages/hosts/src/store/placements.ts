@@ -232,9 +232,9 @@ export interface PlacementsStore {
 	/**
 	 * Writes a placement only over an earlier record of the same one, which the write itself checks: on the same host,
 	 * made at the same `createdAt`, under the same `admission`, and not fenced. `on` is as in `updatePlacement`.
-	 * Answers whether it did.
+	 * With `from`, only while its state is one of those. Answers whether it did.
 	 */
-	replacePlacement(placement: PlacementRecord, on?: SaidOn): Promise<boolean>;
+	replacePlacement(placement: PlacementRecord, on?: SaidOn, from?: readonly string[]): Promise<boolean>;
 	/**
 	 * Writes a new sandbox's placement only while its host admits it (`admits`, which says what `poolId` does). The
 	 * host is checked in the same write, so a create that read its host before a drain is refused here. A host that was
@@ -366,10 +366,11 @@ export function memoryPlacements(hosts: ReadonlyMap<string, HostRecord>): Placem
 			placements.set(placement.sandboxId, copy(placement));
 			return true;
 		},
-		async replacePlacement(placement, on) {
+		async replacePlacement(placement, on, from) {
 			const current = placements.get(placement.sandboxId);
 			if (current?.hostId !== placement.hostId || current.createdAt !== placement.createdAt) return false;
 			if (current.admission !== placement.admission || current.fenced !== undefined || !isLast(on)) return false;
+			if (from !== undefined && !from.includes(current.state)) return false;
 			placements.set(placement.sandboxId, copy(placement));
 			return true;
 		},

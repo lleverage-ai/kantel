@@ -496,7 +496,7 @@ export function createLinkHolder(options: LinkHolderOptions): LinkHolder {
 				say({ kind: "usage", usage });
 			});
 		},
-		onEvent: (_, event) => say({ kind: "event", event }),
+		onEvent: (_, event, frame) => say({ kind: "event", event, ...(frame === undefined ? {} : { frame }) }),
 		onEgress: (_, records) => say({ kind: "egress", records }),
 		onSigning(_, records) {
 			const link = current;
@@ -596,13 +596,17 @@ function callOver(
 						most: EVENTS_BYTES,
 						failed: () => tooMuch.abort(),
 					});
+		let answer: { readonly frame?: number } = {};
 		try {
 			const value = await send(method, params, {
 				...callOptions,
+				onAnswer(frame) {
+					answer = { frame };
+				},
 				...(events === undefined ? {} : { onEvent: (event) => events.push(event), signal: tooMuch.signal }),
 			});
 			await Promise.all([events?.flushed(), before()]);
-			return { value };
+			return { value, ...answer };
 		} catch (error) {
 			await Promise.all([events?.flushed(), before()]);
 			// Its output wasn't taken as fast as it came: failed as a dropped link's call is, to be asked again of its run.
@@ -610,7 +614,7 @@ function callOver(
 				const message = "The command's output came faster than Kantel could take it";
 				return { error: { code: "unavailable", message, unanswered: true, disconnected: true } };
 			}
-			return { error: linkError(error) };
+			return { error: linkError(error), ...answer };
 		}
 	};
 }

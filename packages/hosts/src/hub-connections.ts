@@ -60,6 +60,7 @@ interface Pending {
 	reject(error: Error): void;
 	/** It is an operation, sent to a host that keeps them. */
 	readonly operation: boolean;
+	onAnswer?: (frame: number) => void;
 	onEvent?: (event: HostEvent) => void;
 	timer: ReturnType<typeof setTimeout>;
 }

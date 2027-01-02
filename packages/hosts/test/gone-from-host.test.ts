@@ -399,7 +399,7 @@ describe("a sandbox its host no longer has", () => {
 		expect(sent()).toBe(1);
 	});
 
-	it("is said again by the later of two hellos, though the earlier one's report fails after it", async () => {
+	it("is said again by the later of two hellos, though the earlier one's report is still being told as it comes, and both fail", async () => {
 		const { api, logged, connectsWith, beats, now } = await setup();
 		const real = api.service.reportGone;
 		const said: ((error?: Error) => void)[] = [];
@@ -412,12 +412,13 @@ describe("a sandbox its host no longer has", () => {
 		const away = new Error("the store is away");
 		const earlier = connectsWith();
 		await vi.waitFor(() => expect(said).toHaveLength(1));
-		const later = connectsWith();
-		await vi.waitFor(() => expect(said).toHaveLength(2));
-		said[1]?.(away);
-		await later;
+		// Welcomed though the earlier one's is still being told, which its own then follows.
+		await connectsWith();
+		expect(said).toHaveLength(1);
 		said[0]?.(away);
 		await earlier;
+		await vi.waitFor(() => expect(said).toHaveLength(2));
+		said[1]?.(away);
 		await vi.waitFor(() => expect(logged.filter((line) => line.includes("couldn't report"))).toHaveLength(2));
 		reports.mockImplementation(real);
 		expect((await now()).state).toBe("running");

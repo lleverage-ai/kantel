@@ -23,6 +23,12 @@ import type {
 /** An answer, or the error in its place: a class of error doesn't survive RPC. */
 export type Answered<T> = { readonly value: T } | { readonly error: LinkError };
 
+/**
+ * What a call to the host answered, and as which of its frames (`CallOptions.onAnswer`): its events are said apart, so
+ * one that came after the answer may be heard before it. Absent where the host didn't answer.
+ */
+export type HostAnswered = Answered<unknown> & { readonly frame?: number };
+
 export interface LinkError extends HostError {
 	readonly disconnected?: boolean;
 	readonly run?: string;
@@ -62,7 +68,7 @@ export type LinkCall = (
 	params: unknown,
 	options: LinkCallOptions,
 	onEvents?: (events: readonly HostEvent[]) => Promise<void> | void,
-) => Promise<Answered<unknown>>;
+) => Promise<HostAnswered>;
 
 /** A stream to open: a sandbox's port, or a file. */
 export type LinkOpen =
@@ -112,7 +118,7 @@ export type HeldLink = {
 /** What a host said of its own accord. */
 export type HostSaid =
 	| { readonly kind: "heartbeat"; readonly capacity: HostCapacity }
-	| { readonly kind: "event"; readonly event: HostEvent }
+	| { readonly kind: "event"; readonly event: HostEvent; readonly frame?: number }
 	| { readonly kind: "usage"; readonly usage: unknown }
 	| { readonly kind: "egress"; readonly records: readonly HostEgressRecord[] }
 	| { readonly kind: "signing"; readonly records: readonly HostSigningRecord[] }

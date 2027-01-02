@@ -35,6 +35,20 @@ export function hostExitReason(reported: string | undefined): string {
 	return `${why}. Start it again to boot it from its disk, which is kept`;
 }
 
+/** When a host said something of a sandbox, and whether it has said nothing of it since. */
+interface SaidLate {
+	readonly at: number;
+	readonly isNewest?: () => boolean;
+}
+
+/**
+ * Whether what a host said of a machine may be of the run begun at `startedAt`. Begun after it was said, or in the same
+ * millisecond, it still may: a run begins once Kantel publishes its boot, which its machine may have ended by. But a host
+ * says that a machine runs before it answers the boot, so once a later machine's run is published, the host has said
+ * something since.
+ */
+const mayBeOf = ({ at, isNewest }: SaidLate, startedAt: number): boolean => startedAt < at || isNewest?.() === true;
+
 /** What the commands that ran on a machine that ended, for `reason` (its sandbox's from then on), are killed saying. */
 const endedSaying = (reason: string | undefined): string =>
 	`kantel: killed: the sandbox's machine ended, and its processes with it${reason === undefined ? "" : `: ${reason}`}\n`;
@@ -176,26 +190,31 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		sandboxId: string,
 		error: string | undefined,
 		healthAt?: number,
-		said?: { readonly at: number; readonly still: () => Promise<boolean> },
+		said?: SaidLate & { readonly still: () => Promise<boolean> },
 	): Promise<void> {
 		const at = typeof healthAt === "number" && Number.isSafeInteger(healthAt) && healthAt > 0 ? healthAt : undefined;
 		// This run's machine: both stamps are that host's clock, and a machine's stamps only move on, so one before the
 		// run's machine started is an earlier machine's (a delayed event, or one from before a reconnect). A run whose
 		// machine was stamped is on a host that stamps every exit, so a report without one is stale too; only a run booted
-		// by a host that names no machine (one from before it did) takes an unstamped report: said again, only one begun
-		// before the host first said it.
-		await ended(
+		// by a host that names no machine (one from before it did) takes an unstamped report, and only one it can be of.
+		const found = await ended(
 			hostId,
 			sandboxId,
 			{ reason: hostExitReason(error) },
 			({ machineAt, startedAt = 0 }) =>
-				machineAt === undefined ? said === undefined || startedAt <= said.at : at !== undefined && at >= machineAt,
+				machineAt === undefined ? said === undefined || mayBeOf(said, startedAt) : at !== undefined && at >= machineAt,
 			said?.still,
 		);
+		// It may be of the very machine being booted, whose boot would then be published over it: kept by whoever heard it,
+		// to be told again once that is done. Should it be an earlier machine's, the host says that the new one runs first.
+		if (found?.state === "starting" && (found.hostId ?? hostId) === hostId) {
+			throw new KantelError("unavailable", "The sandbox is being started, and its end is told once it has been");
+		}
 	}
 
 	/**
 	 * Puts a sandbox `running` on `hostId` in `error`, saying `why`, where `itsMachine` says its run's is the one that ended.
+	 * Answers it as it was where that changed nothing.
 	 * With a cause, it is why one in `error` already is from now on too: no event, as its state is as it was.
 	 *
 	 * Its commands' processes went with the machine's memory, and the same write says so (`memoryDropped`): they are ended
@@ -209,8 +228,8 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		itsMachine: (sandbox: StoredSandbox) => boolean,
 		/** Whether what is reported stands yet, asked last. */
 		still: () => Promise<boolean> = async () => true,
-	): Promise<void> {
-		if (!(await still())) return;
+	): Promise<StoredSandbox | undefined> {
+		if (!(await still())) return undefined;
 		const killedSaying = endedSaying(why.reason);
 		const result = await transition(
 			sandboxId,
@@ -236,7 +255,8 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 			if (cause instanceof KantelError && cause.code === "not_found") return undefined;
 			throw cause;
 		});
-		if (result === undefined || !("moved" in result) || result.was.state !== "running") return;
+		if (result !== undefined && "lost" in result) return result.lost;
+		if (result === undefined || result.was.state !== "running") return undefined;
 		const { moved } = result;
 		// In the background: each is asked of its host first, which may take a while, and the report (a host's hello) needn't
 		// wait for that.
@@ -247,6 +267,7 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 			}),
 			"kill-commands",
 		);
+		return undefined;
 	}
 
 	/** `ComputeService.reportBack`: in `error` still, as nothing runs it, and no longer for its host not having it. */
@@ -266,8 +287,10 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 	return {
 		reportHealth,
 		reportExit,
-		reportGone: (hostId, sandboxId, { at, still }) =>
-			ended(hostId, sandboxId, inErrorFor("gone_from_host"), ({ startedAt = 0 }) => startedAt <= at, still),
+		async reportGone(hostId, sandboxId, { still, ...said }) {
+			const why = inErrorFor("gone_from_host");
+			await ended(hostId, sandboxId, why, ({ startedAt = 0 }) => mayBeOf(said, startedAt), still);
+		},
 		reportBack,
 		reportHostConnection,
 

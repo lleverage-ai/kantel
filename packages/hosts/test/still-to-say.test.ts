@@ -100,6 +100,7 @@ async function setup(stamps = true) {
 		const features = [HOST_FEATURES.egressPolicy, HOST_FEATURES.guestHealth];
 		const made = new FakeHost(on, hostId, stamps ? [...features, HOST_FEATURES.exitStamps] : features);
 		made.stampsMachines = stamps;
+		made.tells = true;
 		return made;
 	};
 	/** What the gateway and compute plane have under way is done. */
@@ -365,10 +366,10 @@ describe.each([
 			const second = tried(true);
 			host.sandboxes.set(id, { ...(host.sandboxes.get(id) as HostSandbox), state: "stopped", error: "it crashed" });
 			ends();
+			await turn();
+			late.open();
 			await second.entered;
 			second.open();
-			await settled();
-			late.open();
 			await settled();
 			reported.mockClear();
 			await beats();

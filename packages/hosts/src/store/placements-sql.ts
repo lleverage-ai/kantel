@@ -156,11 +156,16 @@ export function sqlPlacements(driver: SqlDriver): PlacementsStore {
 			);
 			return rows.length > 0;
 		},
-		async replacePlacement(placement, on) {
+		async replacePlacement(placement, on, from) {
 			const { first, and } = whileLast(on);
+			const state = pg ? "(data::jsonb ->> 'state')" : "json_extract(data, '$.state')";
+			const states =
+				from === undefined
+					? { sql: "", params: [] }
+					: { sql: ` AND ${state} IN (${from.map(() => "?").join(", ")})`, params: from };
 			const rows = await driver.query(
 				`${first.sql}UPDATE compute_placements SET data = ?
-				WHERE sandbox_id = ? AND host_id = ? AND created_at = ? AND COALESCE(${admission}, '') = ? AND ${fenced} IS NULL${and.sql}
+				WHERE sandbox_id = ? AND host_id = ? AND created_at = ? AND COALESCE(${admission}, '') = ? AND ${fenced} IS NULL${states.sql}${and.sql}
 				RETURNING sandbox_id`,
 				[
 					...first.params,
@@ -169,6 +174,7 @@ export function sqlPlacements(driver: SqlDriver): PlacementsStore {
 					placement.hostId,
 					placement.createdAt,
 					placement.admission ?? "",
+					...states.params,
 					...and.params,
 				],
 			);

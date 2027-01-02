@@ -329,32 +329,35 @@ export interface ComputeService {
 	 * A host's word that a microVM it ran ended without Kantel asking (its memory guard stopped it, the kernel killed it
 	 * at the host's memory limit, it crashed, or the host restarted under it): a `running` sandbox on `hostId` moves to
 	 * `error` with the host's `error` as its reason (`hostExitReason`) and its ports cleared, its commands end, and it
-	 * emits `sandbox.error`. Dropped for a sandbox on another host or in any other state: a stop, start, recovery or
-	 * delete under way owns its outcome. `healthAt` is the host's last health stamp for the machine that ended (its clock,
+	 * emits `sandbox.error`. Dropped for a sandbox on another host or in any other state: a stop or
+	 * delete under way owns its outcome. Rejects for one being started, which may be the machine that ended: it is to be
+	 * told again once that is done. `healthAt` is the host's last health stamp for the machine that ended (its clock,
 	 * from that machine's start on): one earlier than the stamp the sandbox's run was booted with (`machineAt`, the same
 	 * host's clock) is an earlier machine's exit, reported late, and dropped, as is one without a stamp for a run that
-	 * has one. `said`, where an earlier report of it failed: when the host said so (this clock), as a run with no stamp takes
-	 * it only if begun by then, and whether that stands yet, asked last.
+	 * has one. `said`, by whoever can say: when the host said so (this clock), whether it has said nothing of
+	 * the sandbox since (`isNewest`), and whether that stands yet, asked last. A run with no stamp takes it only if begun by
+	 * then, or while the host has said nothing since: it says that a machine runs before its boot can be published.
 	 */
 	reportExit(
 		hostId: string,
 		sandboxId: string,
 		error: string | undefined,
 		healthAt?: number,
-		said?: { readonly at: number; readonly still: () => Promise<boolean> },
+		said?: { readonly at: number; readonly isNewest?: () => boolean; readonly still: () => Promise<boolean> },
 	): Promise<void>;
 	/**
 	 * A host connected, and has nothing of a sandbox placed there: one `running` on it is in `error`, as for `reportExit`
 	 * and dropped as that is, but for the stamps, which a host has none of for a machine it doesn't know. What it says is of
-	 * runs begun by `at`, when it connected, and only while `still` says that connection is the host's last: one that takes
-	 * over may have said otherwise, and a sandbox have been started on it. One in `error` already is so for this from then
-	 * on, each time its host loses it: whatever it was in `error` for, it can't be started until its host has it again. Not
-	 * one whose host is revoked, or on which work is owed.
+	 * runs begun by `at`, when it connected, or published while it has said nothing since (`isNewest`). It is taken only
+	 * while `still` says that connection is the host's last: one that takes over may have said otherwise, and a sandbox
+	 * have been started on it. One in `error` already is so for this from then on, each time its host loses it: whatever it
+	 * was in `error` for, it can't be started until its host has it again. Not one whose host is revoked, or on which work
+	 * is owed.
 	 */
 	reportGone(
 		hostId: string,
 		sandboxId: string,
-		said: { readonly at: number; readonly still: () => Promise<boolean> },
+		said: { readonly at: number; readonly isNewest?: () => boolean; readonly still: () => Promise<boolean> },
 	): Promise<void>;
 	/**
 	 * A host connected with a sandbox it had last said it hasn't: one in `error` for that says it can be started again,
