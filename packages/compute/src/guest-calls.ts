@@ -105,7 +105,7 @@ export interface GuestCallsOptions {
 	/** Where the API's routes are served, for the calls a refusal names. */
 	readonly apiBasePath: string;
 	readonly records: Pick<SandboxRecords, "patchSandbox">;
-	readonly access: Pick<SandboxAccess, "requireRunning" | "sandboxFor" | "settledFor">;
+	readonly access: Pick<SandboxAccess, "requireRunning" | "sandboxFor" | "sandboxStillFor" | "settledFor">;
 	readonly hosts: Pick<HostRegistry, "requireHostReachable">;
 	readonly once: Idempotency["once"];
 }
@@ -119,7 +119,7 @@ export interface GuestCalls {
 export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 	const { store, backend, now, apiBasePath, once } = options;
 	const { patchSandbox } = options.records;
-	const { requireRunning, sandboxFor, settledFor } = options.access;
+	const { requireRunning, sandboxFor, sandboxStillFor, settledFor } = options.access;
 	const { requireHostReachable } = options.hosts;
 
 	const fileEntry = (entry: BackendFileEntry): computeSchema.FileEntry => ({
@@ -267,6 +267,8 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 			const { running, path } = await filePartsTarget(principal, params.sandboxId, body.path);
 			const parts = offered(backend.fileParts, NO_PARTS);
 			const mode = fileMode(body.mode);
+			// This is what puts the file in place, and its body, or a start waited for, may have taken a while to come.
+			await sandboxStillFor(principal, running, "files");
 			return fileEntry(await parts.complete(running.id, path, body.upload, body.size, body.sha256.toLowerCase(), mode));
 		},
 

@@ -27,6 +27,26 @@ const ASKED_FOR_MS = 1_000;
  */
 export const boundFileUrlId = (token: string): Promise<string> => sha256Hex(`bound:${token}`);
 
+/**
+ * `body`, whose end comes only once `mayEnd` has let it: a write puts its file in place at its body's end
+ * (`BackendFileStreams.write`), so one refused there leaves what was there. Nothing is taken ahead of its reader.
+ */
+function endingOnce(body: ReadableStream<Uint8Array>, mayEnd: () => Promise<void>): ReadableStream<Uint8Array> {
+	const reader = body.getReader();
+	return new ReadableStream<Uint8Array>(
+		{
+			async pull(controller) {
+				const { done, value } = await reader.read();
+				if (!done) return controller.enqueue(value);
+				await mayEnd();
+				controller.close();
+			},
+			cancel: (reason) => reader.cancel(reason),
+		},
+		{ highWaterMark: 0 },
+	);
+}
+
 /** What file URLs need of the service. */
 export interface FileUrlsDeps {
 	readonly store: ComputeStore;
@@ -85,14 +105,19 @@ export function createFileUrls(deps: FileUrlsDeps) {
 		};
 	}
 
-	/**
-	 * Refuses a URL past its time, or whose maker may no longer read and write the sandbox's files: a revoked key or
-	 * personal token, an ended sign-in, a member who left, or an organisation that blocked personal tokens ends the URL
-	 * with it. Answers the sandbox as read for that: none for a URL made before its maker was kept, which has nobody to
-	 * check, and lapses within its hour.
-	 */
+	/** Refuses a URL past its time, or whose maker may no longer use it (`makerMay`, whose sandbox it answers). */
 	async function stillGood(grant: StoredFileUrl): Promise<StoredSandbox | undefined> {
 		if (grant.expiresAt <= now()) throw gone();
+		return makerMay(grant);
+	}
+
+	/**
+	 * Refuses a URL whose maker may no longer read and write the sandbox's files: a revoked key or personal token, an
+	 * ended sign-in, a member who left, or an organisation that blocked personal tokens ends the URL with it. Answers the
+	 * sandbox as read for that: none for a URL made before its maker was kept, which has nobody to check, and lapses
+	 * within its hour.
+	 */
+	async function makerMay(grant: StoredFileUrl): Promise<StoredSandbox | undefined> {
 		if (grant.grantee === undefined) return undefined;
 		const maker = await access.granteePrincipal(grant.grantee);
 		if (maker === undefined) throw gone();
@@ -126,9 +151,13 @@ export function createFileUrls(deps: FileUrlsDeps) {
 			}
 			// One that is starting is waited for, as for any call that needs it running; a stopped one stays stopped. The URL
 			// may have ended during that wait, or one for the host's link: asked again only after either.
-			const asked = now();
+			let asked = now();
+			const askedLately = () => now() - asked < ASKED_FOR_MS;
 			const sandbox = await access.requireRunningByToken(grant.sandboxId, read);
-			if (sandbox !== read || now() - asked >= ASKED_FOR_MS) await stillGood(grant);
+			if (sandbox !== read || !askedLately()) {
+				asked = now();
+				await stillGood(grant);
+			}
 			// The URL is the permission: no page it is opened from, or goes on to, is told it.
 			const headers = {
 				"cache-control": "no-store",
@@ -138,10 +167,15 @@ export function createFileUrls(deps: FileUrlsDeps) {
 			if (grant.method === "PUT") {
 				refuseInMount(sandbox, grant.path);
 				if (request.body === null) throw new KantelError("invalid", "Send the file as the request's body");
+				// An upload goes on for as long as it keeps moving, so its maker is asked about again before it replaces
+				// anything. Not its URL's time, which is for beginning one.
+				const body = endingOnce(request.body, async () => {
+					if (!askedLately()) await makerMay(grant);
+				});
 				const { size } = await offered(backend.fileStreams, CANT_STREAM).write(
 					sandbox.id,
 					grant.path,
-					request.body,
+					body,
 					grant.mode,
 					request.signal,
 				);
