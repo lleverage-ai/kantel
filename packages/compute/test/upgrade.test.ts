@@ -881,6 +881,182 @@ describe("a command killed while autoUpgrade runs it again", () => {
 	});
 });
 
+describe("a command run again in the microVM, a gateway gone or its store failing part way", () => {
+	/** A store whose calls about commands stop being answered from the one `after` says, as for a gateway that has gone. */
+	function goingStore(memory: ComputeStore) {
+		let left = Number.POSITIVE_INFINITY;
+		const never = new Promise<never>(() => undefined);
+		const counted = <A extends unknown[], T>(call: (...args: A) => Promise<T>) =>
+			((...args: A) => (left-- > 0 ? call(...args) : never)) as (...args: A) => Promise<T>;
+		const { commands } = memory;
+		const store: ComputeStore = {
+			...memory,
+			commandHead: counted(memory.commandHead.bind(memory)),
+			commands: {
+				...commands,
+				get: counted(commands.get.bind(commands)),
+				put: counted(commands.put.bind(commands)),
+				update: counted(commands.update.bind(commands)),
+				delete: counted(commands.delete.bind(commands)),
+			},
+		};
+		return { store, goesAfter: (calls: number) => (left = calls), gone: () => left < 0 };
+	}
+
+	/** Gateways over one store and one host, on which `tar` needs a microVM, and there runs until it is killed. */
+	async function shared(store: ComputeStore = createMemoryStore()) {
+		const stub = createStubBackend();
+		let clock = Date.now();
+		const sent = new Map<string, (result: ExecResult) => void>();
+		const told: string[] = [];
+		let upgraded = false;
+		// A host that keeps its commands by ID, but for the isolate's: the microVM knows nothing of those.
+		const results = Object.assign(new Map<string, ExecResult>(), {
+			get: (id: string) => {
+				if (!sent.has(id)) throw new KantelError("not_found", "no such command");
+				return told.includes(id) ? { exitCode: 137, stdout: "", stderr: "", timedOut: false } : undefined;
+			},
+		});
+		const gateway = (over: ComputeStore) =>
+			setup({
+				stub,
+				store: over,
+				now: () => clock,
+				results,
+				exec: (_id, { command, commandId = "" }) => {
+					if (!command.startsWith("tar ")) return undefined;
+					if (!upgraded) return { ...NEEDS_TAR, timedOut: false };
+					return new Promise<ExecResult>((resolve) => sent.set(commandId, resolve));
+				},
+				upgrade: async (sandboxId, spec, operationId) => {
+					const placed = await (stub.upgrade(sandboxId, spec, operationId) as Promise<UpgradedPlacement>);
+					upgraded = true;
+					return placed;
+				},
+				kill: (_id, commandId) => {
+					told.push(commandId);
+					sent.get(commandId)?.({ exitCode: 137, stdout: "", stderr: "", timedOut: false });
+				},
+			});
+		/** One that goes: what it was doing is never done, nor waited for as the test ends. */
+		const going = () => {
+			const { store: over, goesAfter, gone } = goingStore(store);
+			const made = gateway(over);
+			opened.splice(opened.indexOf(made.api), 1);
+			return { ...made, goesAfter, gone };
+		};
+		const next = gateway(store);
+		const { id } = await next.tom.createSandbox({ autoUpgrade: true, wait: true });
+		const both = async () => {
+			const { items } = await next.tom.listCommands(id);
+			return {
+				first: items.find(({ rerunOf }) => rerunOf === undefined),
+				rerun: items.find(({ rerunOf }) => rerunOf !== undefined),
+			};
+		};
+		return { store, id, next, going, both, sent, told, passes: (ms: number) => (clock += ms) };
+	}
+
+	it("says what its kill left running wherever the gateway that kills it goes, and the next kill ends that", async () => {
+		for (let calls = 0, done = false; !done; calls++) {
+			const { id, next, going, both, sent, told } = await shared();
+			const answer = next.tom.runCommand(id, { command: "tar -xf a.tar" });
+			await vi.waitFor(() => expect(sent.size).toBe(1));
+			const { first, rerun } = await both();
+			if (first === undefined || rerun === undefined) throw new Error("not run again");
+			const killer = going();
+			killer.goesAfter(calls);
+			await Promise.race([
+				killer.tom.killCommand(id, first.id).then(() => (done = true)),
+				vi.waitFor(() => expect(killer.gone()).toBe(true)),
+			]);
+			const read = await next.tom.getCommand(id, first.id);
+			const said = read.state === "running" || read.mayBeRunning === true;
+			if (!told.includes(rerun.id)) expect({ calls, said }).toEqual({ calls, said: true });
+			const killed = await next.tom.killCommand(id, first.id);
+			expect(told).toContain(rerun.id);
+			expect(killed).toMatchObject({ rerunAs: rerun.id });
+			expect(killed.mayBeRunning).toBeUndefined();
+			await answer;
+			const { items } = await next.tom.listCommands(id);
+			expect(items.map(({ state }) => state)).toEqual(["killed", expect.stringMatching(/killed|exited/)]);
+		}
+	});
+
+	it("leaves neither running for good, and each says the other, wherever the gateway that runs it goes", async () => {
+		for (let calls = 0, done = false; !done; calls++) {
+			const { id, next, going, both, sent, told, passes } = await shared();
+			const runner = going();
+			runner.goesAfter(calls);
+			runner.tom.runCommand(id, { command: "tar -xf a.tar" }).catch(() => undefined);
+			await vi.waitFor(() => expect(runner.gone() || sent.size === 1).toBe(true));
+			// It went all the way, and waits for its run again.
+			done = !runner.gone();
+			passes(11 * 60_000);
+			const { first, rerun } = await both();
+			if (rerun === undefined) continue;
+			expect(first).toMatchObject({ rerunAs: rerun.id });
+			expect(rerun).toMatchObject({ rerunOf: first?.id });
+			// One never sent is known to nobody, and isn't said to run still.
+			expect({ calls, state: rerun.state }).toEqual({ calls, state: sent.has(rerun.id) ? "running" : "exited" });
+			await next.tom.killCommand(id, first?.id ?? "");
+			if (sent.has(rerun.id)) expect(told).toContain(rerun.id);
+			expect((await both()).rerun?.state).not.toBe("running");
+		}
+	});
+
+	it.each(["read", "forgotten"] as const)(
+		"isn't run again, and says so, where it can't be %s before that",
+		async (what) => {
+			const memory = createMemoryStore();
+			let failing = 0;
+			let rerunId = "";
+			const fails = <A extends unknown[], T>(call: (...args: A) => Promise<T>, only: (id: string) => boolean) =>
+				((id: string, ...rest: unknown[]) => {
+					if (rerunId !== "" && only(id) && failing-- > 0) return Promise.reject(new Error("the store went away"));
+					return call(...([id, ...rest] as unknown as A));
+				}) as unknown as (...args: A) => Promise<T>;
+			const { commands } = memory;
+			const store: ComputeStore = {
+				...memory,
+				commands: {
+					...commands,
+					put: async (record) => {
+						await commands.put(record);
+						if (record.rerunOf !== undefined) {
+							rerunId = record.id;
+							failing = what === "read" ? 1 : 2;
+						}
+					},
+					get: fails(commands.get.bind(commands), (id) => id !== rerunId),
+					delete: fails(commands.delete.bind(commands), (id) => id === rerunId),
+				},
+			};
+			const { id, next, sent } = await shared(store);
+			const answer = await next.tom.runCommand(id, { command: "tar -xf a.tar" });
+			expect(answer).toMatchObject({ exitCode: 127, state: "exited" });
+			if (what === "read") expect(answer.stderr).toContain("couldn't be run again in the microVM");
+			expect(answer.stderr).not.toContain("the store went away");
+			await vi.waitFor(async () => expect(await memory.commands.get(rerunId)).toBeUndefined());
+			expect(sent.size).toBe(0);
+			const { items } = await next.tom.listCommands(id);
+			expect(items.map(({ id: command, rerunAs }) => [command, rerunAs])).toEqual([[answer.id, undefined]]);
+		},
+	);
+
+	it("isn't taken as lost by another gateway while its run again goes on", async () => {
+		const { store, id, next, going, both, sent, passes } = await shared();
+		const answer = next.tom.runCommand(id, { command: "tar -xf a.tar" });
+		await vi.waitFor(() => expect(sent.size).toBe(1));
+		const { first, rerun } = await both();
+		passes(2 * 60_000);
+		expect((await going().tom.getCommand(id, first?.id ?? "")).state).toBe("running");
+		sent.get(rerun?.id ?? "")?.({ exitCode: 0, stdout: "done\n", stderr: "", timedOut: false });
+		expect(await answer).toMatchObject({ id: rerun?.id, exitCode: 0 });
+		expect(await store.commands.get(first?.id ?? "")).toMatchObject({ exitCode: 127, rerunAs: rerun?.id });
+	});
+});
+
 describe("needsMicrovmOf", () => {
 	it("reads an isolate shell's refusal, and only a microVM's programs from command not found", () => {
 		const result = (stderr: string, exitCode = 127) => ({ exitCode, stdout: "", stderr, timedOut: false });

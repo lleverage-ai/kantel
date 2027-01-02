@@ -189,14 +189,23 @@ export function createCommandHandlers(
 						stored.state === "running" ? { ...stored, rerunStarting: rerunId } : undefined,
 					);
 					if (fenced?.rerunStarting !== rerunId) return undefined;
-					rerun = await runCommandOnce(
-						principal,
-						// On its new machine's host, not the isolate's.
-						(await store.sandboxes.get(sandbox.id)) ?? sandbox,
-						{ ...body, cwd: command.cwd },
-						{ rerunOf: command.id, id: rerunId },
-					);
-					return { rerunAs: rerun.id };
+					let sent = false;
+					try {
+						rerun = await runCommandOnce(
+							principal,
+							// On its new machine's host, not the isolate's.
+							(await store.sandboxes.get(sandbox.id)) ?? sandbox,
+							{ ...body, cwd: command.cwd },
+							{ rerunOf: command.id, id: rerunId, sending: () => (sent = true) },
+						);
+					} catch (error) {
+						// It didn't run, which the first command's end says.
+						if (!sent) {
+							const why = error instanceof KantelError ? error.message : "Kantel failed before it could start it";
+							return { note: `kantel: the command couldn't be run again in the microVM: ${why}\n` };
+						}
+					}
+					return { rerunAs: rerunId };
 				};
 				const first = await runCommandOnce(principal, sandbox, body, { beforeEnd });
 				startedCommand = rerun ?? first;

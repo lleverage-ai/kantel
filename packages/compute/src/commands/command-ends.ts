@@ -145,14 +145,14 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 	/**
 	 * Whether a command's end, needing a microVM (as its runtime said, in a sandbox with `autoUpgrade`), is its owner's to
 	 * record with its run again: until `RERUN_CLAIM_MS` after a reader first saw it (`rerunPending`), when its owner is
-	 * taken to be gone and the end is recorded as it is.
+	 * taken to be gone and the end is recorded as it is. Until then so is any other end read of it: its microVM doesn't know
+	 * it, which doesn't make it lost.
 	 */
-	const heldForRerun = (command: CommandHead, result: ExecResult | CommandProgress, at: number): boolean =>
-		command.autoUpgrade === true &&
-		!isCommandProgress(result) &&
-		result.needsMicrovm !== undefined &&
-		result.needsMicrovm.inferred !== true &&
-		(command.rerunPending === undefined || at - command.rerunPending < RERUN_CLAIM_MS);
+	const heldForRerun = (command: CommandHead, result: ExecResult | CommandProgress, at: number): boolean => {
+		if (command.autoUpgrade !== true || isCommandProgress(result)) return false;
+		if (command.rerunPending !== undefined) return at - command.rerunPending < RERUN_CLAIM_MS;
+		return result.needsMicrovm !== undefined && result.needsMicrovm.inferred !== true;
+	};
 
 	/**
 	 * What may be recorded of a running command once an end of it has been read (its backend's answer, or that its

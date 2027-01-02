@@ -103,6 +103,19 @@ describe("kills made while a sandbox was paused", () => {
 		expect(told).toEqual([]);
 	});
 
+	it("reach what an upgrade ran a command again as, whose own kill was never recorded", async () => {
+		const { api, tom, id, ids, told, store } = await killedWhilePaused(1);
+		const [first = ""] = ids;
+		const command = await store.commands.get(first);
+		if (command === undefined) throw new Error("no command");
+		await store.commands.put({ ...command, id: "cmd_rerun", state: "running", killPending: undefined, rerunOf: first });
+		await store.commands.update(first, (latest) => ({ ...latest, rerunStarting: "cmd_rerun" }));
+		await tom.resumeSandbox(id, { wait: true });
+		await api.service.idle();
+		expect([...told].sort()).toEqual([first, "cmd_rerun"].sort());
+		expect((await tom.getCommand(id, "cmd_rerun")).state).toBe("killed");
+	});
+
 	it("aren't sent after that even where letting them go failed", async () => {
 		const { api, tom, id, ids, told, store } = await killedWhilePaused(1);
 		await tom.startSandbox(id, { wait: true });

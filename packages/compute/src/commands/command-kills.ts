@@ -62,15 +62,18 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 	 * | killed, its kill not taken (`killPending`) | sends the kill again |
 	 * | ended | nothing: the caller is answered with its end |
 	 *
-	 * A command that an upgrade runs again (`autoUpgrade`) has its rerun killed too, in every state (`reachRerun`).
+	 * A command that an upgrade runs again (`autoUpgrade`) has its rerun killed too, in every state (`killRerun`).
 	 */
 	async function killStored(sandboxId: string, stored: StoredCommand): Promise<StoredCommand> {
 		if (stored.state === "killed" && stored.killPending === true) {
-			return reachRerun(sandboxId, await deliverKill(sandboxId, stored));
+			return deliverKill(sandboxId, stored);
 		}
 		// The command may have ended without any gateway seeing it.
 		const command = await fetchedCommand(stored);
-		if (command.state !== "running") return reachRerun(sandboxId, command);
+		if (command.state !== "running") {
+			await killRerun(sandboxId, command);
+			return command;
+		}
 		noteActivity(sandboxId);
 		const at = now();
 		// The record is marked killed before the kill is sent, so the process's exit code from the kill (137) isn't recorded
@@ -85,38 +88,37 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 			durationMs: at - latest.startedAt,
 			killPending: true,
 		}));
-		if (killed === undefined) return reachRerun(sandboxId, (await store.commands.get(command.id)) ?? command);
+		if (killed === undefined) {
+			const ended = (await store.commands.get(command.id)) ?? command;
+			await killRerun(sandboxId, ended);
+			return ended;
+		}
 		runningCommands.get(command.id)?.abort();
 		runningCommands.delete(command.id);
 		// Paused: its process is kept in its memory, where nothing reaches it, and its kill goes as the sandbox resumes from
 		// that memory (`sendPendingKills`). One of the two sends it: this kill is recorded before the state is read here,
 		// and a resume moves the state on before it reads the kills.
 		if (killed.killPending === true && (await store.sandboxes.get(sandboxId))?.state === "paused") {
-			return reachRerun(sandboxId, killed);
+			await killRerun(sandboxId, killed);
+			return killed;
 		}
 		// The kill goes to the sandbox's host, so it works from any gateway, not only the one that started the command.
-		return reachRerun(sandboxId, await deliverKill(sandboxId, killed));
+		return deliverKill(sandboxId, killed);
 	}
 
 	/**
-	 * Kills the rerun of a killed or ended command (`autoUpgrade`), where the rerun may still run. A rerun not recorded yet
-	 * needs no kill: it starts only while the original command still runs (`runCommandOnce`). The original is given its
-	 * `rerunAs` here if the kill came first, as the call that ran it then no longer records one.
+	 * Kills the rerun of a killed or ended command (`autoUpgrade`), where the rerun may still run. Its ID is on the
+	 * command's record from before it is recorded itself (`rerunStarting`). One not recorded yet needs no kill: it starts
+	 * only while the command it runs again still runs (`killedBeforeRerun`).
 	 */
-	async function reachRerun(sandboxId: string, command: StoredCommand): Promise<StoredCommand> {
-		const rerunId = command.rerunAs ?? (command.state === "killed" ? command.rerunStarting : undefined);
-		if (rerunId === undefined) return command;
+	async function killRerun(sandboxId: string, command: CommandHead): Promise<void> {
+		const rerunId = command.rerunAs ?? command.rerunStarting;
+		if (rerunId === undefined) return;
 		const rerun = await store.commands.get(rerunId);
-		if (rerun === undefined || rerun.sandboxId !== sandboxId) return command;
+		if (rerun === undefined || rerun.sandboxId !== sandboxId) return;
 		if (rerun.state === "running" || (rerun.state === "killed" && rerun.killPending === true)) {
 			await killStored(sandboxId, rerun);
 		}
-		if (command.rerunAs !== undefined) return command;
-		return (
-			(await store.commands.update(command.id, (latest) =>
-				latest.rerunAs === undefined ? { ...latest, rerunAs: rerunId } : undefined,
-			)) ?? command
-		);
 	}
 
 	/**
@@ -124,8 +126,12 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 	 * a failed send the kill stays pending and the command's stderr says so. The next kill of the command, on any gateway,
 	 * or the sandbox's next resume sends it again. A resume skips a command whose host can't stop commands at all
 	 * (`killUnsupported`, an older host).
+	 *
+	 * Its rerun is killed first, so that a gateway that goes, or a store that fails, in between leaves this kill owed still,
+	 * and whoever sends it next kills the rerun too.
 	 */
 	async function deliverKill<C extends CommandHead>(sandboxId: string, command: C): Promise<C | StoredCommand> {
+		await killRerun(sandboxId, command);
 		let failure: unknown;
 		let delivered = false;
 		try {
