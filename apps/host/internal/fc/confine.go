@@ -2,10 +2,8 @@ package fc
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -766,133 +764,13 @@ func move(from, to string) error {
 	return nil
 }
 
-// copySparse copies from to to atomically without executing an external binary, preserving holes via SEEK_DATA /
-// SEEK_HOLE and skipping 4 KiB all-zero blocks (as `cp --sparse=always` does).
+// copySparse copies from to to atomically in Go without following a symlink at from, preserving holes and skipping
+// 4 KiB all-zero blocks via fsutil.CopySparseFrom.
 func copySparse(from, to string) error {
 	in, err := os.OpenFile(from, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	info, err := in.Stat()
-	if err != nil {
-		return err
-	}
-	size := info.Size()
-	mode := info.Mode().Perm()
-
-	out, err := os.CreateTemp(filepath.Dir(to), "."+filepath.Base(to)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := out.Name()
-	keep := false
-	defer func() {
-		if !keep {
-			_ = out.Close()
-			_ = os.Remove(tmp)
-		}
-	}()
-
-	const (
-		bufSize   = 64 << 10
-		zeroBlock = 4 << 10
-	)
-	buf := make([]byte, bufSize)
-	inFd := int(in.Fd())
-	seekSupported := true
-	for off := int64(0); off < size; {
-		data, hole := off, size
-		if seekSupported {
-			d, err := unix.Seek(inFd, off, unix.SEEK_DATA)
-			if errors.Is(err, unix.ENXIO) {
-				// Only a trailing hole remains; Truncate below preserves the logical size.
-				break
-			}
-			if err != nil {
-				seekSupported = false
-			} else {
-				data = d
-				h, err := unix.Seek(inFd, data, unix.SEEK_HOLE)
-				if err != nil {
-					seekSupported = false
-				} else if h < size {
-					hole = h
-				}
-			}
-		}
-		for pos := data; pos < hole; {
-			want := min(int64(len(buf)), hole-pos)
-			n, rerr := in.ReadAt(buf[:want], pos)
-			if n > 0 {
-				if err := writeSparseChunk(out, pos, buf[:n], zeroBlock); err != nil {
-					return err
-				}
-				pos += int64(n)
-			}
-			if rerr != nil {
-				if errors.Is(rerr, io.EOF) {
-					break
-				}
-				return rerr
-			}
-		}
-		off = hole
-	}
-	if err := out.Truncate(size); err != nil {
-		return err
-	}
-	if mode != 0o600 {
-		if err := out.Chmod(mode); err != nil {
-			return err
-		}
-	}
-	if err := out.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, to); err != nil {
-		return err
-	}
-	keep = true
-	return nil
-}
-
-// writeSparseChunk writes non-zero runs of chunk at offset pos in out, skipping full zeroBlock-sized zero blocks.
-func writeSparseChunk(out *os.File, pos int64, chunk []byte, zeroBlock int) error {
-	runStart := -1
-	flush := func(end int) error {
-		if runStart < 0 {
-			return nil
-		}
-		_, err := out.WriteAt(chunk[runStart:end], pos+int64(runStart))
-		runStart = -1
-		return err
-	}
-	for i := 0; i < len(chunk); {
-		end := min(i+zeroBlock, len(chunk))
-		if end-i == zeroBlock && isAllZero(chunk[i:end]) {
-			if err := flush(i); err != nil {
-				return err
-			}
-		} else if runStart < 0 {
-			runStart = i
-		}
-		i = end
-	}
-	return flush(len(chunk))
-}
-
-func isAllZero(b []byte) bool {
-	i := 0
-	for ; i+8 <= len(b); i += 8 {
-		if binary.NativeEndian.Uint64(b[i:]) != 0 {
-			return false
-		}
-	}
-	for ; i < len(b); i++ {
-		if b[i] != 0 {
-			return false
-		}
-	}
-	return true
+	return fsutil.CopySparseFrom(context.Background(), in, to)
 }

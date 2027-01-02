@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
+	"github.com/lleverage-ai/kantel/apps/host/internal/fsutil"
 	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/guestinit"
 	"github.com/lleverage-ai/kantel/apps/host/internal/vsock"
@@ -191,9 +192,13 @@ func (m *Manager) startVM(ctx context.Context, r *runtime) error {
 	if err := os.Symlink(m.cfg.Rootfs, filepath.Join(vm, fc.RootfsFile)); err != nil {
 		return err
 	}
-	// A reflink where the file system can (XFS, btrfs), else a copy that keeps holes.
-	if err := runCmd("cp", "--reflink=auto", "--sparse=always", filepath.Join(tpl, fc.DiskFile), filepath.Join(vm, fc.DiskFile)); err != nil {
-		return err
+	// A reflink where the file system can (XFS, btrfs), else a sparse copy in Go.
+	srcDisk, dstDisk := filepath.Join(tpl, fc.DiskFile), filepath.Join(vm, fc.DiskFile)
+	if fsutil.Reflink(srcDisk, dstDisk) != nil {
+		_ = os.Remove(dstDisk)
+		if err := fsutil.CopySparse(srcDisk, dstDisk); err != nil {
+			return fmt.Errorf("copy %s: %w", fc.DiskFile, err)
+		}
 	}
 	// The runtime's ways to the host: Firecracker hands a guest's connection to host port N to <uds>_N.
 	listen := func(port int) (net.Listener, error) {

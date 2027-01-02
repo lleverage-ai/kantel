@@ -933,13 +933,13 @@ func cloneWithin(ctx context.Context, src, dst string, deadline time.Time, reser
 	}
 	cctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, "cp", "--sparse=always", src, dst).CombinedOutput()
+	err := fsutil.CopySparseContext(cctx, src, dst)
 	if cctx.Err() != nil || time.Now().After(deadline) {
 		return late()
 	}
 	if err != nil {
 		_ = os.Remove(dst)
-		return fmt.Errorf("copy %s: %v: %s", filepath.Base(src), err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("copy %s: %w", filepath.Base(src), err)
 	}
 	return nil
 }
