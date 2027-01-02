@@ -167,8 +167,9 @@ export function computeStoreSchema(dialect: SqlDriver["dialect"]): string[] {
 		// Commands: covering IDs for newest-first paging, running/killed per sandbox.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_started ON compute_api_records (${k(`${str("sandboxId")}, ${num("startedAt")} DESC, seq DESC, id`)}) WHERE kind = 'commands'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_commands_by_sandbox_state ON compute_api_records (${k(`${str("sandboxId")}, ${str("state")}, seq`)}) WHERE kind = 'commands'`,
-		// Egress: per-sandbox trim & list, what arrived in an account, account teardown.
+		// Egress: per-sandbox trim & list, newest-first account page, what arrived in an account, account teardown.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_sandbox_at ON compute_api_records (${k(`${str("sandboxId")}, ${num("at")} DESC, seq DESC`)}) WHERE kind = 'egress'`,
+		`CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_account_at ON compute_api_records (${k(`${str("accountId")}, ${num("at")} DESC, seq DESC`)}) WHERE kind = 'egress'`,
 		`CREATE INDEX IF NOT EXISTS compute_api_records_egress_by_account ON compute_api_records (${k(`${str("accountId")}, seq`)}) WHERE kind = 'egress'`,
 		// Samples kept beside sandboxes: account teardown.
 		`CREATE INDEX IF NOT EXISTS compute_api_records_sandbox_samples_by_account ON compute_api_records (${k(str("accountId"))}) WHERE kind = 'sandboxSamples'`,

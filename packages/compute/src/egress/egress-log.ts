@@ -1,12 +1,15 @@
 /**
- * Several sandboxes' egress logs read as one, newest first. Each is kept, and indexed, on its own, so a page takes from
- * each only as much as it may need, and looks through a bounded number of entries however few of them it wants.
+ * Several sandboxes' egress logs read as one, newest first. Account-wide pages read from `egress_by_account_at` and
+ * check readability only for the sandboxes appearing on the page, falling back to `egressPage`'s per-sandbox merge when
+ * a caller sees few of the account's recent entries.
  */
 import { KantelError } from "@kantel/contracts";
 import type { EgressEntryFilter, EgressReads, NewestCursor, StoredEgressEntry } from "../store.ts";
 
 /** The most entries one page looks through for those it wants, or one read of what arrived. */
 export const EGRESS_LOOKED_THROUGH = 1000;
+/** Most unreadable account entries skipped before falling back to the per-sandbox merge. */
+const MAX_UNREADABLE_BEFORE_FALLBACK = 128;
 
 /** Where an entry is: whose log, and its place there. */
 interface Place extends NewestCursor {
@@ -126,6 +129,102 @@ export async function egressPage(
 		left -= asked;
 	}
 	return { items, ...(last === undefined ? {} : { next: last }) };
+}
+
+/**
+ * An account-wide page read directly from `egress_by_account_at`, checking readability only for the sandboxes that
+ * appear on the page. When a caller sees few of the account's recent entries, falls back to `egressPage` over all of
+ * their readable sandboxes so sparse visibility never walks unrelated traffic.
+ */
+export async function egressAccountPage(
+	reads: EgressReads,
+	accountId: string,
+	{
+		size,
+		after,
+		wanted = () => true,
+		filter,
+		readableOf,
+		fallback,
+	}: {
+		readonly size: number;
+		readonly after?: NewestCursor | undefined;
+		readonly wanted?: (entry: StoredEgressEntry) => boolean;
+		readonly filter?: Pick<EgressEntryFilter, "decision" | "swapped"> | undefined;
+		readonly readableOf: (sandboxIds: readonly string[]) => Promise<ReadonlyMap<string, { readonly name: string }>>;
+		readonly fallback: () => Promise<ReadonlyMap<string, { readonly name: string }>>;
+	},
+): Promise<{
+	readonly items: StoredEgressEntry[];
+	readonly next?: { readonly at: number; readonly id: string };
+	readonly sandboxes: ReadonlyMap<string, { readonly name: string }>;
+}> {
+	const items: StoredEgressEntry[] = [];
+	const checked = new Set<string>();
+	const sandboxes = new Map<string, { readonly name: string }>();
+	const maxLooked = Math.max(EGRESS_LOOKED_THROUGH, size + 1);
+	const maxUnreadable = Math.max(size + 1, MAX_UNREADABLE_BEFORE_FALLBACK);
+	let cursor = after;
+	let lastReadable: { readonly at: number; readonly id: string } | undefined;
+	let scanned = 0;
+	let unreadable = 0;
+	let readableLooked = 0;
+	let take = size + 1;
+
+	while (readableLooked < maxLooked) {
+		const remainingLooked = maxLooked - readableLooked;
+		const asked = Math.min(take, remainingLooked + Math.min(unreadable, maxUnreadable));
+		const rows = await reads.accountEntries(accountId, {
+			after: cursor,
+			limit: asked,
+			filter,
+		});
+		if (rows.length === 0) return { items, sandboxes };
+
+		const unknownIds: string[] = [];
+		for (const row of rows) {
+			if (!checked.has(row.sandboxId)) {
+				checked.add(row.sandboxId);
+				unknownIds.push(row.sandboxId);
+			}
+		}
+		if (unknownIds.length > 0) {
+			for (const [id, sandbox] of await readableOf(unknownIds)) sandboxes.set(id, sandbox);
+		}
+
+		for (const row of rows) {
+			scanned += 1;
+			cursor = { at: row.at, seq: row.seq };
+			if (!sandboxes.has(row.sandboxId)) {
+				unreadable += 1;
+				continue;
+			}
+			readableLooked += 1;
+			if (row.entry !== undefined && wanted(row.entry)) {
+				if (items.length === size) {
+					return { items, ...(lastReadable === undefined ? {} : { next: lastReadable }), sandboxes };
+				}
+				items.push(row.entry);
+			}
+			lastReadable = { at: row.at, id: row.id };
+			if (readableLooked >= maxLooked) {
+				return { items, ...(lastReadable === undefined ? {} : { next: lastReadable }), sandboxes };
+			}
+		}
+
+		if (rows.length < asked) return { items, sandboxes };
+
+		// Fall back once unreadable entries dominate or accumulate, re-running cleanly from the original cursor.
+		if (unreadable >= maxUnreadable || (scanned >= size + 1 && unreadable > scanned / 2)) {
+			const readable = await fallback();
+			const page = await egressPage(reads, [...readable.keys()], { size, after, wanted, filter });
+			return { ...page, sandboxes: readable };
+		}
+
+		// When nothing is being filtered out, ask only for what remains plus cushion; under a filter, escalate 4x as `egressPage` does.
+		take = items.length === readableLooked ? Math.max(2, (size + 1 - items.length) * 2) : take * 4;
+	}
+	return { items, ...(lastReadable === undefined ? {} : { next: lastReadable }), sandboxes };
 }
 
 /** Whether an entry is one a query names. */

@@ -224,8 +224,20 @@ describe("organisations", () => {
 		expect(every).not.toHaveBeenCalled();
 		expect(one).toHaveBeenCalledWith(STUB_HOST_ID);
 		// Several sandboxes' hosts are read together.
+		const sent = { method: "CONNECT", host: "example.test", port: 443, inspected: false, bytesUp: 0, bytesDown: 0 };
+		await store.egressWrites.append(
+			[first, second].map(({ id }, at) => ({
+				...sent,
+				id: `egr_${at}`,
+				accountId: org.id,
+				sandboxId: id,
+				at,
+				decision: "allowed",
+				swapped: [],
+			})),
+		);
 		one.mockClear();
-		await ann.listEgress({ account: org.id });
+		expect((await ann.listEgress({ account: org.id })).items).toHaveLength(2);
 		expect(every.mock.calls).toEqual([[{}, { id: [STUB_HOST_ID] }]]);
 		expect(one).not.toHaveBeenCalled();
 		// Nobody's, as a host with no record is: refused again.
