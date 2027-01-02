@@ -423,22 +423,21 @@ func (h *Host) sandboxEvent(info proto.SandboxInfo) {
 func (h *Host) List() []proto.SandboxInfo {
 	making := h.making.list()
 	out := []proto.SandboxInfo{} // [], not null, on a host with none
+	at := map[string]int{}
 	for _, name := range h.order {
 		for _, info := range h.tiers[name].List() {
-			if !h.notTheSandbox(name, info.ID) {
+			i, twice := at[info.ID]
+			if !twice {
+				at[info.ID] = len(out)
 				out = append(out, info)
+			} else if h.staged(info.ID) || !h.tiers[out[i].Tier].Has(info.ID) {
+				// An upgrade's two, its microVM listed first: the isolate, while that is being made, or was undone since.
+				out[i] = info
 			}
 		}
 	}
-	if len(making) == 0 {
-		return out
-	}
-	has := make(map[string]bool, len(out))
-	for _, info := range out {
-		has[info.ID] = true
-	}
 	for _, info := range making {
-		if !has[info.ID] {
+		if _, has := at[info.ID]; !has {
 			out = append(out, info)
 		}
 	}

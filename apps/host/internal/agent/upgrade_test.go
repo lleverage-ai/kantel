@@ -36,9 +36,11 @@ type upgradeIsolateTier struct {
 	// over are the upgrades none holds it for again; failThaw, what its next thaws fail with, once it is let go.
 	over     []string
 	failThaw error
-	// failDispose is what letting it go fails with, leaving it there; onExport runs as its files are read.
+	// failDispose is what letting it go fails with, leaving it there; onExport runs as its files are read, and onGet as it
+	// is looked for, before it answers.
 	failDispose error
 	onExport    func()
+	onGet       func()
 }
 
 func (f *upgradeIsolateTier) Freeze(_, opID string, _ time.Duration) error {
@@ -75,7 +77,15 @@ func (f *upgradeIsolateTier) FrozenBy(id string) string {
 	return f.frozen
 }
 
+func (f *upgradeIsolateTier) Has(id string) bool {
+	_, err := f.Get(id)
+	return err == nil
+}
+
 func (f *upgradeIsolateTier) Get(id string) (proto.SandboxInfo, error) {
+	if f.onGet != nil {
+		f.onGet()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.present[id] {
@@ -161,7 +171,9 @@ type upgradeMicrovmTier struct {
 	// failDelete is what its deletes fail with, each leaving it there with its machine killed, as the microVM tier's
 	// does where its directory can't be removed.
 	failDelete error
-	deleted    []string
+	// onListed runs once it has been listed, before the list is answered.
+	onListed func()
+	deleted  []string
 	// onCreate runs inside a create, as the microVM tier's events are sent while it makes a sandbox.
 	onCreate func()
 	// snapshots are the tier's snapshots by ID, each its files by path under the guest's root, which a create from it
@@ -266,6 +278,9 @@ func (f *upgradeMicrovmTier) List() []proto.SandboxInfo {
 	}
 	for id := range f.stopped {
 		out = append(out, proto.SandboxInfo{ID: id, Tier: microvm.Tier, State: proto.StateStopped})
+	}
+	if f.onListed != nil {
+		f.onListed()
 	}
 	return out
 }
@@ -768,12 +783,71 @@ func TestWhichOfTheTwoAnUpgradesSandboxIs(t *testing.T) {
 	if list := h.List(); len(list) != 1 || list[0].Tier != microvm.Tier {
 		t.Fatalf("listed %+v", list)
 	}
+	// What became of the upgrade is answered all the same, but the sandbox isn't deleted while its isolate would be it again.
+	if out := settleCall(t, h, "sbx_up", "upg_1"); out.State != "done" {
+		t.Fatalf("settled %+v", out)
+	}
+	if again, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}); err != nil || again.Tier != microvm.Tier {
+		t.Fatalf("sent again: %+v %v", again, err)
+	}
+	del := proto.DeleteParams{SandboxID: "sbx_up"}
+	if err := call(t, h, proto.MethodDelete, del); err == nil || !mv.Has("sbx_up") {
+		t.Fatalf("deleted with its isolate there: %v, microVM there %v", err, mv.Has("sbx_up"))
+	}
 	iso.failDispose = nil
-	if err := call(t, h, proto.MethodDelete, proto.DeleteParams{SandboxID: "sbx_up"}); err != nil {
+	if err := call(t, h, proto.MethodDelete, del); err != nil {
 		t.Fatal(err)
 	}
 	if mv.Has("sbx_up") || iso.present["sbx_up"] {
 		t.Fatalf("after its delete: microVM there %v, isolate there %v", mv.Has("sbx_up"), iso.present["sbx_up"])
+	}
+}
+
+// An upgrade that ends, either way, as its sandbox is looked for or listed doesn't hide it: it is found once, on the tier
+// it is left on.
+func TestASandboxIsFoundAsItsUpgradeEnds(t *testing.T) {
+	for want, ends := range map[string]func(*Host, *upgradeIsolateTier, *upgradeMicrovmTier) error{
+		microvm.Tier: func(h *Host, iso *upgradeIsolateTier, _ *upgradeMicrovmTier) error {
+			return errors.Join(h.writeUpgrade("sbx_up", upgradeRecord{OperationID: "upg_1", State: "done"}), iso.Dispose("sbx_up"))
+		},
+		isolate.Tier: func(_ *Host, iso *upgradeIsolateTier, mv *upgradeMicrovmTier) error {
+			// Not by its Delete: a list's hook has the fake's lock.
+			delete(mv.running, "sbx_up")
+			return iso.Thaw("sbx_up", "upg_1", true)
+		},
+	} {
+		underWay := func(t *testing.T) (*Host, *upgradeIsolateTier, *upgradeMicrovmTier, func()) {
+			h, iso, mv, _ := newUpgradeHost(t)
+			iso.frozen = "upg_1"
+			mv.running["sbx_up"] = true
+			var once sync.Once
+			return h, iso, mv, func() {
+				once.Do(func() {
+					if err := ends(h, iso, mv); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+		}
+		t.Run("listed as it becomes the "+want, func(t *testing.T) {
+			h, _, mv, end := underWay(t)
+			mv.onListed = end
+			if list := h.List(); len(list) != 1 || list[0].Tier != want {
+				t.Fatalf("listed %+v", list)
+			}
+		})
+		for name, find := range map[string]func(*Host) (Tier, string, error){
+			"looked for": func(h *Host) (Tier, string, error) { return h.tierOfNamed("sbx_up") },
+			"had":        func(h *Host) (Tier, string, error) { return h.tierWith("sbx_up") },
+		} {
+			t.Run(name+" as it becomes the "+want, func(t *testing.T) {
+				h, iso, _, end := underWay(t)
+				iso.onGet = end
+				if _, got, err := find(h); err != nil || got != want {
+					t.Fatalf("it is %q (%v)", got, err)
+				}
+			})
+		}
 	}
 }
 

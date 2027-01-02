@@ -177,13 +177,10 @@ func (h *Host) onBothTiers(id string) (op string, done bool, err error) {
 	return op, err == nil && rec != nil && rec.OperationID == op && rec.State == "done", err
 }
 
-// notTheSandbox says what tier name has of id is the half of an upgrade that isn't the sandbox (onBothTiers).
-func (h *Host) notTheSandbox(name, id string) bool {
-	if name != microvm.Tier && name != isolate.Tier {
-		return false
-	}
+// staged says id's microVM is one an upgrade is making, or left unfinished: its isolate is the sandbox (onBothTiers).
+func (h *Host) staged(id string) bool {
 	op, done, _ := h.onBothTiers(id)
-	return op != "" && done == (name == isolate.Tier)
+	return op != "" && !done
 }
 
 // endUpgrade leaves id on one tier, where an upgrade that stopped short left it on both: done, its isolate goes; else its
@@ -200,8 +197,7 @@ func (h *Host) endUpgrade(ctx context.Context, id string) error {
 	source := h.tiers[isolate.Tier].(upgradeSource)
 	if done {
 		if err := source.Dispose(id); err != nil {
-			// The microVM is the sandbox all the same.
-			h.log.Warn("upgrade: the isolate couldn't be removed", "sandbox", id, "err", err)
+			return fmt.Errorf("removing the isolate that sandbox %s was before its upgrade: %w", id, err)
 		}
 		return nil
 	}
@@ -213,6 +209,17 @@ func (h *Host) endUpgrade(ctx context.Context, id string) error {
 	return h.rolledBack(source, proto.UpgradeRef{SandboxID: id, OperationID: op})
 }
 
+// undoUpgrade is endUpgrade for who only needs the microVM of one that never finished gone: an isolate still to be removed
+// changes nothing of an upgrade that is done.
+func (h *Host) undoUpgrade(ctx context.Context, id string) error {
+	err := h.endUpgrade(ctx, id)
+	if _, done, _ := h.onBothTiers(id); done {
+		h.log.Warn("upgrade: done, with its isolate still to be removed", "sandbox", id, "err", err)
+		return nil
+	}
+	return err
+}
+
 // endUpgrades is endUpgrade for every upgrade the host's previous run left, before the host takes calls.
 func (h *Host) endUpgrades() {
 	iso, ok := h.tiers[isolate.Tier]
@@ -221,7 +228,7 @@ func (h *Host) endUpgrades() {
 	}
 	for _, info := range iso.List() {
 		if err := h.endUpgrade(context.Background(), info.ID); err != nil {
-			h.log.Warn("upgrade: what the host's previous run left of one isn't undone yet", "sandbox", info.ID, "err", err)
+			h.log.Warn("upgrade: what the host's previous run left of one is still there", "sandbox", info.ID, "err", err)
 		}
 	}
 }
@@ -286,7 +293,7 @@ func (h *Host) upgrade(ctx context.Context, p proto.UpgradeParams) (proto.Sandbo
 		return proto.SandboxInfo{}, err
 	}
 	defer h.lifecycle.lock(p.SandboxID)()
-	if err := h.endUpgrade(ctx, p.SandboxID); err != nil {
+	if err := h.undoUpgrade(ctx, p.SandboxID); err != nil {
 		return proto.SandboxInfo{}, err
 	}
 	// Sent again: the first's outcome, even if its snapshot has gone since.
@@ -441,7 +448,7 @@ func (h *Host) settleUpgrade(ctx context.Context, p proto.UpgradeRef) (proto.Upg
 		return proto.UpgradeOutcome{}, err
 	}
 	defer h.lifecycle.lock(p.SandboxID)()
-	if err := h.endUpgrade(ctx, p.SandboxID); err != nil {
+	if err := h.undoUpgrade(ctx, p.SandboxID); err != nil {
 		return proto.UpgradeOutcome{}, err
 	}
 	if rec, err := h.outcomeOf(p.SandboxID, p.OperationID, mv); err != nil {
