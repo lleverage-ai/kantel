@@ -70,7 +70,7 @@ export function createFileUrls(deps: FileUrlsDeps) {
 		request: Request,
 	): Promise<computeSchema.FileUrl> {
 		const { sandbox } = await access.sandboxFor(principal, sandboxId, "files");
-		const running = await access.requireRunning(principal, sandbox);
+		const running = await access.requireRunning(principal, sandbox, "files");
 		const path = resolvePath(body.path, homeFor(sandbox.type));
 		const mode = fileMode(body.mode);
 		if (path === "/") throw new KantelError("invalid", "A file URL is for a file, not /");

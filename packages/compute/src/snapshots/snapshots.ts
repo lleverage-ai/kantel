@@ -58,11 +58,11 @@ export interface SnapshotsOptions {
 	readonly backend: SandboxBackend;
 	readonly now: () => number;
 	readonly limits: ComputeLimits;
-	readonly work: Pick<GatewayWork, "settledOn">;
+	readonly work: Pick<GatewayWork, "pending" | "settledOn">;
 	readonly records: Pick<SandboxRecords, "mustGetSandbox" | "patchSandbox">;
 	readonly access: Pick<
 		SandboxAccess,
-		"canSee" | "canSeeEach" | "readableOf" | "requireRunning" | "sandboxFor" | "settledFor"
+		"callerStillIn" | "canSee" | "canSeeEach" | "readableOf" | "requireRunning" | "sandboxFor" | "settledFor"
 	>;
 	readonly hosts: Pick<
 		HostRegistry,
@@ -96,9 +96,9 @@ export interface Snapshots extends SnapshotPools {
 
 export function createSnapshots(options: SnapshotsOptions): Snapshots {
 	const { store, backend, now, limits, diskHolders, once, sayingOfSnapshot, fileEntry } = options;
-	const { settledOn } = options.work;
+	const { pending, settledOn } = options.work;
 	const { mustGetSandbox, patchSandbox } = options.records;
-	const { canSee, canSeeEach, requireRunning, sandboxFor, settledFor } = options.access;
+	const { callerStillIn, canSee, canSeeEach, requireRunning, sandboxFor, settledFor } = options.access;
 	const { hostFor, requireHostReachable } = options.hosts;
 	const { admitSave, deleteUnnamed, publishSnapshotOf, releaseRef, sendSnapshotFetch } = options.snapshotBytes;
 	const { accountClosed, holdSnapshot } = options.fence;
@@ -279,7 +279,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		takeSnapshot: async (principal, { params, body, idempotencyKey }) => {
 			const { sandbox } = await sandboxFor(principal, params.sandboxId, "snapshots:write");
 			return once(principal, "takeSnapshot", { params, body, idempotencyKey }, async () => {
-				const current = await requireRunning(principal, sandbox);
+				const current = await requireRunning(principal, sandbox, "snapshots:write");
 				// When it was asked for, not answered: a stop's meanwhile is newer, however late this one's answer comes.
 				const at = now();
 				const own = {
@@ -347,7 +347,7 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 			return once(principal, "saveSnapshot", { body, idempotencyKey }, async () => {
 				// Its host away: refused before waiting behind what's queued on it (a stop waits minutes for the host).
 				await requireHostReachable(sandbox);
-				const current = await settledFor(principal, sandbox.id);
+				const current = await settledFor(principal, sandbox.id, "snapshots:write");
 				const replaces = (saved: SavedForName) => replacedBy(body, saved, limits.savedSnapshots);
 				// Before anything is taken for it, and again as it is let through (`admitSave`): one still being saved holds no
 				// name or place yet, nor does one having its bytes deleted.
@@ -461,7 +461,12 @@ export function createSnapshots(options: SnapshotsOptions): Snapshots {
 		deleteSnapshot: async (principal, { params }) => {
 			const snapshot = await snapshotFor(principal, params.snapshotId, "snapshots:write");
 			const sandbox = snapshot.sandboxId === undefined ? undefined : await store.sandboxes.get(snapshot.sandboxId);
-			if (sandbox !== undefined) await settledOn(sandbox.id);
+			if (sandbox !== undefined && pending.has(sandbox.id)) {
+				await settledOn(sandbox.id);
+				// Let in by what its caller may do now, as every call that waited for a sandbox is (`sandbox-access.ts`).
+				const caller = await callerStillIn(principal, snapshot.accountId, "snapshot");
+				if (caller !== undefined) await snapshotFor(caller.principal, snapshot.id, "snapshots:write");
+			}
 			// Again where its sandbox has come to name it since: a delete of a later one, on another gateway, moved its newest
 			// back to this.
 			do {

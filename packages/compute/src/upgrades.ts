@@ -87,12 +87,16 @@ type SentEgress = Awaited<ReturnType<Egress["egressFor"]>>;
 
 export interface Upgrades {
 	readonly handlers: Pick<RouteHandlers<SignedInComputeRoutes, Principal>, "upgradeSandbox">;
-	/** `POST /sandboxes/{id}/upgrade`. A microVM is answered as it is. */
+	/**
+	 * `POST /sandboxes/{id}/upgrade`. A microVM is answered as it is. `scope`: what its call was let in with, which a
+	 * command that upgrades its own isolate (`autoUpgrade`) was with `exec` alone.
+	 */
 	upgradeIsolate(
 		principal: Principal,
 		role: MemberRole,
 		sandboxId: string,
 		body: computeSchema.UpgradeSandboxBody,
+		scope: computeSchema.ApiKeyScope,
 	): Promise<StoredSandbox>;
 	/** Settles an upgrade whose gateway has gone quiet with its backend: published, or put back. */
 	settleStuckUpgrade(sandbox: StoredSandbox): Promise<void>;
@@ -235,8 +239,9 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		role: MemberRole,
 		sandboxId: string,
 		body: computeSchema.UpgradeSandboxBody,
+		scope: computeSchema.ApiKeyScope,
 	): Promise<StoredSandbox> {
-		const current = await settledFor(principal, sandboxId);
+		const current = await settledFor(principal, sandboxId, scope);
 		if (current.type === "microvm") return current;
 		const plan = await planUpgrade(principal, current, body);
 		const begun = await beginUpgrade(principal, plan);
@@ -475,7 +480,7 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 		upgradeSandbox: async (principal, { params, body, idempotencyKey }) => {
 			const { sandbox, role } = await sandboxFor(principal, params.sandboxId, "sandboxes:write");
 			return once(principal, "upgradeSandbox", { params, body, idempotencyKey }, async () =>
-				sandboxView(await upgradeIsolate(principal, role, sandbox.id, body), principal),
+				sandboxView(await upgradeIsolate(principal, role, sandbox.id, body, "sandboxes:write"), principal),
 			);
 		},
 	};

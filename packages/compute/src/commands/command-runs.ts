@@ -188,7 +188,7 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 		let running: StoredSandbox;
 		try {
 			if (latestSandbox === undefined) throw notFound("sandbox");
-			running = await requireRunning(principal, latestSandbox, current);
+			running = await requireRunning(principal, latestSandbox, "exec", current);
 		} catch (error) {
 			await store.commands.delete(command.id).catch(loggedAs("forgetting a command never run", command.id));
 			throw error;
@@ -333,7 +333,7 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 		body: computeSchema.RunCommandBody,
 		how: RunCommandHow = {},
 	): Promise<StoredCommand> {
-		const current = await requireRunning(principal, sandbox);
+		const current = await requireRunning(principal, sandbox, "exec");
 		if (!current.capabilities.exec) throw new KantelError("not_supported", "This sandbox runs no commands");
 		const command = newCommand(principal, current, body, how);
 		const admitted = await admit(principal, current, command);

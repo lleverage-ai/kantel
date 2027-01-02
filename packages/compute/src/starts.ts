@@ -257,7 +257,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 		const { sandbox, role } = await sandboxFor(principal, sandboxId, "sandboxes:write");
 		// Read again only where something is, or was as it was read, under way on it: as that leaves it.
 		const passing = pending.has(sandbox.id) || sandbox.state === "stopping" || sandbox.state === "starting";
-		const current = passing ? await settledFor(principal, sandbox.id) : sandbox;
+		const current = passing ? await settledFor(principal, sandbox.id, "sandboxes:write") : sandbox;
 		// A move not yet settled may have a copy running on another host: settled first (one gone quiet here, else the
 		// sweep), never booted over; a running one's too, before it is answered as running.
 		if (!settled && claims.stale("moving", current)) {
@@ -299,7 +299,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 			// Without a wait its key is for the same request as one kept before a recovery took a body.
 			const asked = { params, ...(body.wait === true ? { body } : {}), idempotencyKey };
 			return once(principal, "recoverSandbox", asked, async () => {
-				const current = await settledFor(principal, sandbox.id);
+				const current = await settledFor(principal, sandbox.id, "sandboxes:write");
 				if (current.state !== "running" && current.state !== "error") {
 					throw new KantelError("conflict", `A ${current.state} sandbox is started or resumed, not recovered`);
 				}
@@ -321,7 +321,7 @@ export function createStartHandlers(options: StartsOptions): StartHandlers {
 				if (sandbox.state === "starting" || sandbox.state === "stopping" || sandbox.state === "deleting") {
 					throw new KantelError("conflict", `The sandbox is ${sandbox.state}`);
 				}
-				let current = await settledFor(principal, sandbox.id);
+				let current = await settledFor(principal, sandbox.id, "sandboxes:write");
 				if (
 					current.state !== "running" &&
 					current.state !== "stopped" &&

@@ -580,7 +580,7 @@ export function createCreates(options: CreatesOptions): Creates {
 	): Promise<{ items: Sandbox[] }> {
 		const { sandbox, role } = await sandboxFor(principal, sandboxId, "sandboxes:write");
 		return once(principal, "forkSandbox", { params: { sandboxId }, body, idempotencyKey }, async () => {
-			const plan = await planFork(principal, await settledFrom(principal, sandbox), body);
+			const plan = await planFork(principal, await settledFrom(principal, sandbox, "sandboxes:write"), body);
 			const forks = forkRecords(principal, plan);
 			const { stored, egress } = await storeForks(principal, plan, forks);
 			const work = bootForks(principal, role, plan, stored, egress);

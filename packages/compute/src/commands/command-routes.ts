@@ -143,7 +143,7 @@ export function createCommandHandlers(
 						let latest = await store.sandboxes.get(sandbox.id);
 						const until = Date.now() + RERUN_CLAIM_MS / 2;
 						while (latest?.upgrading !== undefined && Date.now() < until) {
-							await requireRunning(principal, latest).catch(() => delay(startPollMs).done);
+							await requireRunning(principal, latest, "exec").catch(() => delay(startPollMs).done);
 							latest = await store.sandboxes.get(sandbox.id);
 						}
 						return latest;
@@ -163,6 +163,7 @@ export function createCommandHandlers(
 							role,
 							sandbox.id,
 							latest.autoUpgradeFrom === undefined ? {} : { from: latest.autoUpgradeFrom },
+							"exec",
 						);
 					} catch (error) {
 						// Another command's upgrade began between the read above and this one's (`conflict` while it starts): its
@@ -284,7 +285,7 @@ export function createCommandHandlers(
 			const read = sandbox.type === "isolate" ? undefined : backend.keptCommands?.output;
 			const kept = async (): Promise<CommandOutputPart | undefined> => {
 				if (read === undefined) return undefined;
-				await requireRunning(principal, sandbox);
+				await requireRunning(principal, sandbox, "exec");
 				try {
 					return await partOf((part) => read(sandbox.id, head.id, stream, part));
 				} catch (error) {

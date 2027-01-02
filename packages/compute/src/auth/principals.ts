@@ -69,6 +69,11 @@ export interface PersonPrincipal {
 	readonly session?: string;
 	/** Signed in with a personal access token: its limits. */
 	readonly token?: PersonalTokenLimits;
+	/**
+	 * Only for the deployment's own moves off a host (`evacuatorOf`), made as whoever asked for them, in accounts they
+	 * needn't belong to, and whatever becomes of them meanwhile. Never on a call's principal.
+	 */
+	readonly evacuating?: true;
 	/** As a key's: only on a call's own principal. */
 	readonly firstCheck?: FirstCheck;
 }
@@ -96,6 +101,13 @@ export function keyPrincipal(key: StoredApiKey): KeyPrincipal {
  * its person leaving, stops it making more, not the deletion of what it made.
  */
 export const cleanupPrincipal = (key: StoredApiKey): KeyPrincipal => ({ ...keyPrincipal(key), cleanup: true });
+
+/**
+ * Whether `principal` is the deployment at its own work, named for whoever that began with. It goes on once they have
+ * left, so it is never asked whether they may still do it.
+ */
+export const isDeployments = (principal: Principal): boolean =>
+	principal.kind === "key" ? principal.cleanup === true : principal.evacuating === true;
 
 /** The principal a signed-in person acts as. */
 export function personPrincipal(user: StoredUser, session?: string): PersonPrincipal {

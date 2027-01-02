@@ -67,6 +67,7 @@ export function createEvacuationMoves(options: EvacuationMovesOptions): Evacuati
 			name: user?.name ?? "",
 			superAdmin: evacuation.by.superAdmin,
 			personalAccountId: user?.personalAccountId ?? "",
+			evacuating: true,
 			...(scopes === undefined
 				? {}
 				: {
