@@ -1017,36 +1017,73 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
-		name: "Run again runs a row's command in its folder, and goes to it, leaving what was being typed",
+		name: "Run again, on a command run from here, runs it in its folder and goes to it, leaving what was being typed",
 		story: "compute--sandbox-logs--long-output",
 		run: async (page) => {
 			await page.setViewportSize({ width: 1280, height: 420 });
-			await page.getByRole("textbox", { name: "Run a command" }).fill("half typed");
-			const again = page.getByRole("button", { name: "Run npm ci --loglevel verbose again" });
-			await again.scrollIntoViewIfNeeded();
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			const folder = page.getByRole("textbox", { name: "Folder" });
+			await folder.fill("/home/user/app");
+			await field.fill("make all");
+			await field.press("Enter");
+			await folder.fill("");
+			await field.fill("half typed");
+			const again = page.getByRole("button", { name: "Run make all again" });
 			await again.click();
-			const row = page.locator("[data-log]").first().locator("button[aria-expanded]");
-			await settles("the newest row", () => row.getAttribute("title"), "npm ci --loglevel verbose");
-			await settles("focus", () => row.evaluate((element) => element === document.activeElement), true);
+			// The sample's clock stands still, so which of the two rows is over the other says nothing.
+			const row = page.locator("[data-log]", { has: page.locator("button[aria-expanded=true]:focus") });
+			await row.getByRole("button", { name: "make all", exact: true }).waitFor();
+			is("its rows", await page.getByRole("button", { name: "make all", exact: true }).count(), 2);
 			const box = await row.boundingBox();
 			is("it is on screen", box !== null && box.y >= 0 && box.y < 420, true);
-			await page
-				.locator("[data-log]")
-				.first()
-				.locator("xpath=following-sibling::tr[1]")
-				.getByText("In /home/user/app")
-				.waitFor();
-			const field = page.getByRole("textbox", { name: "Run a command" });
+			await row.locator("xpath=following-sibling::tr[1]").getByText("In /home/user/app").waitFor();
 			is("the draft", await field.inputValue(), "half typed");
 			// The same words for another folder are another command, and stay too.
-			await field.fill("npm ci --loglevel verbose");
+			await field.fill("make all");
 			await again.first().click();
-			await settles(
-				"its rows",
-				() => page.getByRole("button", { name: "npm ci --loglevel verbose", exact: true }).count(),
-				3,
-			);
-			is("the draft for another folder", await field.inputValue(), "npm ci --loglevel verbose");
+			await settles("its rows", () => page.getByRole("button", { name: "make all", exact: true }).count(), 3);
+			is("the draft for another folder", await field.inputValue(), "make all");
+		},
+	},
+	{
+		name: "a command run elsewhere is put in the box to look at before it runs, and what was typed can be put back",
+		story: "compute--sandbox-logs--long-output",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			const folder = page.getByRole("textbox", { name: "Folder" });
+			const rows = page.locator("[data-log]");
+			const before = await rows.count();
+			await field.fill("half typed");
+			const edit = page.getByRole("button", { name: "Edit and run npm ci --loglevel verbose" });
+			await edit.click();
+			is("the command", await field.inputValue(), "npm ci --loglevel verbose");
+			is("its folder", await folder.inputValue(), "/home/user/app");
+			is("focus", await field.evaluate((element) => element === document.activeElement), true);
+			is("nothing ran", await rows.count(), before);
+			await page.getByRole("button", { name: "Put back what I typed" }).click();
+			is("what was typed", await field.inputValue(), "half typed");
+			is("its folder again", await folder.inputValue(), "/home/user");
+			await edit.click();
+			// Typed at the end, where someone adds a flag.
+			await field.pressSequentially(" --omit dev");
+			is("the command, edited", await field.inputValue(), "npm ci --loglevel verbose --omit dev");
+			await field.press("Enter");
+			await page.getByRole("button", { name: "npm ci --loglevel verbose --omit dev", exact: true }).waitFor();
+			await settles("what was typed, once that has started", () => field.inputValue(), "half typed");
+		},
+	},
+	{
+		name: "Overview's Run a command opens Logs with the Run box ready, and the Logs tab leaves focus alone",
+		story: "compute--sandbox-page--overview",
+		run: async (page) => {
+			const field = page.getByRole("textbox", { name: "Run a command" });
+			await page.getByRole("link", { name: "Run a command" }).press("Enter");
+			await field.waitFor();
+			await settles("focus", () => field.evaluate((element) => element === document.activeElement), true);
+			await toTab(page, "Overview");
+			await toTab(page, "Logs");
+			await field.waitFor();
+			is("focus, by the tab", await field.evaluate((element) => element === document.activeElement), false);
 		},
 	},
 	{
@@ -1456,7 +1493,7 @@ const FLOWS: readonly Flow[] = [
 			await again.click();
 			await notice.waitFor();
 			// It may still run, so it isn't offered to be run beside itself until it is stopped.
-			const rerun = page.getByRole("button", { name: "Run npm run dev again" });
+			const rerun = page.getByRole("button", { name: "Edit and run npm run dev" });
 			await row.getByRole("button", { name: "npm run dev", exact: true }).click();
 			await page.getByText("In /home/user/app").first().waitFor();
 			is("Run again while it may run", await rerun.count(), 0);

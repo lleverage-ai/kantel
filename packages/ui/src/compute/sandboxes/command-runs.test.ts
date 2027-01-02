@@ -133,6 +133,52 @@ describe("what someone typed and sent", () => {
 		expect(new Set(sent.map(({ key }) => key)).size).toBe(2);
 	});
 
+	it("can repeat a command only where its line is all there was to it", async () => {
+		const { runs, sent } = held();
+		const theirs = commandOf(line, 7);
+		expect(runs.canRepeat(theirs, home)).toBe(false);
+		const mine = runs.start(line, RUN_BOX, home);
+		sent[0]?.answer(noAnswer);
+		await mine;
+		// Its key answers what it started, whichever row it is sent from.
+		expect(runs.canRepeat(theirs, home)).toBe(true);
+		const again = runs.start(line, theirs.id, home);
+		sent[1]?.answer(commandOf(line, 8));
+		await again;
+		expect(runs.canRepeat(theirs, home)).toBe(false);
+		expect(runs.canRepeat(commandOf(line, 8), home)).toBe(true);
+	});
+
+	it.each([
+		{ command: "make dep", folder: "/srv" },
+		{ command: "", folder: "/srv" },
+		{ command: "make dep", folder: undefined },
+	])(
+		"has $command in $folder back from a box filled from the list, once asked for or once that has run",
+		async (draft) => {
+			const { runs, sent } = held();
+			runs.type(draft);
+			runs.fill(line, home);
+			runs.fill({ command: "ls", cwd: home }, home);
+			expect(runs.typed()).toMatchObject({ command: "ls", folder: undefined });
+			runs.putBack();
+			expect(runs.typed()).toMatchObject(draft);
+			runs.fill(line, home);
+			runs.type({ command: "make deploy --dry-run" });
+			const edited = { command: "make deploy --dry-run", cwd: line.cwd ?? home };
+			const ran = runs.start(edited, RUN_BOX, home);
+			sent[0]?.answer(commandOf(edited));
+			await ran;
+			expect(runs.typed()).toMatchObject(draft);
+			// An emptied box is the person's own again, and one that had nothing has nothing to put back.
+			runs.fill(line, home);
+			runs.type({ command: "", folder: undefined });
+			expect(runs.typed().filled).toBeUndefined();
+			runs.fill(line, home);
+			expect(runs.typed().filled).toEqual({ replaced: undefined });
+		},
+	);
+
 	it("is kept for each sandbox of a source, and goes with the source", () => {
 		const source = {};
 		commandRunsOf(source, "sbx_1").type({ command: "make dep" });

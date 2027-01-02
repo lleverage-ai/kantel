@@ -1,16 +1,18 @@
-// How to get a shell in a sandbox, on its Overview: a microVM's SSH, or the shell `kantel ssh` opens in an isolate, which
-// has no SSH, so only that and how to get the CLI. For a microVM, first the Kantel CLI's command, `kantel ssh <id>`, which lets a key of its own in
-// and connects through Kantel's relay with nothing else installed; under it the one line that installs the CLI. Then,
-// on demand, plain ssh for someone without the CLI: they paste an OpenSSH public key, or leave it empty and Kantel
-// makes a key pair whose private half they download once, and the page shows the command that uses it, with websocat
-// as ssh's ProxyCommand, and the host key ssh will ask them to trust. Nothing is let in until they ask.
+// How to get a shell in a sandbox, on its Overview: a microVM's SSH, or the shell `kantel ssh` opens in an isolate,
+// which has no SSH, so only that and how to get the CLI. For a microVM, first the Kantel CLI's command, `kantel ssh
+// <id>`, which lets a key of its own in and connects through Kantel's relay with nothing else installed; under it the
+// one line that installs the CLI. Then, on demand, plain ssh for someone without the CLI: they paste an OpenSSH public
+// key, or leave it empty and Kantel makes a key pair whose private half they download once, and the page shows the
+// command that uses it, with websocat as ssh's ProxyCommand, and the host key ssh will ask them to trust. Nothing is
+// let in until they ask.
 
 import { type ReactNode, useState } from "react";
-import { Button } from "../../primitives/button.tsx";
+import { Button, buttonClass, buttonLabelClass } from "../../primitives/button.tsx";
 import { CopyButton, Disclosure, TextAreaField } from "../../primitives/controls.tsx";
 import { clockTime } from "../../primitives/format.ts";
-import { DownloadIcon } from "../../primitives/lucide.tsx";
+import { DownloadIcon, PlayIcon } from "../../primitives/lucide.tsx";
 import { CommandBlock } from "../../primitives/one-time-secret.tsx";
+import { plainClick } from "../../primitives/plain-click.ts";
 import { Notice } from "../../primitives/surface.tsx";
 import { CliSetup } from "../cli-setup.tsx";
 import { cliSshCommand, type Sandbox, type SandboxesSource, type SandboxSshKey } from "../compute-model.ts";
@@ -182,12 +184,15 @@ export function SandboxSsh({
 	source,
 	sandbox: { id: sandboxId, kind },
 	now,
+	runHere,
 	withoutCliOpen = false,
 	cliSetupOpen = false,
 }: {
 	source: Pick<SandboxesSource, "sshKey" | "cliLogin">;
 	sandbox: Pick<Sandbox, "id" | "kind">;
 	now: number;
+	/** The sandbox's Run box, which needs nothing installed: its address, and going there. Absent where it has none. */
+	runHere?: { readonly href: string; readonly onOpen: () => void } | undefined;
 	/** Starts with "Without the Kantel CLI" open, for stories. */
 	withoutCliOpen?: boolean;
 	/** Starts with "Set up the Kantel CLI" open, for stories and tests. */
@@ -197,7 +202,26 @@ export function SandboxSsh({
 	const grant = useGrant(sandboxId, sshKey);
 	return (
 		<section className="flex min-w-0 flex-col gap-2" aria-labelledby="sandbox-ssh">
-			<SectionHeading id="sandbox-ssh" title={kind === "isolate" ? "Shell" : "SSH"} />
+			<SectionHeading
+				id="sandbox-ssh"
+				title={kind === "isolate" ? "Shell" : "SSH"}
+				actions={
+					runHere === undefined ? undefined : (
+						<a
+							className={`${buttonClass("ghost", "sm")} -mr-3 no-underline`}
+							href={runHere.href}
+							onClick={(event) => {
+								if (!plainClick(event)) return;
+								event.preventDefault();
+								runHere.onOpen();
+							}}
+						>
+							<PlayIcon size="sm" />
+							<span className={buttonLabelClass}>Run a command</span>
+						</a>
+					)
+				}
+			/>
 			<CommandBlock command={cliSshCommand(sandboxId)} copyLabel="Copy" prompt />
 			{/* The way in stays in front; setting up the CLI, done once, is folded under it. */}
 			<Disclosure summary="Set up the Kantel CLI" defaultOpen={cliSetupOpen}>

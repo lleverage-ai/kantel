@@ -60,6 +60,7 @@ export function SandboxLogs({
 	sandbox,
 	now,
 	narrow = false,
+	toRun = false,
 	initialOpen,
 }: {
 	source: Pick<SandboxesSource, "history" | "events" | "commandOutput" | "runCommand" | "stopCommand">;
@@ -67,6 +68,8 @@ export function SandboxLogs({
 	sandbox: Sandbox;
 	now: number;
 	narrow?: boolean;
+	/** Someone came here to run a command: the Run box has focus from the start. */
+	toRun?: boolean;
 	/** Show these open first: for a story. */
 	initialOpen?: readonly string[];
 }) {
@@ -166,6 +169,8 @@ export function SandboxLogs({
 	const pressedOn = useRef<Element | null>(undefined);
 	/** The row to go to once it is there: a command run again from further down starts above what is on screen. */
 	const goTo = useRef<string>(undefined);
+	/** The Run box's field. */
+	const box = useRef<HTMLTextAreaElement>(null);
 	const watcher = useRef<RunsWatcher>(undefined);
 	watcher.current = {
 		onStarted: (command, pressed) => {
@@ -195,6 +200,10 @@ export function SandboxLogs({
 			}),
 		[runs],
 	);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only as it opens.
+	useEffect(() => {
+		if (toRun) box.current?.focus();
+	}, []);
 	const home = homeFolder(sandbox.kind);
 	const start = (line: CommandLine, pressed: string) => {
 		pressedOn.current = document.activeElement;
@@ -215,8 +224,13 @@ export function SandboxLogs({
 		(sandbox.state === "starting" || (sandbox.state === "running" && sandbox.unresponsive === undefined)) &&
 		sandbox.hostUnreachable !== true;
 	const recent = useMemo(() => recentLines(commands ?? NONE), [commands]);
-	// With its folder, as the Run box sends it, so that a run unanswered from there is known here as the same one.
-	const runAgain = ({ id, command, cwd }: SandboxCommand) => void start({ command, cwd: cwd ?? home }, id);
+	const runAgain = (command: SandboxCommand) => {
+		// With its folder, as the Run box sends it, so that a run unanswered from there is known here as the same one.
+		const line = { command: command.command, cwd: command.cwd ?? home };
+		if (runs.canRepeat(command, home)) return void start(line, command.id);
+		runs.fill(line, home);
+		box.current?.focus();
+	};
 	// Not while it is being told: until its host answers, it is always so.
 	const untold = canStop
 		? (commands ?? []).filter(({ id, mayBeRunning }) => mayBeRunning === true && !stopping.has(id)).length
@@ -234,7 +248,12 @@ export function SandboxLogs({
 			) : null,
 		detailOf: (command) => (
 			<>
-				<RanIn command={command} starting={starting} onRunAgain={canRun && takesCommands ? runAgain : undefined} />
+				<RanIn
+					command={command}
+					starting={starting}
+					repeats={runs.canRepeat(command, home)}
+					onRunAgain={canRun && takesCommands ? runAgain : undefined}
+				/>
 				<CommandOutput
 					source={source.commandOutput}
 					sandboxId={sandbox.id}
@@ -256,6 +275,7 @@ export function SandboxLogs({
 			{canRun ? (
 				<RunCommand
 					runs={runs}
+					field={box}
 					run={(line) => start(line, RUN_BOX)}
 					available={takesCommands}
 					starting={sandbox.state === "starting"}
