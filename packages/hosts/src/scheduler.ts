@@ -8,8 +8,9 @@
  *
  * A microVM is asked for by shape (vCPUs and memory, and a disk where one is chosen) or, as before shapes, by a size's
  * name. A shape one of the host's named sizes has is that size; another is a custom shape, which a host makes only if
- * it reports `custom-shapes`, has the vCPUs and memory, and gives that disk (`diskLimitsOn`). The host restores it from the template it keeps for its vCPU count (or boots it from
- * scratch while that's being made, or when the host keeps templates per size).
+ * it reports `custom-shapes`, has the vCPUs and memory, and gives that disk (`diskLimitsOn`). The host restores it from
+ * the template it keeps for its vCPU count (or boots it from scratch while that's being made, or when the host keeps
+ * templates per size).
  *
  * Among those, for the isolate tier, a host already holding the owner's runtime wins (isolates of one owner share a
  * VM); then a host that holds the head of every sticky disk the sandbox attaches (`holdsHeads`), so it starts with a

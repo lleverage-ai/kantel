@@ -3,7 +3,7 @@
  *
  * A welcomed host may call Kantel for `secrets.fetch`, `env.fetch`, `bucket.fetch` and `disk.locate`: the hub answers
  * them through `secrets`, `env`, `bucketSource` and `diskLocate`, naming the host the connection was checked against,
- * never one the host names, so a host is given only its own sandboxes' values and bucket sources, and grants naming it. Its egress proxy's `egress` events go to
+ * never one the host names, so a host is given only its own sandboxes' values and bucket sources, and grants naming it.
  */
 import { isKantelError } from "@kantel/contracts";
 import { loggedAs } from "@kantel/contracts/failure-log";
@@ -66,7 +66,10 @@ export interface HubAnswersOptions {
 }
 
 export interface HubAnswers {
-	/** Answers a host's call (`secrets.fetch`, `env.fetch`, `signing.fetch`, `bucket.fetch` or `disk.locate`) for the host its connection was checked against. */
+	/**
+	 * Answers a host's call (`secrets.fetch`, `env.fetch`, `signing.fetch`, `bucket.fetch` or `disk.locate`) for the
+	 * host its connection was checked against.
+	 */
 	answer(connection: Connection, message: HostMessage): Promise<void>;
 }
 

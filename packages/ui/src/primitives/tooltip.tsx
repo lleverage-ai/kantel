@@ -151,7 +151,7 @@ export function Tooltip({
 		: children;
 	return (
 		<>
-			{/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: it only listens for the pointer and focus of what it wraps, which is what a keyboard reaches. */}
+			{/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: what it wraps takes the focus. */}
 			<span
 				ref={anchor}
 				className={`kt-tooltip-anchor inline-flex min-w-0 max-w-full${className === undefined ? "" : ` ${className}`}`}

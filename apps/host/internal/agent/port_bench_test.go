@@ -59,7 +59,7 @@ func BenchmarkPortStreamSend(b *testing.B) {
 	for b.Loop() {
 		streamID++
 		raw, _ := json.Marshal(proto.PortParams{SandboxID: "sbx_one", Port: 80, Stream: streamID})
-		if _, err := s.openPort(ctx, raw); err != nil {
+		if _, err := s.openPort(ctx, s.beginOpening(ctx, proto.Message{Method: proto.MethodPortOpen, Params: raw}), raw); err != nil {
 			b.Fatal(err)
 		}
 		port := <-tier.ports

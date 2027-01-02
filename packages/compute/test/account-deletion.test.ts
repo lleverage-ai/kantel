@@ -656,7 +656,8 @@ describe.each(STORES)("deleting your account as things are being made, stored $n
 
 	/**
 	 * Ann with a saved snapshot on `host` she has just deleted, which is away, and a host of her own; or, with `copyOn`,
-	 * that host has a copy of it, and is the one away. A host's calls fail while it is away, and for good once it is revoked, as its credential is refused from then on.
+	 * that host has a copy of it, and is the one away. A host's calls fail while it is away, and for good once it is
+	 * revoked, as its credential is refused from then on.
 	 */
 	async function snapshotLeftOn(host: "host_own" | typeof STUB_HOST_ID, copyOn?: "host_own") {
 		const store = await make();

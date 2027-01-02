@@ -1,6 +1,7 @@
 /**
  * Sealing for what the compute plane must keep but never show: environments' protected variable values and secret
- * files, and what it sends to webhooks, telemetry collectors and proxies' upstreams (`stored-secrets.ts`). AES-256-GCM through WebCrypto (`crypto.subtle`), so it runs on Node, Bun and Cloudflare Workers alike.
+ * files, and what it sends to webhooks, telemetry collectors and proxies' upstreams (`stored-secrets.ts`). AES-256-GCM
+ * through WebCrypto (`crypto.subtle`), so it runs on Node, Bun and Cloudflare Workers alike.
  *
  * The key is the deployment's `KANTEL_SECRETS_KEY`: 32 bytes, base64. Each value is sealed with a fresh 96-bit IV and
  * with additional data naming where it is kept, `<collection>:<recordId>:<field>` (`sealedAt`), so a sealed value

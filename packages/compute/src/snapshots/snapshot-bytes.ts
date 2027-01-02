@@ -270,11 +270,12 @@ export function createSnapshotBytes(options: SnapshotBytesOptions): SnapshotByte
 	/**
 	 * Admits a save's record against its host's limit on saved snapshot bytes (`savedBytesOver`): stored first,
 	 * `creating` with what its bytes take (over `reserved`, unless that has gone), so every other save counts it from then
-	 * on, on any gateway; then the account's total read again with it in, and the record made `ready` only when that fits. Of two saves at once, the one that reads second counts
-	 * both: both may be refused, never both let through. Refused, or failing on the way, the record is taken back
-	 * (`withdrawSave`) and the error thrown. One whose gateway died on the way is taken back by the sweep once it is
-	 * `SAVE_ADMISSION_LEASE_MS` old; `ready` is written only over `creating` (compare-and-set), so an admission the sweep
-	 * took back meanwhile fails, `conflict`, its bytes already released.
+	 * on, on any gateway; then the account's total read again with it in, and the record made `ready` only when that
+	 * fits. Of two saves at once, the one that reads second counts both: both may be refused, never both let through.
+	 * Refused, or failing on the way, the record is taken back (`withdrawSave`) and the error thrown. One whose gateway
+	 * died on the way is taken back by the sweep once it is `SAVE_ADMISSION_LEASE_MS` old; `ready` is written only over
+	 * `creating` (compare-and-set), so an admission the sweep took back meanwhile fails, `conflict`, its bytes already
+	 * released.
 	 *
 	 * Those it replaces are marked settling in the write that makes it `ready` (`admitSavedSnapshot`), so one is ready
 	 * under its name whatever is cut short. Their bytes are deleted in the background (`releaseBytes`), as their hosts may

@@ -328,9 +328,10 @@ export function createTemplateBuilds(options: TemplateBuildsOptions): TemplateBu
 	 *
 	 * A custom image is only on the host that built it and the hosts with a copy of its entry, and nothing boots it
 	 * elsewhere (`startCustom`), so a ready or stale one none of whose hosts can serve the template now (`servedBy`
-	 * false: disconnected, draining, no longer one the account may use) doesn't satisfy its key: it is set aside (stale, its ID and host kept for its bytes, replaced and
-	 * deleted once the next attempt is ready) and the next attempt claimed on an eligible host. A Kantel base's entry is
-	 * kept whatever its host: a create boots its base fresh on another.
+	 * false: disconnected, draining, no longer one the account may use) doesn't satisfy its key: it is set aside
+	 * (stale, its ID and host kept for its bytes, replaced and deleted once the next attempt is ready) and the next
+	 * attempt claimed on an eligible host. A Kantel base's entry is kept whatever its host: a create boots its base
+	 * fresh on another.
 	 */
 	async function claim(
 		template: StoredTemplate,
