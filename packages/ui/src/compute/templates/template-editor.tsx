@@ -159,7 +159,7 @@ function ImageSection({
 			{imageKind !== "dockerfile" ? null : (
 				<TextAreaField
 					label="Dockerfile"
-					hint="Built with no build context, so COPY has nothing to copy: fetch what it needs with RUN, behind the template's egress grants. FROM $KANTEL_BASE (after ARG KANTEL_BASE) starts from the base below; any other FROM image is pulled."
+					hint="Built with no build context, so COPY has nothing to copy: fetch what it needs with RUN, behind the template's egress rules. FROM $KANTEL_BASE (after ARG KANTEL_BASE) starts from the base below; any other FROM image is pulled."
 					rows={8}
 					mono
 					spellCheck={false}
@@ -301,7 +301,7 @@ function SetupSection({ draft, problems, onChange, set }: FieldsProps) {
 			<VariableFields draft={draft} problems={problems} onChange={onChange} />
 			<TextAreaField
 				label="Setup script"
-				hint="Optional. Installs what the template needs: packages, tools, warm caches. It runs inside the machine, behind the template's egress grants, so it reaches only the domains under Network."
+				hint="Optional. Installs what the template needs: packages, tools, warm caches. It runs inside the machine, behind the template's egress rules, so it reaches only the domains under Network."
 				rows={5}
 				mono
 				spellCheck={false}

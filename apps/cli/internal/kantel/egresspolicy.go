@@ -17,7 +17,7 @@ func egressPolicyCommand() *cli.Command {
 	return &cli.Command{
 		Name: "egress policy", Summary: "What every sandbox in the account may reach, and the domains it allows and denies",
 		Details: "It is the console's Egress page: anything, only the allowed domains, or nothing. Deny wins. An environment's and a\n" +
-			"sandbox's own grants apply on top (kantel env show <env>, kantel egress <sandbox>). kantel egress policy set chooses\n" +
+			"sandbox's own rules apply on top (kantel env show <env>, kantel egress <sandbox>). kantel egress policy set chooses\n" +
 			"between the three. To send requests on through a proxy of your own, use that page: this prints its address.",
 		Examples: []cli.Example{
 			{What: "What sandboxes may reach", Line: "kantel egress policy"},
@@ -85,11 +85,11 @@ func egressSetCommand() *cli.Command {
 		Args: []cli.Arg{{Name: reachAnything + "|" + reachAllowed + "|" + reachNothing}},
 		Details: "allowed needs a domain on the list first: kantel egress policy allow. nothing takes every domain off that list,\n" +
 			"and prints the command that puts them back. Denied domains stay denied, and an environment's and a sandbox's own\n" +
-			"grants still apply. Choosing allowed or nothing turns the proxy on, which enforces them. Running sandboxes have\n" +
+			"rules still apply. Choosing allowed or nothing turns the proxy on, which enforces them. Running sandboxes have\n" +
 			"the change within seconds.",
 		Examples: []cli.Example{
 			{What: "Only the domains on the allowed list", Line: "kantel egress policy set allowed"},
-			{What: "No domain but those a grant allows", Line: "kantel egress policy set nothing"},
+			{What: "No domain but those an environment's or a sandbox's rule allows", Line: "kantel egress policy set nothing"},
 		},
 		Run: setEgressPolicy,
 	}

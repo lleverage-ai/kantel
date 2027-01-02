@@ -60,11 +60,11 @@ func newCommand() *cli.Command {
 			"the same by hand), such as one with a project cloned and installed: a saved name is read again at the\n" +
 			"upgrade, so saving the snapshot again under it gives the newest.\n\n" +
 			"--env takes a variable (K=V) or an environment (its name or env_… ID; kantel env list shows them). An\n" +
-			"environment gives the sandbox its variables, secret files, repos and grants: a protected variable\n" +
+			"environment gives the sandbox its variables, secret files, repos and egress rules: a protected variable\n" +
 			"arrives as a kph_… placeholder that the egress proxy swaps for the value only where it is bound.\n\n" +
 			"Give --env <env> more than once for several environments, in order (up to 10): where two set the same\n" +
 			"variable, secret file or repo path, the later one wins, and the K=V variables win over them all. Their\n" +
-			"grants add up. kantel env attach and kantel env detach change a sandbox's environments later.\n\n" +
+			"egress rules add up. kantel env attach and kantel env detach change a sandbox's environments later.\n\n" +
 			"--disk sizes a microVM's disk apart from its vCPUs and memory (kantel new --size large --disk 60). A\n" +
 			"sandbox made from a snapshot has the snapshot's disk; with --disk, that disk grown to --disk GB once it\n" +
 			"runs (kantel new --from monorepo-dev --vcpus 16 --memory 32 --disk 100). It is never smaller than the\n" +
@@ -78,7 +78,7 @@ func newCommand() *cli.Command {
 			"holds its sandbox's memory (saved with --memory) has that sandbox's machine, and Kantel refuses another.\n" +
 			"Without them, a sandbox from a snapshot is the machine the snapshot was taken of.\n\n" +
 			"--template makes a microVM from one of the account's templates: its image, vCPUs and memory, variables,\n" +
-			"setup and egress grants. --size, or --vcpus and --memory, gives it another machine; its --env variables and\n" +
+			"setup and egress rules. --size, or --vcpus and --memory, gives it another machine; its --env variables and\n" +
 			"environments win over the template's variables. It can't go with --from, as a sandbox is made from a\n" +
 			"snapshot or a template, nor with what is an isolate's: --type isolate, --auto-upgrade, --auto-upgrade-from.\n\n" +
 			"--idle-stop stops it once nobody has used it for that long, beside --auto-stop's lifetime: with\n" +

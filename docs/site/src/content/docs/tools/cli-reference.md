@@ -121,9 +121,9 @@ It makes a microVM where a host you may use offers one, or an isolate where none
 
 --auto-upgrade makes an isolate, which upgrades itself to a microVM (as kantel upgrade does) when a command needs something an isolate doesn't have (a program such as tar, a package manager, Docker), and runs that command again there, once. Without it the command says it needs a microVM, and the isolate stays one. --auto-upgrade-from names a microVM's snapshot to upgrade into (kantel upgrade --from does the same by hand), such as one with a project cloned and installed: a saved name is read again at the upgrade, so saving the snapshot again under it gives the newest.
 
---env takes a variable (K=V) or an environment (its name or env_… ID; kantel env list shows them). An environment gives the sandbox its variables, secret files, repos and grants: a protected variable arrives as a kph_… placeholder that the egress proxy swaps for the value only where it is bound.
+--env takes a variable (K=V) or an environment (its name or env_… ID; kantel env list shows them). An environment gives the sandbox its variables, secret files, repos and egress rules: a protected variable arrives as a kph_… placeholder that the egress proxy swaps for the value only where it is bound.
 
-Give --env &lt;env&gt; more than once for several environments, in order (up to 10): where two set the same variable, secret file or repo path, the later one wins, and the K=V variables win over them all. Their grants add up. kantel env attach and kantel env detach change a sandbox's environments later.
+Give --env &lt;env&gt; more than once for several environments, in order (up to 10): where two set the same variable, secret file or repo path, the later one wins, and the K=V variables win over them all. Their egress rules add up. kantel env attach and kantel env detach change a sandbox's environments later.
 
 --disk sizes a microVM's disk apart from its vCPUs and memory (kantel new --size large --disk 60). A sandbox made from a snapshot has the snapshot's disk; with --disk, that disk grown to --disk GB once it runs (kantel new --from monorepo-dev --vcpus 16 --memory 32 --disk 100). It is never smaller than the snapshot's, and one that holds its sandbox's memory keeps its disk as it is.
 
@@ -131,7 +131,7 @@ Give --env &lt;env&gt; more than once for several environments, in order (up to 
 
 --from with --size, or --vcpus and --memory, starts a snapshot of the disk alone (the default for kantel snapshot save) on that machine: kantel new --from monorepo-ci --vcpus 8 --memory 16. A snapshot that holds its sandbox's memory (saved with --memory) has that sandbox's machine, and Kantel refuses another. Without them, a sandbox from a snapshot is the machine the snapshot was taken of.
 
---template makes a microVM from one of the account's templates: its image, vCPUs and memory, variables, setup and egress grants. --size, or --vcpus and --memory, gives it another machine; its --env variables and environments win over the template's variables. It can't go with --from, as a sandbox is made from a snapshot or a template, nor with what is an isolate's: --type isolate, --auto-upgrade, --auto-upgrade-from.
+--template makes a microVM from one of the account's templates: its image, vCPUs and memory, variables, setup and egress rules. --size, or --vcpus and --memory, gives it another machine; its --env variables and environments win over the template's variables. It can't go with --from, as a sandbox is made from a snapshot or a template, nor with what is an isolate's: --type isolate, --auto-upgrade, --auto-upgrade-from.
 
 --idle-stop stops it once nobody has used it for that long, beside --auto-stop's lifetime: with --auto-stop never --idle-stop 30m it runs while people use it, and stops 30 minutes after they stop. Its disk is kept; kantel resume starts it again. A request to a hosted port of a stopped sandbox gets a page saying it is stopped and why: it doesn't wake it.
 
@@ -422,7 +422,7 @@ kantel upgrade <sandbox> [flags]
 
 Also: `kantel sandbox upgrade`.
 
-Upgrade when a command says it needs a microVM, or before work an isolate can't do: git, npm or pip packages, a build, a server, Docker. The sandbox keeps its ID, name, labels, env, environments, grants and protected variables. Its /workspace files are in the microVM at /home/user/workspace, and /workspace links there, so its paths still work. A stopped isolate comes back as a running microVM. If the microVM can't be made, the isolate is left as it was. Commands sent meanwhile wait for it.
+Upgrade when a command says it needs a microVM, or before work an isolate can't do: git, npm or pip packages, a build, a server, Docker. The sandbox keeps its ID, name, labels, env, environments, egress rules and protected variables. Its /workspace files are in the microVM at /home/user/workspace, and /workspace links there, so its paths still work. A stopped isolate comes back as a running microVM. If the microVM can't be made, the isolate is left as it was. Commands sent meanwhile wait for it.
 
 --from starts the microVM from a snapshot of a microVM, as kantel new --from does, such as one with a repository cloned and its dependencies installed. The isolate's files are laid over what the snapshot has in /home/user/workspace: where both have a file the isolate's wins, and nothing of the snapshot's is deleted. It keeps the snapshot's disk, so not with --disk. A snapshot saved with an older guest agent is refused: save it again from a sandbox started afresh on a current host, and upgrade into that.
 
@@ -1008,7 +1008,7 @@ The account's templates, which new microVMs can be made from.
 kantel template list [flags]
 ```
 
-A template is a microVM's image, vCPUs and memory, variables, setup script and egress grants, which Kantel builds once so that sandboxes made from it start quickly: kantel new --template &lt;name&gt; makes one. BUILD is how its build stands. Templates are made and changed in the console, under Templates; a deployment may have them off.
+A template is a microVM's image, vCPUs and memory, variables, setup script and egress rules, which Kantel builds once so that sandboxes made from it start quickly: kantel new --template &lt;name&gt; makes one. BUILD is how its build stands. Templates are made and changed in the console, under Templates; a deployment may have them off.
 
 ## Environments and egress
 
@@ -1022,7 +1022,7 @@ kantel env list [sandbox] [flags]
 
 Given a sandbox, it lists that one's instead: what each loses to a later one, and what is pending.
 
-A sandbox's environments are in order: where two set the same variable, secret file or repo path, the later one wins, and the sandbox's own variables (kantel new -e K=V) win over them all. Their grants add up. In the table of them, SHADOWED is what of an environment a later one sets instead, PENDING says its secret files and repos are set up when the sandbox next runs, and POSITION is what kantel env attach --position takes.
+A sandbox's environments are in order: where two set the same variable, secret file or repo path, the later one wins, and the sandbox's own variables (kantel new -e K=V) win over them all. Their egress rules add up. In the table of them, SHADOWED is what of an environment a later one sets instead, PENDING says its secret files and repos are set up when the sandbox next runs, and POSITION is what kantel env attach --position takes.
 
 ```sh
 # The account's environments
@@ -1034,7 +1034,7 @@ kantel env list web
 
 ### kantel env create
 
-Make an environment: variables, secret files, repos and grants for new sandboxes.
+Make an environment: variables, secret files, repos and egress rules for new sandboxes.
 
 ```sh
 kantel env create <name> [flags]
@@ -1048,7 +1048,7 @@ A name is lower-case letters, digits and hyphens, unique in the account.
 
 ### kantel env show
 
-Show an environment: its variables (never a protected one's value), files, repos and grants.
+Show an environment: its variables (never a protected one's value), files, repos and egress rules.
 
 ```sh
 kantel env show <env> [flags]
@@ -1074,9 +1074,9 @@ Add an environment to a sandbox that exists, last unless --position says otherwi
 kantel env attach <sandbox> <env> [flags]
 ```
 
-New commands see its variables, and on a host that supports it so do new shells, while running processes keep what they started with. A running sandbox has its grants and protected variables once this answers, or is said to get them shortly where its host is slow or away. It gets its secret files and repos now, a stopped one when it next runs. Attaching one the sandbox has already moves it to --position. A sandbox has at most 10. An API key needs the exec scope.
+New commands see its variables, and on a host that supports it so do new shells, while running processes keep what they started with. A running sandbox has its egress rules and protected variables once this answers, or is said to get them shortly where its host is slow or away. It gets its secret files and repos now, a stopped one when it next runs. Attaching one the sandbox has already moves it to --position. A sandbox has at most 10. An API key needs the exec scope.
 
-A sandbox's environments are in order: where two set the same variable, secret file or repo path, the later one wins, and the sandbox's own variables (kantel new -e K=V) win over them all. Their grants add up. In the table of them, SHADOWED is what of an environment a later one sets instead, PENDING says its secret files and repos are set up when the sandbox next runs, and POSITION is what kantel env attach --position takes.
+A sandbox's environments are in order: where two set the same variable, secret file or repo path, the later one wins, and the sandbox's own variables (kantel new -e K=V) win over them all. Their egress rules add up. In the table of them, SHADOWED is what of an environment a later one sets instead, PENDING says its secret files and repos are set up when the sandbox next runs, and POSITION is what kantel env attach --position takes.
 
 | Flag | What it does |
 | --- | --- |
@@ -1098,7 +1098,7 @@ Take an environment off a sandbox.
 kantel env detach <sandbox> <env> [flags]
 ```
 
-Its variables are worked out again without it. Its protected variables stop resolving and its grants go once this answers, or shortly after, as it says, where the sandbox's host is slow or away. The secret files it wrote and the repos it cloned stay in the sandbox. An API key needs the exec scope.
+Its variables are worked out again without it. Its protected variables stop resolving and its egress rules go once this answers, or shortly after, as it says, where the sandbox's host is slow or away. The secret files it wrote and the repos it cloned stay in the sandbox. An API key needs the exec scope.
 
 ```sh
 # Take npm off a sandbox
@@ -1242,7 +1242,7 @@ Allow or refuse requests to a domain, by method and path, for every sandbox made
 kantel env grant <env> <allow|deny> <domain> [flags]
 ```
 
-Grants apply on top of the account's policy (kantel egress policy): the environment's, then the sandbox's own, and deny wins. A grant with --method or --path has the egress proxy open that domain's HTTPS to read each request. Quote a pattern so your shell leaves its * alone:
+These rules apply on top of the account's policy (kantel egress policy): the environment's, then the sandbox's own, and deny wins. One with --method or --path has the egress proxy open that domain's HTTPS to read each request. Quote a pattern so your shell leaves its * alone:
 
 ```sh
 kantel env grant work deny api.github.com --method DELETE --path '/repos/**'
@@ -1255,10 +1255,10 @@ kantel env grant work deny api.github.com --method DELETE --path '/repos/**'
 
 ### kantel env grant rm
 
-Remove one of an environment's grants.
+Remove one of an environment's egress rules.
 
 ```sh
-kantel env grant rm <env> <grant-id> [flags]
+kantel env grant rm <env> <rule-id> [flags]
 ```
 
 ### kantel egress
@@ -1269,7 +1269,7 @@ A sandbox's outbound requests, refused ones too.
 kantel egress <sandbox> [flags]
 ```
 
-It says whether each was allowed, and which protected variables were swapped in. CODE/RULE is the X-Kantel-Proxy-Error code the sandbox saw, and the grant or setting that decided. Paths are kept without their query. An HTTPS tunnel the proxy doesn't open shows as one CONNECT, with no status: an HTTP error inside it (a 503, say) is the site's. The proxy's own failures show as upstream-failed. kantel egress policy shows what the account's sandboxes may reach.
+It says whether each was allowed, and which protected variables were swapped in. CODE/RULE is the X-Kantel-Proxy-Error code the sandbox saw, and the rule or setting that decided. Paths are kept without their query. An HTTPS tunnel the proxy doesn't open shows as one CONNECT, with no status: an HTTP error inside it (a 503, say) is the site's. The proxy's own failures show as upstream-failed. kantel egress policy shows what the account's sandboxes may reach.
 
 | Flag | What it does |
 | --- | --- |
@@ -1284,7 +1284,7 @@ What every sandbox in the account may reach, and the domains it allows and denie
 kantel egress policy [flags]
 ```
 
-It is the console's Egress page: anything, only the allowed domains, or nothing. Deny wins. An environment's and a sandbox's own grants apply on top (kantel env show &lt;env&gt;, kantel egress &lt;sandbox&gt;). kantel egress policy set chooses between the three. To send requests on through a proxy of your own, use that page: this prints its address.
+It is the console's Egress page: anything, only the allowed domains, or nothing. Deny wins. An environment's and a sandbox's own rules apply on top (kantel env show &lt;env&gt;, kantel egress &lt;sandbox&gt;). kantel egress policy set chooses between the three. To send requests on through a proxy of your own, use that page: this prints its address.
 
 ```sh
 # What sandboxes may reach
@@ -1302,13 +1302,13 @@ Choose what every sandbox in the account may reach: anything, only the allowed d
 kantel egress policy set <anything|allowed|nothing> [flags]
 ```
 
-allowed needs a domain on the list first: kantel egress policy allow. nothing takes every domain off that list, and prints the command that puts them back. Denied domains stay denied, and an environment's and a sandbox's own grants still apply. Choosing allowed or nothing turns the proxy on, which enforces them. Running sandboxes have the change within seconds.
+allowed needs a domain on the list first: kantel egress policy allow. nothing takes every domain off that list, and prints the command that puts them back. Denied domains stay denied, and an environment's and a sandbox's own rules still apply. Choosing allowed or nothing turns the proxy on, which enforces them. Running sandboxes have the change within seconds.
 
 ```sh
 # Only the domains on the allowed list
 kantel egress policy set allowed
 
-# No domain but those a grant allows
+# No domain but those an environment's or a sandbox's rule allows
 kantel egress policy set nothing
 ```
 
@@ -1358,13 +1358,13 @@ Allow or refuse one sandbox's requests to a domain, by method and path.
 kantel grant <sandbox> <allow|deny> <domain> [flags]
 ```
 
-Grants apply on top of the account's policy (kantel egress policy): the environment's, then the sandbox's own, and deny wins. A grant with --method or --path has the egress proxy open that domain's HTTPS to read each request. Quote a pattern so your shell leaves its * alone:
+These rules apply on top of the account's policy (kantel egress policy): the environment's, then the sandbox's own, and deny wins. One with --method or --path has the egress proxy open that domain's HTTPS to read each request. Quote a pattern so your shell leaves its * alone:
 
 ```sh
 kantel grant web deny api.github.com --method DELETE --path '/repos/**'
 ```
 
-A running sandbox has it once this answers, or is said to get it shortly where its host is slow or away. kantel egress &lt;sandbox&gt; shows its grants.
+A running sandbox has it once this answers, or is said to get it shortly where its host is slow or away. kantel egress &lt;sandbox&gt; shows its rules.
 
 | Flag | What it does |
 | --- | --- |
@@ -1373,10 +1373,10 @@ A running sandbox has it once this answers, or is said to get it shortly where i
 
 ### kantel grant rm
 
-Remove one of a sandbox's own grants.
+Remove one of a sandbox's own egress rules.
 
 ```sh
-kantel grant rm <sandbox> <grant-id> [flags]
+kantel grant rm <sandbox> <rule-id> [flags]
 ```
 
 ## API keys and personal tokens

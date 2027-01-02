@@ -1,6 +1,6 @@
 ---
 title: Concepts
-description: "The words Kantel uses, each defined once: control plane, host, sandbox, type, stop, pause, resume, fork, snapshot, saved snapshot, template, environment, account, organisation, API key, egress, grant and proxy, and how they fit together."
+description: "The words Kantel uses, each defined once: control plane, host, sandbox, type, stop, pause, resume, fork, snapshot, saved snapshot, template, environment, account, organisation, API key, egress, rule and proxy, and how they fit together."
 sidebar:
   badge:
     text: Experimental
@@ -59,7 +59,7 @@ Use a template for a starting point you want to reproduce and keep patched, and 
 
 ## Environments
 
-An **environment** is a named set of what a sandbox gets when it starts: variables, secret files, git repositories and grants. Make one for each kind of work, such as `work` or `ci`, and give a sandbox one or several. A **protected variable** in one never enters the sandbox: it holds a placeholder, and Kantel's proxy puts the value into requests to the places you name.
+An **environment** is a named set of what a sandbox gets when it starts: variables, secret files, git repositories and egress rules. Make one for each kind of work, such as `work` or `ci`, and give a sandbox one or several. A **protected variable** in one never enters the sandbox: it holds a placeholder, and Kantel's proxy puts the value into requests to the places you name.
 
 ## Accounts and organisations
 
@@ -71,7 +71,7 @@ An **API key** lets a program act for an account or an organisation without sign
 
 ## Egress
 
-**Egress** is what a sandbox sends out. An account's **egress policy** says what its sandboxes may reach: anything, only the domains it allows, or nothing. A **grant** allows or refuses requests to one domain on top of that, for an environment's sandboxes or for one sandbox, and can be for some methods or paths only. Where one rule allows a request and another denies it, it is refused. Each sandbox has an **egress log** of what it asked for and what was refused.
+**Egress** is what a sandbox sends out. An account's **egress policy** says what its sandboxes may reach: anything, only the domains it allows, or nothing. A **rule** allows or refuses requests to a domain. The account's rules are for every sandbox. An environment or one sandbox can have rules of its own on top, which can be for some methods or paths only. Where one rule allows a request and another denies it, it is refused. Each sandbox has an **egress log** of what it asked for and what was refused.
 
 ## The proxy
 

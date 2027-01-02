@@ -259,7 +259,7 @@ export function EgressPage({
 
 			<GrantsSection
 				id="egress-grants-title"
-				title="Grants"
+				title="Rules"
 				description="On top of its environments' rules and the account's. Deny wins."
 				pending={egress.pending === true}
 				grants={egress.grants}
