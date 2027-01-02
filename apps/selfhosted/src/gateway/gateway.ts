@@ -49,6 +49,7 @@ import { createOtpHandler, SIGN_IN_PATHS } from "@kantel/identity/otp/http";
 import type { GatewayComponents } from "./components.ts";
 import type { MailDescription } from "./mail.ts";
 import { createStaticHandler } from "./static.ts";
+import { resolveClientAddress, type TrustedProxies } from "./trusted-proxies.ts";
 
 export interface GatewayOptions {
 	readonly components: GatewayComponents;
@@ -62,6 +63,11 @@ export interface GatewayOptions {
 	readonly mailer?: OtpMailer | (OtpMailer & InviteMailer);
 	/** Sign-in requests one client address may make. Default: `SIGN_IN_LIMIT`. */
 	readonly signInLimit?: AddressLimitOptions;
+	/**
+	 * Reverse proxies whose `X-Forwarded-For` header is trusted when keying `signInLimit` (`KANTEL_TRUSTED_PROXIES`).
+	 * Default empty: `X-Forwarded-For` is ignored and only the TCP peer address is used.
+	 */
+	readonly trustedProxies?: TrustedProxies;
 	/**
 	 * Default: API keys and Kantel sessions through `createAuthenticator` over the components' identity directory and
 	 * sign-in sessions.
@@ -158,6 +164,9 @@ export function createGateway(options: GatewayOptions): Gateway {
 		});
 	const signIn = options.mailer === undefined ? undefined : otpHandler(options.mailer);
 	const signInLimit = createAddressLimit(options.signInLimit ?? SIGN_IN_LIMIT);
+	const trustedProxies = options.trustedProxies ?? [];
+	const signInClient = (request: Request, peer: string | undefined) =>
+		resolveClientAddress(peer, request.headers.get("x-forwarded-for"), trustedProxies);
 
 	const oauth =
 		options.oauth === undefined || options.publicOrigin === undefined
@@ -261,7 +270,7 @@ export function createGateway(options: GatewayOptions): Gateway {
 						}
 						// Trading a session for its cookie takes a live session: an office doing it at once uses up nobody's sign-ins.
 						if (path === SESSION_COOKIE_PATH) return await handler(request);
-						const retryAfter = signInLimit.take(client.address ?? "unknown");
+						const retryAfter = signInLimit.take(signInClient(request, client.address));
 						if (retryAfter !== undefined) {
 							const limited = json({ error: { code: "exhausted", message: "Too many sign-in requests" } }, 429);
 							limited.headers.set("retry-after", String(retryAfter));
@@ -273,7 +282,7 @@ export function createGateway(options: GatewayOptions): Gateway {
 				if (isOAuthPath(path)) {
 					return await timed(request.method, gatewayRouteTemplate(path), async () => {
 						if (oauth === undefined || !oauth.handles(path)) return notFound();
-						const retryAfter = signInLimit.take(client.address ?? "unknown");
+						const retryAfter = signInLimit.take(signInClient(request, client.address));
 						if (retryAfter !== undefined) {
 							const limited = json({ error: { code: "exhausted", message: "Too many sign-in requests" } }, 429);
 							limited.headers.set("retry-after", String(retryAfter));

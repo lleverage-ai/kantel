@@ -37,6 +37,9 @@
 //                               so a person can sign in by email one-time PIN (Kantel is invite-only)
 //   KANTEL_PUBLIC_URL           where people reach the console, such as https://kantel.example.com: invites link to it,
 //                               and hosts on other machines reach the gateway there. Default: the request's own origin
+//   KANTEL_TRUSTED_PROXIES      reverse proxies whose X-Forwarded-For header sign-in rate limiting trusts: comma-separated
+//                               IPv4/IPv6 addresses or CIDR ranges, such as 127.0.0.1,10.0.0.0/8. Default unset (off:
+//                               X-Forwarded-For is ignored and rate limits key on the socket peer address)
 //   KANTEL_GITHUB_CLIENT_ID, KANTEL_GITHUB_CLIENT_SECRET
 //                               a GitHub OAuth app's client, for sign-in with GitHub; its callback URL is
 //                               KANTEL_PUBLIC_URL/auth/oauth/github/callback. Both or it stays off, and it needs
@@ -86,6 +89,7 @@ import {
 import { createGateway } from "./gateway.ts";
 import { createMailer, describeMail, mailConfig, plausibleAddress } from "./mail.ts";
 import { listen } from "./node-http.ts";
+import { parseTrustedProxies } from "./trusted-proxies.ts";
 
 export function gatewayConfig(env: NodeJS.ProcessEnv = process.env) {
 	const adminEmail = env.KANTEL_ADMIN_EMAIL?.trim() ?? "";
@@ -94,9 +98,11 @@ export function gatewayConfig(env: NodeJS.ProcessEnv = process.env) {
 	if (publicUrl !== "" && !/^https?:\/\/[^/]+\/?$/.test(publicUrl)) {
 		throw new Error("KANTEL_PUBLIC_URL must be an origin, such as https://kantel.example.com");
 	}
+	const trustedProxies = parseTrustedProxies(env.KANTEL_TRUSTED_PROXIES);
 	return {
 		compute: computeConfig(env),
 		...(publicUrl === "" ? {} : { publicOrigin: new URL(publicUrl).origin }),
+		...(trustedProxies.length === 0 ? {} : { trustedProxies }),
 		port: Number(env.PORT ?? "8080"),
 		host: env.HOST?.trim() || "0.0.0.0",
 		consoleDir: env.KANTEL_CONSOLE_DIR ?? fileURLToPath(new URL("../../../console/dist", import.meta.url)),
@@ -303,6 +309,7 @@ export async function serveGateway(cfg = gatewayConfig()) {
 		consoleDir: cfg.consoleDir,
 		...(cfg.mail === undefined || mailer === undefined ? {} : { mail: describeMail(cfg.mail), mailer }),
 		...(cfg.publicOrigin === undefined ? {} : { publicOrigin: cfg.publicOrigin }),
+		...(cfg.trustedProxies === undefined ? {} : { trustedProxies: cfg.trustedProxies }),
 		...(cfg.oauth === undefined ? {} : { oauth: cfg.oauth }),
 	});
 	const onUpgrade = withHostUpgrades(hosts, undefined);
