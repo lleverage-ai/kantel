@@ -1170,12 +1170,13 @@ describe("signed file URLs", () => {
 				return { secret: "ann-token", end: () => tom.removeMember(account, "usr_ann") };
 			},
 		};
-		for (const made of Object.values(ends)) {
+		// However soon after the upload was let in that is.
+		for (const [made, after] of Object.values(ends).flatMap((made) => [[made, 0] as const, [made, 2_000] as const])) {
 			const { secret, end } = await made();
 			const { url } = await client(secret).createUploadUrl(id, { path: "note" });
 			const late = async () => {
 				await end();
-				clock += 2_000;
+				clock += after;
 			};
 			expect((await fetchApi(url, put(sentAround(late, encode("replaced"))))).status).toBe(404);
 			expect(await read()).toBe("kept");

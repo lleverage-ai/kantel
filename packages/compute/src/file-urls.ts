@@ -151,13 +151,9 @@ export function createFileUrls(deps: FileUrlsDeps) {
 			}
 			// One that is starting is waited for, as for any call that needs it running; a stopped one stays stopped. The URL
 			// may have ended during that wait, or one for the host's link: asked again only after either.
-			let asked = now();
-			const askedLately = () => now() - asked < ASKED_FOR_MS;
+			const asked = now();
 			const sandbox = await access.requireRunningByToken(grant.sandboxId, read);
-			if (sandbox !== read || !askedLately()) {
-				asked = now();
-				await stillGood(grant);
-			}
+			if (sandbox !== read || now() - asked >= ASKED_FOR_MS) await stillGood(grant);
 			// The URL is the permission: no page it is opened from, or goes on to, is told it.
 			const headers = {
 				"cache-control": "no-store",
@@ -168,10 +164,8 @@ export function createFileUrls(deps: FileUrlsDeps) {
 				refuseInMount(sandbox, grant.path);
 				if (request.body === null) throw new KantelError("invalid", "Send the file as the request's body");
 				// An upload goes on for as long as it keeps moving, so its maker is asked about again before it replaces
-				// anything. Not its URL's time, which is for beginning one.
-				const body = endingOnce(request.body, async () => {
-					if (!askedLately()) await makerMay(grant);
-				});
+				// anything, however soon that is. Not its URL's time, which is for beginning one.
+				const body = endingOnce(request.body, async () => void (await makerMay(grant)));
 				const { size } = await offered(backend.fileStreams, CANT_STREAM).write(
 					sandbox.id,
 					grant.path,
