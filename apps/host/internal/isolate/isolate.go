@@ -27,6 +27,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -116,7 +117,7 @@ type Manager struct {
 	noReseed sync.Once
 	// native is what the native runtime alone keeps (native.go).
 	native nativeState
-	// ending are the runtimes' VMs killed whose processes haven't gone, whose memory is still theirs (Usage).
+	// ending are the runtimes killed whose processes haven't gone, VMs and native ones, whose memory is still theirs (Usage).
 	ending *fc.Ending
 }
 
@@ -152,13 +153,16 @@ func New(cfg Config) (*Manager, error) {
 	for _, e := range made {
 		_ = os.RemoveAll(filepath.Join(root, makingDir, e.Name()))
 	}
+	if cfg.Runtime == "native" {
+		nativeDefaults(&cfg)
+	}
 	ending := fc.NewEnding(cfg.Log.With("tier", Tier))
-	if err := endRuntimes(root, ending); err != nil {
+	if err := endRuntimes(cfg, ending); err != nil {
 		return nil, err
 	}
 	removeUnrecorded(root, cfg.Log)
 	if cfg.Runtime == "native" {
-		if err := prepareNative(&cfg); err != nil {
+		if err := makeRunDir(cfg.RunDir); err != nil {
 			return nil, err
 		}
 	}
@@ -192,26 +196,43 @@ func New(cfg Config) (*Manager, error) {
 	return m, nil
 }
 
-// endRuntimes ends the VMs an earlier run of the host left running, as one that didn't stop in order does, all at once, and
-// removes the directory of each once it has gone: an account's next command starts another.
-func endRuntimes(root string, ending *fc.Ending) error {
-	vms, err := fc.ReadProcesses(root)
+// endRuntimes ends the runtimes an earlier run of the host left running, as one that didn't stop in order does, VMs and
+// native ones, all at once, and removes the directory of each once it has gone: an account's next command starts another.
+func endRuntimes(cfg Config, ending *fc.Ending) error {
+	vms, err := fc.ReadProcesses(cfg.Root)
 	if err != nil {
 		return err
+	}
+	dirs := []string{filepath.Join(cfg.Root, "template.building")}
+	entries, _ := os.ReadDir(filepath.Join(cfg.Root, "runtimes"))
+	for _, e := range entries {
+		dirs = append(dirs, filepath.Join(cfg.Root, "runtimes", e.Name()))
+	}
+	var natives map[string][]fc.Left
+	if cfg.Runtime == "native" {
+		var nativeDirs []string
+		if natives, nativeDirs, err = leftNative(cfg); err != nil {
+			return err
+		}
+		dirs = append(dirs, nativeDirs...)
 	}
 	var all sync.WaitGroup
 	defer all.Wait()
 	for _, l := range vms.Strays() {
 		all.Go(func() { ending.End(l.Dir, []fc.Left{l}, func() {}) })
 	}
-	dirs := []string{filepath.Join(root, "template.building")}
-	entries, _ := os.ReadDir(filepath.Join(root, "runtimes"))
-	for _, e := range entries {
-		dirs = append(dirs, filepath.Join(root, "runtimes", e.Name()))
-	}
-	for _, dir := range dirs {
+	slices.Sort(dirs)
+	for _, dir := range slices.Compact(dirs) {
 		vm := filepath.Join(dir, "vm")
-		all.Go(func() { ending.End(vm, vms.In(vm), func() { _ = os.RemoveAll(dir) }) })
+		remove := func() {
+			_ = os.RemoveAll(dir)
+			if cfg.Runtime == "native" && cfg.CgroupRoot != "" {
+				endCgroup(filepath.Join(cfg.CgroupRoot, filepath.Base(dir)), cfg.Log)
+			}
+		}
+		all.Go(func() {
+			ending.End(vm, vms.In(vm), func() { ending.End(dir, natives[dir], remove) })
+		})
 	}
 	return nil
 }

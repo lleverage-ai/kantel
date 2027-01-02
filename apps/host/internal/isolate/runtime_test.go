@@ -30,6 +30,9 @@ func TestMain(m *testing.M) {
 		fmt.Println(`{"version":"test","v8":"test","v8Sandbox":false,"unixSockets":true}`)
 		os.Exit(0)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "host" {
+		os.Exit(hostOfOneSandbox(os.Args[2:]))
+	}
 	os.Exit(m.Run())
 }
 
