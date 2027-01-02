@@ -268,7 +268,9 @@ func (t *outputTail) failed(c *cli.Context, sandboxID, commandID string, err err
 				why = "can't start until its host has it again"
 			case api.SandboxNextStepDelete:
 				why = "can't be started again"
-			case api.SandboxNextStepResume, api.SandboxNextStepRecover, "":
+			case api.SandboxNextStepRecover:
+				why = "doesn't answer: " + commandFor("kantel recover", []string{sandboxID}) + ", then " + attachTo(sandboxID, commandID)
+			case api.SandboxNextStepResume, "":
 				why += ": resume it, then " + attachTo(sandboxID, commandID)
 			}
 			c.Note("kantel: the rest of its output is kept in the sandbox, which " + why)
