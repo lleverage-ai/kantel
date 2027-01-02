@@ -610,7 +610,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	// What an operator changes of a host (`host-changes.ts`).
 	const changes = createHostChanges({ store, hub, hostOf, view, welcomes, clock });
 	// Calls to placed sandboxes, and their deletes (`sandbox-calls.ts`, `sandbox-deletes.ts`).
-	const calls = createSandboxCalls({ store, hub, onHost, records, spokenOn, compute });
+	const calls = createSandboxCalls({ store, hub, onHost, records, spokenOn, compute, clock });
 	const deleteSandbox = createSandboxDeletes({ store, hub, onHost, placementOf, copies, reports, log });
 
 	return {

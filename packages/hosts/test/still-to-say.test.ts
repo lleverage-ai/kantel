@@ -100,6 +100,7 @@ async function setup(stamps = true) {
 		const features = [HOST_FEATURES.egressPolicy, HOST_FEATURES.guestHealth];
 		const made = new FakeHost(on, hostId, stamps ? [...features, HOST_FEATURES.exitStamps] : features);
 		made.stampsMachines = stamps;
+		made.tells = true;
 		return made;
 	};
 	/** What the gateway and compute plane have under way is done. */

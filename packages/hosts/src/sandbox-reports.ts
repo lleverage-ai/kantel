@@ -269,10 +269,21 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 		};
 
 	/** Tells the compute plane that a host connected without a sandbox placed there, as it said at `at`. */
-	const tellGone = async (placement: PlacementRecord, at: number, heldStill: () => Promise<boolean>): Promise<void> => {
+	const tellGone = async (
+		placement: PlacementRecord,
+		{
+			at,
+			isNewest,
+			heldStill,
+		}: {
+			readonly at: number;
+			readonly isNewest: () => boolean;
+			readonly heldStill: () => Promise<boolean>;
+		},
+	): Promise<void> => {
 		const { sandboxId, hostId } = placement;
 		const still = standing(placement, heldStill, ({ state }) => state === "lost");
-		await compute.link?.reportGone?.(hostId, sandboxId, { at, still });
+		await compute.link?.reportGone?.(hostId, sandboxId, { at, isNewest, still });
 	};
 
 	/**
@@ -300,7 +311,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 
 	/**
 	 * Tells the compute plane that a sandbox's machine ended on its host, as that said at `at`. Told `late`, it is only of
-	 * a run begun by then, and while it is ended there.
+	 * a run begun by then, or published since with nothing said after it (`isNewest`), and while it is ended there.
 	 */
 	const tellExit = async (
 		placement: PlacementRecord,
@@ -308,12 +319,18 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 		{
 			at,
 			late,
+			isNewest,
 			heldStill,
-		}: { readonly at: number; readonly late: boolean; readonly heldStill: () => Promise<boolean> },
+		}: {
+			readonly at: number;
+			readonly late: boolean;
+			readonly isNewest: () => boolean;
+			readonly heldStill: () => Promise<boolean>;
+		},
 	): Promise<void> => {
 		if (said.exit === undefined) return;
 		const still = standing(placement, heldStill, ({ state }) => state === said.state);
-		const before = late ? { at, still } : undefined;
+		const before = late ? { at, isNewest, still } : undefined;
 		await compute.link?.reportExit?.(placement.hostId, placement.sandboxId, said.exit, said.healthAt, before);
 	};
 
@@ -378,7 +395,12 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 					// Said at every hello, not only as it is found: this gateway may go before it is recorded, and it would be
 					// taken to run for good.
 					const { admission } = placement;
-					beforeWelcome.push({ sandboxId, admission, take: () => tellGone(placement, at, heldStill) });
+					const gone: HostReport = {
+						sandboxId,
+						admission,
+						take: () => tellGone(placement, { at, isNewest: () => pending.isNewest(gone), heldStill }),
+					};
+					beforeWelcome.push(gone);
 					return;
 				}
 				const said = saidOf(sandbox, sandboxId, sandbox.state);
@@ -394,8 +416,9 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 						if (back) await tellBack(placement, on, heldStill);
 						// One whose machine ended while the host was away, or that the host's restart ended (`the host restarted
 						// while it ran`), is caught up: the compute plane may still have it running.
-						await tellExit(placement, said, { at, late, heldStill });
-						if (health && pending.isNewest(hostReport)) await tellHealth(hostId, said);
+						const isNewest = () => pending.isNewest(hostReport);
+						await tellExit(placement, said, { at, late, isNewest, heldStill });
+						if (health && isNewest()) await tellHealth(hostId, said);
 					},
 				};
 				if (back || said.exit !== undefined) beforeWelcome.push(hostReport);
@@ -473,18 +496,20 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 					await forgetPlacement(said.id, saidOfIt, on);
 					return;
 				}
-				// Taken late, it is older than whatever a call has made of its placement since. What the host said before it
-				// isn't, however late that was written: a report is written as of when it came.
-				const only = (latest: PlacementRecord) => !late || latest.state === said.state || latest.updatedAt <= at;
+				const isNewest = () => pending.isNewest(hostReport);
+				// Taken late, and not the last the host has said, it is older than whatever a call has made of its placement
+				// since. What the host said before it isn't, however late that was written: a report is written as of when it came.
+				const only = (latest: PlacementRecord) =>
+					!late || isNewest() || latest.state === said.state || latest.updatedAt <= at;
 				if (!(await applyReport(placement, tier, said, await store.getHost(hostId), on, { at, only }))) return;
 				applied();
 				if (placement.state === "lost" || placement.returned !== undefined) await tellBack(placement, on, heldStill);
 				// Its health, which a host with `guestHealth` sends an event for each time it changes, is only its newest's to say:
 				// a host that doesn't stamp it leaves nothing else to tell an older one by.
-				if (said.state === "running" && pending.isNewest(hostReport)) await tellHealth(hostId, said);
+				if (said.state === "running" && isNewest()) await tellHealth(hostId, said);
 				// Its machine ended without Kantel asking (its memory guard, an OOM kill, a crash): the compute plane has it
 				// running until told.
-				await tellExit(placement, said, { at, late, heldStill });
+				await tellExit(placement, said, { at, late, isNewest, heldStill });
 			};
 			const hostReport: HostReport = {
 				sandboxId: said.id,

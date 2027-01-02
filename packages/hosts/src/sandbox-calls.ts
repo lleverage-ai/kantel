@@ -1,5 +1,5 @@
 /** What is asked of a placed sandbox on its host: any method, a port and a file as streams. */
-import { KantelError } from "@kantel/contracts";
+import { type Clock, KantelError } from "@kantel/contracts";
 import type { OnHost } from "./checked-calls.ts";
 import type { LinkedCompute } from "./compute-link.ts";
 import type { ReliableHub } from "./host-calls.ts";
@@ -22,6 +22,7 @@ export function createSandboxCalls({
 	records: { placementOf, sendsBy, readAt, applyReport },
 	spokenOn,
 	compute,
+	clock,
 }: {
 	readonly store: HostStore;
 	readonly hub: ReliableHub;
@@ -29,6 +30,7 @@ export function createSandboxCalls({
 	readonly records: Pick<PlacementRecords, "placementOf" | "sendsBy" | "readAt" | "applyReport">;
 	readonly spokenOn: SpokenOn;
 	readonly compute: LinkedCompute;
+	readonly clock: Clock;
 }): Pick<HostsService["sandboxes"], "call" | "openPort" | "openFile"> {
 	/**
 	 * Where a sandbox is, for a call or a stream: as its caller has read it (`at`), or as read now, and what refuses each
@@ -83,10 +85,13 @@ export function createSandboxCalls({
 				{ size, tier }: { readonly size?: unknown; readonly tier?: unknown } = {},
 			) => {
 				if (on === undefined) return;
+				const at = clock.now();
 				const placed = placement ?? (await placementOf(sandboxId));
 				// Its host is read, as it is after the call, only for a size other than the one placed: the host's own sizes name it.
 				const host = size === undefined || size === placed.size ? undefined : await store.getHost(placed.hostId);
-				await applyReport(placed, tier ?? placed.tier, { state, size }, host, on, { heeded: false });
+				// What its host has said since, in an event, is newer than its answer, however much later this is written.
+				const only = (latest: PlacementRecord) => latest.updatedAt <= at;
+				await applyReport(placed, tier ?? placed.tier, { state, size }, host, on, { heeded: false, at, only });
 			};
 			// What a host says is the answer whether or not its placement could be written too: the host's event writes it as
 			// well, or its next hello.

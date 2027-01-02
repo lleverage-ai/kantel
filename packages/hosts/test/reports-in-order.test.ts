@@ -9,7 +9,7 @@ import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
 import { createTunnelTickets } from "../src/tunnel.ts";
-import { barrier, heldStore, turn } from "./barrier.ts";
+import { type Barrier, barrier, heldStore, turn } from "./barrier.ts";
 import { FakeHost } from "./fake-host.ts";
 
 const ROOT = { userId: "usr_root", name: "Root", superAdmin: true };
@@ -25,8 +25,22 @@ async function setup(stamps = true) {
 	const placements = createMemoryHostStore();
 	const { store, hold, quiet } = heldStore(placements);
 	const service = createHostsService({ store, publicUrl: "https://kantel.test", log: () => undefined });
+	const memory = createMemoryStore();
+	/** What the next write of a sandbox's record waits at, if anything. */
+	const records: { at?: Barrier | undefined } = {};
 	const api = createComputeApi({
-		store: createMemoryStore(),
+		store: {
+			...memory,
+			sandboxes: {
+				...memory.sandboxes,
+				async update(...args) {
+					const at = records.at;
+					records.at = undefined;
+					await at?.pass();
+					return memory.sandboxes.update(...args);
+				},
+			},
+		},
 		backend: createHostBackend({
 			hosts: service,
 			publicUrl: "https://kantel.test",
@@ -60,6 +74,7 @@ async function setup(stamps = true) {
 	const features = [HOST_FEATURES.egressPolicy, HOST_FEATURES.guestHealth];
 	const host = new FakeHost(service, hostId, stamps ? [...features, HOST_FEATURES.exitStamps] : features);
 	host.stampsMachines = stamps;
+	host.tells = true;
 	host.connect();
 	await vi.waitFor(() => expect(host.welcomed()).toBe(true));
 	const settled = async () => {
@@ -78,6 +93,11 @@ async function setup(stamps = true) {
 		root,
 		host,
 		hold,
+		/** The next write of a sandbox's record waits at the barrier answered. */
+		holdRecord() {
+			records.at = barrier();
+			return records.at;
+		},
 		settled,
 		create,
 		says(sandbox: HostSandbox) {
@@ -161,6 +181,76 @@ describe.each([
 		slow.open();
 		await settled();
 		expect(await states(id)).toEqual({ placed: "running", is: "running" });
+	});
+
+	it("a hello's word that a machine ended is taken before its events, behind an earlier connection's", async () => {
+		const { api, host, hold, create, says, settled, states } = await setup(stamps);
+		const { id, running, ended } = await create();
+		const slow = barrier();
+		vi.spyOn(api.service, "reportHealth").mockImplementationOnce(() => slow.pass());
+		says(running);
+		await slow.entered;
+		const reading = hold("placementsOn");
+		host.sandboxes.set(id, ended);
+		host.connect();
+		await reading.entered;
+		says(running);
+		reading.open();
+		await vi.waitFor(() => expect(host.sent.filter(({ type }) => type === "welcome")).toHaveLength(2));
+		const exits = vi.spyOn(api.service, "reportExit");
+		await turn();
+		expect(exits).not.toHaveBeenCalled();
+		slow.open();
+		await settled();
+		// The end is told, and what the host says it has now is recorded.
+		expect(await states(id)).toEqual({ placed: "running", is: "error" });
+	});
+
+	it.each(["that waited its turn", "taken at once"])(
+		"an end %s, come before its own boot is published, is that run's",
+		async (when) => {
+			const { api, root, host, holdRecord, create, says, beats, settled, states } = await setup(stamps);
+			const { id } = await create();
+			await root.stopSandbox(id, { wait: true });
+			await settled();
+			// Its host says that it runs, and then answers the start, whose publishing is held.
+			const told = barrier();
+			let publishing: Barrier | undefined;
+			vi.spyOn(api.service, "reportHealth").mockImplementationOnce(() => {
+				publishing = holdRecord();
+				return when === "taken at once" ? Promise.resolve() : told.pass();
+			});
+			const starting = root.startSandbox(id, { wait: true });
+			await vi.waitFor(() => expect(publishing).toBeDefined());
+			await publishing?.entered;
+			says({ ...(host.sandboxes.get(id) as HostSandbox), state: "stopped", error: WHY });
+			// Later than it was said, by the clock its start is kept by.
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			publishing?.open();
+			await starting;
+			told.open();
+			await settled();
+			if (when === "taken at once") await beats();
+			expect(await states(id)).toEqual({ placed: "stopped", is: "error" });
+		},
+	);
+
+	it("the answer of a start never undoes that its machine ended since", async () => {
+		const { root, host, hold, create, says, settled, states } = await setup(stamps);
+		const { id } = await create();
+		await root.stopSandbox(id, { wait: true });
+		await settled();
+		// The answer is written before its `running` event, which reads the placement first. Were it not, the end would wait.
+		const answer = hold("updatePlacement");
+		const starting = root.startSandbox(id, { wait: true });
+		await answer.entered;
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		says({ ...(host.sandboxes.get(id) as HostSandbox), state: "stopped", error: WHY });
+		await vi.waitFor(async () => expect((await states(id)).placed).toBe("stopped"));
+		answer.open();
+		await starting;
+		await settled();
+		expect((await states(id)).placed).toBe("stopped");
 	});
 
 	it("a slow word that its guest doesn't answer never undoes that it does since", async () => {

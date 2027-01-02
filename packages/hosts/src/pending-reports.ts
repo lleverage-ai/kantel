@@ -23,7 +23,7 @@
  * of it again, and is given pending reports of its own.
  */
 import { eachOf } from "./each-of.ts";
-import { createReportTurns, type ReportTurn, type ReportTurns } from "./report-turns.ts";
+import { createReportTurns, type ReportTurn, type ReportTurns, type SaidIn } from "./report-turns.ts";
 
 /** What a host said of one sandbox, all of it, in its hello or in an event. */
 export interface HostReport {
@@ -62,7 +62,10 @@ export interface PendingReports {
 	hello(reports: readonly HostReport[]): Promise<void>;
 	/** Takes those that failed again. None is taken twice at once. */
 	retry(): Promise<void>;
-	/** Whether the host has said nothing of the sandbox since `report`, which is still being taken. */
+	/**
+	 * Whether the host has said nothing of the sandbox since `report`, which is still being taken. Until then no later
+	 * machine of it runs, as far as Kantel knows: a host says that it runs one before it answers the call that asked for it.
+	 */
 	isNewest(report: HostReport): boolean;
 }
 
@@ -84,11 +87,12 @@ export function createPendingReports(
 	const newest = new Map<string, HostReport>();
 	/** Each sandbox's newest report that its machine ended, for as long. It may not be its newest of all. */
 	const newestEnd = new Map<string, HostReport>();
-	/** Those whose last try failed, each its sandbox's newest. */
-	const failed = new Set<HostReport>();
+	/** Those whose last try failed, each its sandbox's newest, by what said it. */
+	const failed = new Map<HostReport, SaidIn["by"]>();
 	/** The reports that wait for their turn here, by that turn. */
 	const waiting = new Map<ReportTurn, HostReport>();
 	let mostKept = KEPT_BEYOND_HELLO;
+	const connection = turns.connection();
 
 	const keyOf = ({ sandboxId, admission }: HostReport) => `${hostId} ${sandboxId} ${admission ?? ""}`;
 	const isNewest = (report: HostReport) => newest.get(keyOf(report)) === report;
@@ -108,13 +112,13 @@ export function createPendingReports(
 			for (const key of new Set([...waiting.values()].map(keyOf))) turns.look(key);
 		});
 
-	const attempt = async (report: HostReport, late: boolean): Promise<void> => {
+	const attempt = async (report: HostReport, by: SaidIn["by"], late: boolean): Promise<void> => {
 		try {
 			await report.take(late);
 			forget(report);
 		} catch (error) {
 			const kept = isNewest(report) && report.once !== true && failed.size < mostKept;
-			if (kept) failed.add(report);
+			if (kept) failed.set(report, by);
 			else forget(report);
 			onFailure(report, error, kept);
 		}
@@ -123,7 +127,8 @@ export function createPendingReports(
 	/** Takes `report` when its turn comes. `begun`: that was at once. `over` settles once it was tried or replaced. */
 	const inTurn = (
 		report: HostReport,
-		{ again = false, ready = () => true }: { readonly again?: boolean; readonly ready?: () => boolean } = {},
+		by: SaidIn["by"],
+		again = false,
 	): { readonly begun: boolean; readonly over: Promise<void> } => {
 		let over: () => void = () => undefined;
 		const settled = new Promise<void>((resolve) => {
@@ -132,11 +137,12 @@ export function createPendingReports(
 		let begun = false;
 		let waited = false;
 		const turn: ReportTurn = {
-			ready,
+			saidIn: { connection, by },
+			ready: () => by === "hello" || !eventsWait,
 			async take() {
 				begun = true;
 				waiting.delete(turn);
-				await attempt(report, again || waited);
+				await attempt(report, by, again || waited);
 				over();
 			},
 			dropped() {
@@ -163,7 +169,7 @@ export function createPendingReports(
 				const waits = waiting.get(turn);
 				return waits !== undefined && isReplaced(waits);
 			});
-			return inTurn(report, { ready: () => !eventsWait }).over;
+			return inTurn(report, "event").over;
 		},
 		hello(reports) {
 			mostKept += reports.length;
@@ -174,15 +180,15 @@ export function createPendingReports(
 			}
 			return eachOf(reports, async (report) => {
 				if (isReplaced(report)) return;
-				const { begun, over } = inTurn(report);
+				const { begun, over } = inTurn(report, "hello");
 				if (begun) await over;
 			});
 		},
 		retry() {
 			const again = [...failed];
 			failed.clear();
-			return eachOf(again, async (report) => {
-				if (isNewest(report)) await inTurn(report, { again: true }).over;
+			return eachOf(again, async ([report, by]) => {
+				if (isNewest(report)) await inTurn(report, by, true).over;
 				else forget(report);
 			});
 		},

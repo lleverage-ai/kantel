@@ -57,6 +57,8 @@ export class FakeHost {
 	closedWith: { code: number; reason: string } | undefined;
 	connection!: AcceptedHost;
 	freeMemoryMiB = 20_000;
+	/** What its hello says it has free of its disk. */
+	freeDiskGiB = 400;
 	/** What its template builds' answers say they were made on (`cpu`, `runtime`); absent, a host from before it said. */
 	madeOn?: { readonly [key: string]: unknown };
 	/** Every call's method and params, as sent. */
@@ -83,6 +85,11 @@ export class FakeHost {
 	writeFailure?: string;
 	/** Writes under way, by stream: their path and what has arrived. */
 	readonly writes = new Map<number, { readonly path: string; readonly chunks: Uint8Array[] }>();
+	/**
+	 * For a test: whether it says in an event what each call made of a sandbox before it answers that, as every kantel-host
+	 * does (`tellOf`). Off where a test counts what the call alone costs.
+	 */
+	tells = false;
 	/** Streams Kantel closed (`stream.close` from Kantel). */
 	readonly aborted: number[] = [];
 	/** For a test: what a create, fork, start or resume answers of the mounts it was sent; absent, nothing. */
@@ -222,7 +229,7 @@ export class FakeHost {
 				] as HostSandbox[],
 				capacity: {
 					freeMemoryMiB: this.freeMemoryMiB,
-					freeDiskGiB: 400,
+					freeDiskGiB: this.freeDiskGiB,
 					running: 0,
 					stopped: 0,
 					load1: 0.1,
@@ -382,6 +389,16 @@ export class FakeHost {
 		this.send({ type: "stream.close", stream, reason: `ok ${read.data.byteLength}` });
 	}
 
+	/** Says what a call made of its sandbox, in an event, as kantel-host does before it answers. */
+	private tellOf({ method, params }: HostMessage) {
+		if (!this.tells) return;
+		const { sandboxId, newId } = params as { readonly sandboxId: string; readonly newId?: string };
+		const boots = ["sandbox.create", "sandbox.fork", "sandbox.start", "sandbox.resume", "sandbox.stop"];
+		const sandbox = this.sandboxes.get(method === "sandbox.fork" ? (newId ?? "") : sandboxId);
+		if (!boots.includes(method ?? "") || sandbox === undefined) return;
+		this.send({ type: "event", event: { kind: "sandbox", at: Date.now(), sandbox } });
+	}
+
 	/** Whether what was decided at `revision` is older than the egress the sandbox has here, as kantel-host orders it. */
 	private outrun(sandboxId: string, revision: number | undefined): boolean {
 		return (
@@ -411,6 +428,7 @@ export class FakeHost {
 		};
 		const answer = (result: unknown) => {
 			answeredByHost(message.method, result);
+			this.tellOf(message);
 			reply({ result });
 		};
 		const fail = (code: string, text: string) => reply({ error: { code, message: text } });
