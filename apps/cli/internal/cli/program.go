@@ -147,6 +147,8 @@ type Context struct {
 	Style, ErrStyle Styler
 	// Values holds what a program keeps for one run, such as its settings and client.
 	Values map[string]any
+	// argv is what the command was given, as it was typed.
+	argv []string
 	// began is whether the command's Run started, so Program.After runs.
 	began bool
 }
@@ -183,6 +185,50 @@ func (c *Context) Bool(name string) bool { return c.Parsed.Bool(name) }
 
 // List is a repeatable flag's values.
 func (c *Context) List(name string) []string { return c.Parsed.List(name) }
+
+// AfterDashes is what was typed with a -- before the command it is to run, for one whose arguments but the last name what
+// it runs in: kantel exec web -- ls -la. A flag of the program's own typed after that command, by its whole name, is read
+// as the program's and so goes before the --, where a letter such as -d or -e stays with the command, whose it mostly is.
+// A secret flag's value isn't shown. It is "" where there is no telling where the command starts: none was given before any
+// --, or what comes before it has a mistake of its own, such as a mistyped flag, whose value would be taken for it.
+func (c *Context) AfterDashes() string {
+	first := 0
+	for _, a := range c.Command.Args {
+		if !a.Variadic {
+			first++
+		}
+	}
+	if first >= len(c.Parsed.ArgAt) {
+		return ""
+	}
+	at := c.Parsed.ArgAt[first]
+	if _, err := Parse(c.argv[:at], c.Program.flagsOf(c.Command)); err != nil {
+		return ""
+	}
+	argv := slices.Clone(c.argv)
+	var own, command []string
+	next := 0
+	for _, given := range c.Parsed.long {
+		if last := given.to - 1; given.flag.Secret {
+			if name, _, inline := strings.Cut(argv[last], "="); inline && last == given.from {
+				argv[last] = name + "=" + given.flag.Value
+			} else {
+				argv[last] = given.flag.Value
+			}
+		}
+		if given.from >= at {
+			command = append(command, argv[max(next, at):given.from]...)
+			own = append(own, argv[given.from:given.to]...)
+			next = given.to
+		}
+	}
+	command = append(command, argv[max(next, at):]...)
+	words := append([]string{c.Program.Name}, strings.Fields(c.Command.Name)...)
+	for _, word := range slices.Concat(argv[:at], own, []string{"--"}, command) {
+		words = append(words, ShellQuote(word))
+	}
+	return strings.Join(words, " ")
+}
 
 // Out writes a line to stdout.
 func (c *Context) Out(text string) { fmt.Fprintln(c.IO.Stdout, text) }
@@ -528,15 +574,23 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 	return code, err
 }
 
+// flagsOf are the flags cmd takes.
+func (p *Program) flagsOf(cmd *Command) []Flag { return slices.Concat(p.GlobalFlags, cmd.Flags) }
+
 func (p *Program) execute(c *Context, cmd *Command, argv []string) (int, error) {
-	c.Command = cmd
-	parsed, err := Parse(argv, append(append([]Flag{}, p.GlobalFlags...), cmd.Flags...))
+	c.Command, c.argv = cmd, argv
+	parsed, err := Parse(argv, p.flagsOf(cmd))
 	c.Parsed = parsed
 	if err != nil {
 		c.Rest = parsed.Rest
 		var mistake *Error
 		if cmd.Rest != "" && errors.As(err, &mistake) && strings.HasPrefix(mistake.Message, "unknown flag") {
-			mistake.Hint = "A flag of the " + strings.TrimSuffix(cmd.Rest, "…") + "'s own goes after --."
+			mistake.Hint = "A flag of the " + strings.TrimSuffix(cmd.Rest, "…") + "'s own goes after --, and " + cmd.Name + "'s before it"
+			if line := c.AfterDashes(); line != "" {
+				mistake.Hint += ": " + line
+			} else {
+				mistake.Hint += "."
+			}
 		}
 		return 0, err
 	}
@@ -563,7 +617,7 @@ func (p *Program) execute(c *Context, cmd *Command, argv []string) (int, error) 
 	variadic := len(cmd.Args) > 0 && cmd.Args[len(cmd.Args)-1].Variadic
 	if !variadic && len(args) > len(cmd.Args) {
 		if cmd.Rest != "" {
-			return 0, Usage("put the " + cmd.Rest + " after --")
+			return 0, UsageHint("put the "+cmd.Rest+" after --", "Run it as: "+c.AfterDashes())
 		}
 		return 0, Usage(fmt.Sprintf(`%s takes no "%s"`, cmd.Name, args[len(cmd.Args)]))
 	}

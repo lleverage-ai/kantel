@@ -191,8 +191,44 @@ func TestSuggestsTheCommandAWordIsTriedFor(t *testing.T) {
 	contains(t, "shell", r.Stderr, "Did you mean kantel ssh?")
 	contains(t, "pause", run(t, []string{"pause", "sbx_1"}, opts{}).Stderr, "Did you mean kantel stop --pause?")
 	contains(t, "unpause", run(t, []string{"unpause", "sbx_1"}, opts{}).Stderr, "Did you mean kantel resume?")
-	r = run(t, []string{"exec", "sbx_1", "ls", "-la"}, opts{})
-	contains(t, "its own flag", r.Stderr, "A flag of the command's own goes after --.\nUsage: kantel exec <sandbox> [flags] -- <command…>\n")
+}
+
+// A command given without its -- is answered with the line to paste, unless where the command starts can't be told.
+func TestSaysTheLineWithTheCommandAfterDashes(t *testing.T) {
+	own := "A flag of the command's own goes after --, and exec's before it"
+	for _, c := range []struct {
+		typed []string
+		says  string
+	}{
+		{[]string{"exec", "web", "ls", "-la"}, own + ": kantel exec web -- ls -la\nUsage: kantel exec <sandbox> [flags] -- <command…>\n"},
+		{[]string{"exec", "--account", "work", "web", "-d", "grep", "two words", "-rn", "it's"},
+			own + `: kantel exec --account work web -d -- grep 'two words' -rn 'it'\''s'` + "\n"},
+		{[]string{"exec", "web", "perl", "-e", "x=1"}, "Run it as: kantel exec web -- perl -e x=1\n"},
+		// Read as exec's own, they stay so; a letter is the command's more often than not.
+		{[]string{"exec", "web", "ls", "--timeout", "5m", "-la", "--cwd=/srv", "here"}, own + ": kantel exec web --timeout 5m --cwd=/srv -- ls -la here\n"},
+		{[]string{"exec", "web", "docker", "run", "-d", "--rm", "img"}, own + ": kantel exec web -- docker run -d --rm img\n"},
+		// A key is never said, wherever and however it was given.
+		{[]string{"exec", "--key", "ksk_secret", "web", "ls", "-la"}, own + ": kantel exec --key '<key>' web -- ls -la\n"},
+		{[]string{"exec", "--json", "--api-key=ksk_secret", "web", "ls", "-la"}, own + `: kantel exec --json '--api-key=<key>' web -- ls -la"`},
+		{[]string{"exec", "web", "ls", "-la", "--api-key", "ksk_secret"}, own + ": kantel exec web --api-key '<key>' -- ls -la\n"},
+		{[]string{"exec", "web", "ls", "-la", "--key", "--json"}, own + ": kantel exec web --json -- ls -la --key"},
+		{[]string{"ssh", "web", "uname", "--key=ksk_secret"}, "Run it as: kantel ssh web '--key=<key>' -- uname\n"},
+		// The rest after -- alone would have run --fix.
+		{[]string{"exec", "web", "npm", "run", "lint", "--", "--fix"}, "Run it as: kantel exec web -- npm run lint -- --fix\n"},
+		{[]string{"ssh", "web", "uname"}, "Run it as: kantel ssh web -- uname\n"},
+		{[]string{"exec", "web", "--tiemout", "5", "ls"}, "Did you mean --timeout?\n" + own + ".\n"},
+	} {
+		line := strings.Join(c.typed, " ")
+		r := run(t, c.typed, opts{})
+		contains(t, line, r.Stderr, c.says)
+		eq(t, line+": says no key", strings.Contains(r.Stderr+r.Stdout, "ksk_secret"), false)
+		eq(t, line+": calls", len(r.Calls), 0)
+	}
+	// Flags exec knows are still its own after the command.
+	r := run(t, []string{"exec", "sbx_1", "make", "test", "--timeout", "5m"}, opts{routes: routes{
+		"POST /v1/sandboxes/sbx_1/commands": func(call) any { return command(nil) }}})
+	contains(t, "trailing --timeout", string(r.Calls[0].Raw), `"command":"make test"`)
+	contains(t, "trailing --timeout", string(r.Calls[0].Raw), `"timeoutMs":300000`)
 }
 
 func TestStopsAndDeletesSeveral(t *testing.T) {

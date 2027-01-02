@@ -17,7 +17,7 @@ Every command of `kantel` as `kantel help <command>` shows it. [Command line](/t
 - **Ports, SSH, desktop and browser:** [`port expose`](#kantel-port-expose), [`port list`](#kantel-port-list), [`port hide`](#kantel-port-hide), [`ssh`](#kantel-ssh), [`desktop`](#kantel-desktop), [`browser`](#kantel-browser)
 - **Snapshots:** [`snapshot list`](#kantel-snapshot-list), [`snapshot info`](#kantel-snapshot-info), [`snapshot take`](#kantel-snapshot-take), [`snapshot save`](#kantel-snapshot-save), [`snapshot files`](#kantel-snapshot-files), [`snapshot rm`](#kantel-snapshot-rm)
 - **Templates (experimental):** [`template list`](#kantel-template-list)
-- **Environments and egress:** [`env list`](#kantel-env-list), [`env create`](#kantel-env-create), [`env show`](#kantel-env-show), [`env delete`](#kantel-env-delete), [`env attach`](#kantel-env-attach), [`env detach`](#kantel-env-detach), [`env set`](#kantel-env-set), [`env unset`](#kantel-env-unset), [`env file`](#kantel-env-file), [`env file rm`](#kantel-env-file-rm), [`env signing`](#kantel-env-signing), [`env signing rm`](#kantel-env-signing-rm), [`env repo add`](#kantel-env-repo-add), [`env repo rm`](#kantel-env-repo-rm), [`env grant`](#kantel-env-grant), [`env grant rm`](#kantel-env-grant-rm), [`egress`](#kantel-egress), [`egress policy`](#kantel-egress-policy), [`egress policy allow`](#kantel-egress-policy-allow), [`egress policy deny`](#kantel-egress-policy-deny), [`grant`](#kantel-grant), [`grant rm`](#kantel-grant-rm)
+- **Environments and egress:** [`env list`](#kantel-env-list), [`env create`](#kantel-env-create), [`env show`](#kantel-env-show), [`env delete`](#kantel-env-delete), [`env attach`](#kantel-env-attach), [`env detach`](#kantel-env-detach), [`env set`](#kantel-env-set), [`env unset`](#kantel-env-unset), [`env file`](#kantel-env-file), [`env file rm`](#kantel-env-file-rm), [`env signing`](#kantel-env-signing), [`env signing rm`](#kantel-env-signing-rm), [`env repo add`](#kantel-env-repo-add), [`env repo rm`](#kantel-env-repo-rm), [`env grant`](#kantel-env-grant), [`env grant rm`](#kantel-env-grant-rm), [`egress`](#kantel-egress), [`egress policy`](#kantel-egress-policy), [`egress policy set`](#kantel-egress-policy-set), [`egress policy allow`](#kantel-egress-policy-allow), [`egress policy deny`](#kantel-egress-policy-deny), [`grant`](#kantel-grant), [`grant rm`](#kantel-grant-rm)
 - **API keys and personal tokens:** [`key list`](#kantel-key-list), [`key create`](#kantel-key-create), [`key rotate`](#kantel-key-rotate), [`key revoke`](#kantel-key-revoke), [`token list`](#kantel-token-list), [`token create`](#kantel-token-create), [`token revoke`](#kantel-token-revoke)
 - **Accounts and organisations:** [`org list`](#kantel-org-list), [`org use`](#kantel-org-use), [`org show`](#kantel-org-show), [`org create`](#kantel-org-create), [`org join`](#kantel-org-join), [`org set`](#kantel-org-set), [`org usage`](#kantel-org-usage), [`org leave`](#kantel-org-leave), [`org delete`](#kantel-org-delete), [`member list`](#kantel-member-list), [`member role`](#kantel-member-role), [`member rm`](#kantel-member-rm), [`invite list`](#kantel-invite-list), [`invite create`](#kantel-invite-create), [`invite revoke`](#kantel-invite-revoke)
 - **Webhooks, events and telemetry:** [`webhook list`](#kantel-webhook-list), [`webhook create`](#kantel-webhook-create), [`webhook rm`](#kantel-webhook-rm), [`webhook test`](#kantel-webhook-test), [`events`](#kantel-events), [`telemetry get`](#kantel-telemetry-get), [`telemetry set`](#kantel-telemetry-set), [`telemetry rm`](#kantel-telemetry-rm)
@@ -127,7 +127,7 @@ Give --env &lt;env&gt; more than once for several environments, in order (up to 
 
 --disk sizes a microVM's disk apart from its vCPUs and memory (kantel new --size large --disk 60). A sandbox made from a snapshot has the snapshot's disk; with --disk, that disk grown to --disk GB once it runs (kantel new --from monorepo-dev --vcpus 16 --memory 32 --disk 100). It is never smaller than the snapshot's, and one that holds its sandbox's memory keeps its disk as it is.
 
---size takes one of the named sizes the hosts offer; kantel sizes lists them, and the most --vcpus and --memory may ask for. --vcpus and --memory size a microVM beyond the named sizes (kantel new --vcpus 8 --memory 16), within what a host offers. A large monorepo's type-check needs about 16 GB, and its tests about 32.
+--size takes one of the named sizes the hosts offer; kantel sizes lists them, and the most --vcpus and --memory may ask for. --vcpus and --memory size a microVM beyond the named sizes (kantel new --vcpus 8 --memory 16), within what a host offers; with one of them, the other is the default size's, or the nearest to it that goes with the one given. A large monorepo's type-check needs about 16 GB, and its tests about 32.
 
 --from with --size, or --vcpus and --memory, starts a snapshot of the disk alone (the default for kantel snapshot save) on that machine: kantel new --from monorepo-ci --vcpus 8 --memory 16. A snapshot that holds its sandbox's memory (saved with --memory) has that sandbox's machine, and Kantel refuses another. Without them, a sandbox from a snapshot is the machine the snapshot was taken of.
 
@@ -142,8 +142,8 @@ Give --env &lt;env&gt; more than once for several environments, in order (up to 
 | `--type <isolate\|microvm>` | microvm (default where a host offers one): a full Linux with Docker and SSH; isolate: starts in milliseconds |
 | `--size <size>` | A microVM's named size, such as small, default or large (kantel sizes lists the hosts') |
 | `--disk <GB>` | A microVM's disk in GB, whatever its size (default: its size's); within the hosts' limits |
-| `--vcpus <n>` | A microVM's vCPUs, in place of --size; with --memory |
-| `--memory <GB>` | A microVM's memory in GB, in place of --size; with --vcpus |
+| `--vcpus <n>` | A microVM's vCPUs, in place of --size (default: the default size's, or the nearest --memory goes with) |
+| `--memory <GB>` | A microVM's memory in GB, in place of --size (default: the default size's, or the nearest --vcpus goes with) |
 | `--name <name>` | Default: a generated name |
 | `--from <snapshot>` | Start from a snapshot's ID or a saved one's name |
 | `--template <template>` | Make a microVM from a template, its name or ID (experimental; kantel template list shows them). Not with --from, --type isolate, --auto-upgrade or --auto-upgrade-from |
@@ -429,8 +429,8 @@ Upgrade when a command says it needs a microVM, or before work an isolate can't 
 | Flag | What it does |
 | --- | --- |
 | `--size <size>` | A microVM's named size, such as small, default or large (kantel sizes lists the hosts') |
-| `--vcpus <n>` | The microVM's vCPUs, in place of --size; with --memory |
-| `--memory <GB>` | The microVM's memory in GB, in place of --size; with --vcpus |
+| `--vcpus <n>` | The microVM's vCPUs, in place of --size (default: the default size's, or the nearest --memory goes with) |
+| `--memory <GB>` | The microVM's memory in GB, in place of --size (default: the default size's, or the nearest --vcpus goes with) |
 | `--disk <GB>` | The microVM's disk in GB (default: its size's) |
 | `--from <snapshot>` | Start the microVM from a microVM's snapshot, its ID or a saved one's name |
 | `--wait` | Answer once the microVM runs (the default) |
@@ -1284,7 +1284,7 @@ What every sandbox in the account may reach, and the domains it allows and denie
 kantel egress policy [flags]
 ```
 
-It is the console's Egress page: anything, only the allowed domains, or nothing. Deny wins. An environment's and a sandbox's own grants apply on top (kantel env show &lt;env&gt;, kantel egress &lt;sandbox&gt;). Choose between the three, or send requests on through a proxy of your own, on that page: it prints the address.
+It is the console's Egress page: anything, only the allowed domains, or nothing. Deny wins. An environment's and a sandbox's own grants apply on top (kantel env show &lt;env&gt;, kantel egress &lt;sandbox&gt;). kantel egress policy set chooses between the three. To send requests on through a proxy of your own, use that page: this prints its address.
 
 ```sh
 # What sandboxes may reach
@@ -1292,6 +1292,24 @@ kantel egress policy
 
 # Let them all reach PyPI
 kantel egress policy allow pypi.org files.pythonhosted.org
+```
+
+### kantel egress policy set
+
+Choose what every sandbox in the account may reach: anything, only the allowed domains, or nothing.
+
+```sh
+kantel egress policy set <anything|allowed|nothing> [flags]
+```
+
+allowed needs a domain on the list first: kantel egress policy allow. nothing takes every domain off that list, and prints the command that puts them back. Denied domains stay denied, and an environment's and a sandbox's own grants still apply. Choosing allowed or nothing turns the proxy on, which enforces them. Running sandboxes have the change within seconds.
+
+```sh
+# Only the domains on the allowed list
+kantel egress policy set allowed
+
+# No domain but those a grant allows
+kantel egress policy set nothing
 ```
 
 ### kantel egress policy allow
