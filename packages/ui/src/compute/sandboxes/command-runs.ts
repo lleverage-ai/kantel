@@ -192,7 +192,8 @@ export function createCommandRuns(calls: RunCalls): CommandRuns {
 		setTyped({ ...typed, ...change, ...(change.command === "" ? { filled: undefined } : {}) });
 	const fill = ({ command, cwd }: CommandLine, home: string) => {
 		const own = typed.filled === undefined ? typed : typed.filled.replaced;
-		const replaced = own === undefined || own.command.trim() === "" ? undefined : own;
+		// A folder is often typed before the command: with none typed yet, it is a draft all the same.
+		const replaced = own?.command.trim() === "" && own.folder === undefined ? undefined : own;
 		setTyped({ command, folder: cwd === home ? undefined : cwd, filled: { replaced } });
 	};
 	const without = (key: string) => state.unanswered.filter((run) => run.key !== key);

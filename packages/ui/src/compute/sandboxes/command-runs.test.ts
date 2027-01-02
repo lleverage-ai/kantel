@@ -149,27 +149,35 @@ describe("what someone typed and sent", () => {
 		expect(runs.canRepeat(commandOf(line, 8), home)).toBe(true);
 	});
 
-	it("keeps what was typed while the box is filled from the list, and has it back once that has started", async () => {
-		const { runs, sent } = held();
-		const draft = { command: "make dep", folder: "/srv" };
-		runs.type(draft);
-		runs.fill(line, home);
-		runs.fill({ command: "ls", cwd: home }, home);
-		expect(runs.typed()).toMatchObject({ command: "ls", folder: undefined });
-		runs.putBack();
-		expect(runs.typed()).toMatchObject(draft);
-		runs.fill(line, home);
-		runs.type({ command: "make deploy --dry-run" });
-		const edited = { command: "make deploy --dry-run", cwd: line.cwd ?? home };
-		const ran = runs.start(edited, RUN_BOX, home);
-		sent[0]?.answer(commandOf(edited));
-		await ran;
-		expect(runs.typed()).toMatchObject(draft);
-		// An emptied box is the person's own again.
-		runs.fill(line, home);
-		runs.type({ command: "" });
-		expect(runs.typed().filled).toBeUndefined();
-	});
+	it.each([
+		{ command: "make dep", folder: "/srv" },
+		{ command: "", folder: "/srv" },
+		{ command: "make dep", folder: undefined },
+	])(
+		"has $command in $folder back from a box filled from the list, once asked for or once that has run",
+		async (draft) => {
+			const { runs, sent } = held();
+			runs.type(draft);
+			runs.fill(line, home);
+			runs.fill({ command: "ls", cwd: home }, home);
+			expect(runs.typed()).toMatchObject({ command: "ls", folder: undefined });
+			runs.putBack();
+			expect(runs.typed()).toMatchObject(draft);
+			runs.fill(line, home);
+			runs.type({ command: "make deploy --dry-run" });
+			const edited = { command: "make deploy --dry-run", cwd: line.cwd ?? home };
+			const ran = runs.start(edited, RUN_BOX, home);
+			sent[0]?.answer(commandOf(edited));
+			await ran;
+			expect(runs.typed()).toMatchObject(draft);
+			// An emptied box is the person's own again, and one that had nothing has nothing to put back.
+			runs.fill(line, home);
+			runs.type({ command: "", folder: undefined });
+			expect(runs.typed().filled).toBeUndefined();
+			runs.fill(line, home);
+			expect(runs.typed().filled).toEqual({ replaced: undefined });
+		},
+	);
 
 	it("is kept for each sandbox of a source, and goes with the source", () => {
 		const source = {};
