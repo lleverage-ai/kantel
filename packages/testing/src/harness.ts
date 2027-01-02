@@ -157,7 +157,7 @@ export class RecordingAuditSink implements AuditSink {
 }
 
 /**
- * A test double of the two directories `ProjectAccess` reads: identity's role bindings (`roleOf`) and the session
+ * A test double of the two directories `ProjectAccess` reads: identity's role bindings (`roleOf`, `rolesOf`) and the session
  * directory (`get`). Suites seed it with the roles and agent sessions their cases use. It follows identity's model:
  * a binding is on one project or, without a project, across the organisation, and the strongest one counts.
  */
@@ -238,7 +238,9 @@ export class TenancyFixture {
 		if (record !== undefined) this.#sessions.set(sessionId, { ...record, status: "done" });
 	}
 
-	readonly identity: Pick<IdentityDirectory, "roleOf"> = {
+	readonly identity: Pick<IdentityDirectory, "roleOf" | "rolesOf"> = {
+		rolesOf: (ctx, actor, organisationId, on) =>
+			Promise.all(on.map((projectId) => this.identity.roleOf(ctx, actor, organisationId, projectId))),
 		roleOf: async (ctx, actor, organisationId, projectId) => {
 			if (!isSystemActor(ctx?.actor)) throw new KantelError("forbidden", "roleOf is a worker call");
 			if (actor.kind === "system") return "admin";

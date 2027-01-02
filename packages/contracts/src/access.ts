@@ -155,6 +155,11 @@ export interface ProjectAccess {
 	/** Whether `require` would pass, without auditing. For filtering lists to what the actor may see. */
 	allows(ctx: CallContext, check: Omit<AccessCheck, "operation" | "subject">): Promise<boolean>;
 	/**
+	 * `allows` of `needed` on each of `on`, in their order: a project, or the organisation as a whole (`undefined`). A
+	 * person's or service's roles are read at once, however many projects there are.
+	 */
+	allowsEach(ctx: CallContext, on: readonly (ProjectId | undefined)[], needed: Role): Promise<readonly boolean[]>;
+	/**
 	 * Resolves how `ctx.actor` may use or change a resource; otherwise audits `access.denied` and rejects with
 	 * `forbidden`, as `require` does. A use through a share in a session is recorded (`SharingLookup.recordUse`).
 	 */
@@ -180,7 +185,7 @@ export const ACCESS_ANCESTOR_ALLOWED = "access.ancestor.allowed";
 
 export interface ProjectAccessOptions {
 	/** Role bindings and API keys. */
-	readonly identity: Pick<IdentityDirectory, "roleOf">;
+	readonly identity: Pick<IdentityDirectory, "roleOf" | "rolesOf">;
 	/** The session directory; read with a system context in the call's organisation. */
 	readonly sessions: Pick<SessionDirectory, "get">;
 	readonly audit?: AuditSink;
@@ -689,6 +694,16 @@ export function createProjectAccess(options: ProjectAccessOptions): ProjectAcces
 		},
 		async allows(ctx, check) {
 			return (await decide(ctx, check)).allowed;
+		},
+		async allowsEach(ctx, on, needed) {
+			// An agent holds no role: what it may do comes of its own session.
+			if (ctx.actor.kind === "agent") {
+				return Promise.all(
+					on.map((projectId) => passes(ctx, projectId === undefined ? { needed } : { projectId, needed })),
+				);
+			}
+			const held = await options.identity.rolesOf(ACCESS_CONTEXT, ctx.actor, ctx.organisationId, on);
+			return held.map((role) => role !== undefined && roleSatisfies(role, needed));
 		},
 	};
 }
