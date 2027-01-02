@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -213,5 +214,116 @@ func TestAStartClearsWhatAnEarlierRunLeftUnfinished(t *testing.T) {
 	m.collectBlobs()
 	if got := c.blobs("acct"); got != 1 {
 		t.Errorf("%d files are kept, not the whole snapshot's one", got)
+	}
+}
+
+// What the host didn't make in sandboxes/ or snapshots/ (symlinks, regular files, or directories whose names aren't
+// valid IDs) is left alone on startup, isn't listed, and doesn't break blob collection.
+func TestAStartLeavesWhatTheHostDidntMake(t *testing.T) {
+	c := newCollector(t)
+	c.create("iso_1", "")
+	c.run("iso_1", "write a.txt a")
+	c.save("iso_1", "snap_whole")
+	c.run("iso_1", "write a.txt orphan")
+	c.run("iso_1", "rm a.txt")
+	in := func(path ...string) string { return filepath.Join(append([]string{c.cfg.Root}, path...)...) }
+
+	// Foreign entries with no meta.json in sandboxes/ and snapshots/, plus a symlink to a real snapshot.
+	targetDir := t.TempDir()
+	c.must(os.WriteFile(filepath.Join(targetDir, "keep.txt"), []byte("keep"), 0o600))
+	c.must(os.Symlink(targetDir, in("sandboxes", "iso_link")))
+	c.must(os.Symlink(in("snapshots", "snap_whole"), in("snapshots", "snap_alias")))
+	c.must(os.Symlink(filepath.Join(targetDir, "missing"), in("snapshots", "broken.bak")))
+	c.must(os.WriteFile(in("sandboxes", "README.txt"), []byte("operator notes"), 0o600))
+	c.must(os.WriteFile(in("snapshots", "notes"), []byte("notes"), 0o600))
+	c.must(os.MkdirAll(in("sandboxes", "iso_1.bak"), 0o700))
+	c.must(os.WriteFile(in("sandboxes", "iso_1.bak", "copy.txt"), []byte("backup"), 0o600))
+	c.must(os.MkdirAll(in("snapshots", "snap_whole.bak"), 0o700))
+	// And a genuine unfinished host directory, which must still be removed.
+	c.must(os.MkdirAll(in("sandboxes", "iso_unfinished"), 0o700))
+	c.must(os.MkdirAll(in("snapshots", "snap_unfinished"), 0o700))
+
+	m := nativeManager(t, Config{Root: c.cfg.Root, Binary: os.Args[0], Assets: t.TempDir()})
+	for _, kept := range []string{
+		"sandboxes/iso_1",
+		"sandboxes/iso_link",
+		"sandboxes/README.txt",
+		"sandboxes/iso_1.bak",
+		"snapshots/snap_whole",
+		"snapshots/snap_alias",
+		"snapshots/broken.bak",
+		"snapshots/notes",
+		"snapshots/snap_whole.bak",
+	} {
+		if _, err := os.Lstat(in(kept)); err != nil {
+			t.Errorf("%s was removed or unreadable: %v", kept, err)
+		}
+	}
+	for _, gone := range []string{"sandboxes/iso_unfinished", "snapshots/snap_unfinished"} {
+		if _, err := os.Lstat(in(gone)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s was not removed: %v", gone, err)
+		}
+	}
+	// Listing snapshots does not follow snap_alias to duplicate snap_whole.
+	if snaps := m.snapshotsOf("iso_1"); len(snaps) != 1 {
+		t.Errorf("snapshotsOf = %d, want 1 (%+v)", len(snaps), snaps)
+	}
+	// Blob collection still succeeds and removes the orphaned blob despite regular files and broken symlinks.
+	m.collectBlobs()
+	if got := c.blobs("acct"); got != 1 {
+		t.Errorf("blobs kept = %d, want 1", got)
+	}
+}
+
+// A sandbox and a snapshot an operator moved to another disk, with a link here by the ID of each, are the host's still: they
+// are loaded and listed, and the files they name are kept, as all are while that disk isn't there.
+func TestASandboxKeptElsewhereKeepsItsFiles(t *testing.T) {
+	c := newCollector(t)
+	c.create("iso_1", "")
+	c.run("iso_1", "write a.txt first")
+	c.save("iso_1", "snap_1")
+	c.run("iso_1", "write a.txt second")
+	elsewhere := t.TempDir()
+	for _, path := range []string{"sandboxes/iso_1", "snapshots/snap_1"} {
+		here, there := filepath.Join(c.cfg.Root, path), filepath.Join(elsewhere, filepath.Base(path))
+		c.must(exec.Command("cp", "-a", here, there).Run())
+		c.must(os.RemoveAll(here))
+		c.must(os.Symlink(there, here))
+	}
+	m := nativeManager(t, Config{Root: c.cfg.Root, Binary: os.Args[0], Assets: t.TempDir()})
+	if _, err := m.Get("iso_1"); err != nil {
+		t.Errorf("the sandbox isn't loaded: %v", err)
+	}
+	if snaps := m.snapshotsOf("iso_1"); len(snaps) != 1 {
+		t.Errorf("%d snapshots are listed, not 1", len(snaps))
+	}
+	m.collectBlobs()
+	if got := c.blobs("acct"); got != 2 {
+		t.Errorf("%d files are kept, not both", got)
+	}
+	c.must(os.Rename(elsewhere, elsewhere+".away"))
+	defer os.Rename(elsewhere+".away", elsewhere)
+	m.collectBlobs()
+	if got := c.blobs("acct"); got != 2 {
+		t.Errorf("%d files are kept with the disk away, not both", got)
+	}
+}
+
+// While a sandbox's directory can't be looked at, what it names isn't known, and no file is deleted.
+func TestACollectionKeepsAllItCantLookAt(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may look at anything")
+	}
+	c := newCollector(t)
+	c.create("iso_1", "")
+	c.run("iso_1", "write a.txt kept")
+	m := nativeManager(t, Config{Root: c.cfg.Root, Binary: os.Args[0], Assets: t.TempDir()})
+	sandboxes := filepath.Join(c.cfg.Root, "sandboxes")
+	// Listed, but nothing in it opened.
+	c.must(os.Chmod(sandboxes, 0o400))
+	defer os.Chmod(sandboxes, 0o700)
+	m.collectBlobs()
+	if got := c.blobs("acct"); got != 1 {
+		t.Errorf("%d files are kept, not the one", got)
 	}
 }
