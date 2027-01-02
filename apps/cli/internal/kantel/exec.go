@@ -172,8 +172,8 @@ func runGiven(c *cli.Context) error {
 	if len(words) == 0 {
 		return cli.Usage("give the command: kantel exec <sandbox> -- <command…>")
 	}
-	// perl -e 'x=1' has a flag of perl's own, which would otherwise be taken from it without a word.
-	if !c.Parsed.HasRest && c.Parsed.LetterAt["env"] > 1 {
+	// perl -e 'x=1' has a flag of perl's own, which would otherwise be taken from it without a word, whatever a later -- is.
+	if c.Parsed.LetterAt["env"] > 1 {
 		return cli.Usage("-e after the command may be the command's own: put the command after --, and exec's flags before it")
 	}
 	seconds, err := Time(c, "timeout", 0, cli.Seconds)

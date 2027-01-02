@@ -63,7 +63,7 @@ func eachSandbox(c *cli.Context, doing string,
 	})
 	line := func(s *api.Sandbox) string {
 		text := s.ID + " (" + s.Name + ") " + c.Style.State(StateOf(*s))
-		if s.StopsAt != nil {
+		if stopsIn(*s, now(c)) > 0 {
 			text += ", auto-stop " + stopsText(*s, now(c))
 		}
 		return text

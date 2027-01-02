@@ -424,6 +424,12 @@ func TestSaysWhenASandboxStopsByItself(t *testing.T) {
 		return sandbox(map[string]any{"stopsAt": in(time.Hour)})
 	}}})
 	eq(t, "resumed", r.Stdout, "sbx_test1 (brisk-otter) running, auto-stop in 1h\n")
+	for state, want := range map[string]string{"starting": "starting, auto-stop 1h after it starts\n", "stopped": "stopped\n"} {
+		r = run(t, []string{"start", "sbx_test1", "--no-wait"}, opts{routes: routes{"POST /v1/sandboxes/sbx_test1/start": func(call) any {
+			return sandbox(map[string]any{"state": state})
+		}}})
+		eq(t, state, r.Stdout, "sbx_test1 (brisk-otter) "+want)
+	}
 	contains(t, "help", run(t, []string{"help"}, opts{}).Stdout, "\n  extend <sandbox> [time|never]")
 	contains(t, "the agents' sheet", cheatSheet, "`kantel extend \"$id\" 4h`")
 }
@@ -436,10 +442,12 @@ func TestExecTakesEnvShort(t *testing.T) {
 		}}})
 	eq(t, "exit", r.Code, 0)
 	contains(t, "env", string(r.Calls[0].Raw), `"env":{"A":"b"}`)
-	r = run(t, []string{"exec", "sbx_1", "perl", "-e", "x=1"}, opts{})
-	eq(t, "perl's exit", r.Code, 125)
-	contains(t, "perl's", r.Stderr, "-e after the command may be the command's own: put the command after --")
-	eq(t, "perl's calls", len(r.Calls), 0)
+	for _, after := range [][]string{nil, {"--", "env"}} {
+		r = run(t, append([]string{"exec", "sbx_1", "perl", "-e", "x=1"}, after...), opts{})
+		eq(t, "perl's exit", r.Code, 125)
+		contains(t, "perl's", r.Stderr, "-e after the command may be the command's own: put the command after --")
+		eq(t, "perl's calls", len(r.Calls), 0)
+	}
 }
 
 func TestSaysItIsTryingAgainOnce(t *testing.T) {

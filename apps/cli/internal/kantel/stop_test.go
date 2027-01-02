@@ -60,7 +60,11 @@ func TestAKeyThatCantReadGetsWhatItsCallWasAnswered(t *testing.T) {
 			}
 			r := run(t, []string{verb, "sbx_test1"}, opts{routes: at})
 			eq(t, "exit", r.Code, 0)
-			eq(t, "says", r.Stdout, "sbx_test1 (brisk-otter) "+state+"\n")
+			says := "sbx_test1 (brisk-otter) " + state
+			if state == "starting" {
+				says += ", auto-stop 1h after it starts"
+			}
+			eq(t, "says", r.Stdout, says+"\n")
 			r = run(t, []string{verb, "sbx_test1", "--json"}, opts{routes: at})
 			contains(t, "json", r.Stdout, `"state": "`+state+`"`)
 		})
@@ -90,7 +94,7 @@ func TestStartAndResumeWaitForAnothersStart(t *testing.T) {
 			r := run(t, []string{verb, "sbx_test1"}, opts{routes: at})
 			eq(t, "says", r.Stdout, "sbx_test1 (brisk-otter) running\n")
 			r = run(t, []string{verb, "sbx_test1", "--no-wait"}, opts{routes: at})
-			eq(t, "without waiting", r.Stdout, "sbx_test1 (brisk-otter) starting\n")
+			eq(t, "without waiting", r.Stdout, "sbx_test1 (brisk-otter) starting, auto-stop 1h after it starts\n")
 		})
 	}
 }
