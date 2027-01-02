@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -43,6 +44,9 @@ func (m *Manager) templateDir(ctx context.Context) (string, error) {
 func (m *Manager) buildTemplate(ctx context.Context, dir, fingerprint string) error {
 	start := time.Now()
 	building := dir + ".building"
+	if m.ending.Has(filepath.Join(building, "vm")) {
+		return errors.New("the VM of an earlier template was killed and hasn't gone yet")
+	}
 	_ = os.RemoveAll(building)
 	_ = os.RemoveAll(dir)
 	vm := filepath.Join(building, "vm")
@@ -55,7 +59,7 @@ func (m *Manager) buildTemplate(ctx context.Context, dir, fingerprint string) er
 	if err := newDisk(filepath.Join(vm, fc.DiskFile), 1); err != nil {
 		return err
 	}
-	machine, err := fc.Launch(ctx, fc.LaunchConfig{Binary: m.cfg.Firecracker, Dir: vm, Confine: m.cfg.Confine, Images: []string{m.cfg.Kernel}})
+	machine, err := fc.Launch(ctx, fc.LaunchConfig{Binary: m.cfg.Firecracker, Dir: vm, Confine: m.cfg.Confine, Ending: m.ending, Images: []string{m.cfg.Kernel}})
 	if err != nil {
 		return err
 	}
@@ -215,7 +219,7 @@ func (m *Manager) startVM(ctx context.Context, r *runtime) error {
 	go m.serveStore(r, store)
 	go m.serveEgress(r, egressL)
 	state, mem := filepath.Join(tpl, "state"), filepath.Join(tpl, "mem")
-	machine, err := fc.Launch(ctx, fc.LaunchConfig{Binary: m.cfg.Firecracker, Dir: vm, Confine: m.cfg.Confine, Snapshot: []string{state, mem}})
+	machine, err := fc.Launch(ctx, fc.LaunchConfig{Binary: m.cfg.Firecracker, Dir: vm, Confine: m.cfg.Confine, Ending: m.ending, Snapshot: []string{state, mem}})
 	if err != nil {
 		return err
 	}

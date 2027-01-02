@@ -56,6 +56,9 @@ func (m *Manager) admit(size proto.Size, what string, vm memplan.VM) error {
 // one of its ID whose record it couldn't read (Unread): a create is made over what is in its directory, and one that
 // fails removes it.
 func (m *Manager) register(s *sandbox, size proto.Size) error {
+	if err := m.stillEnding(s.vmDir()); err != nil {
+		return err
+	}
 	if err := m.Unread(s.meta.ID); err != nil {
 		return err
 	}
@@ -147,8 +150,16 @@ func (m *Manager) holdResume(s *sandbox, size proto.Size) (release func(), err e
 	}, nil
 }
 
+// stillEnding refuses what would be made in the VM directory vm while the VM that ran there, killed, hasn't gone.
+func (m *Manager) stillEnding(vm string) error {
+	if !m.ending.Has(vm) {
+		return nil
+	}
+	return &proto.Error{Code: proto.ErrUnavailable, Message: "the VM that ran there before was killed and hasn't gone yet; kantel-host's log names it, and keeps trying"}
+}
+
 // heldLocked is what the tier's machines hold against its budget: the memory of the sandboxes starting, resuming or
-// running and of the template builds; and the disk of the work under way, whose files are still being written: the
+// running, of the VMs killed that haven't gone, and of the template builds; and the disk of the work under way, whose files are still being written: the
 // creates starting, the resumes and the builds. Called with m.mu held.
 func (m *Manager) heldLocked() (memoryMiB, diskGiB int64) {
 	memoryMiB = m.sandboxMemoryLocked()
@@ -174,8 +185,11 @@ func (m *Manager) heldLocked() (memoryMiB, diskGiB int64) {
 	return memoryMiB, diskGiB
 }
 
-// sandboxMemoryLocked is the memory of the sandboxes starting, resuming or running. Called with m.mu held.
+// sandboxMemoryLocked is the memory of the sandboxes starting, resuming or running, and of the VMs killed that haven't gone.
+// One of those whose sandbox or build still waits for it is counted twice until it has: too much, for a while, and never
+// too little. Called with m.mu held.
 func (m *Manager) sandboxMemoryLocked() (memoryMiB int64) {
+	memoryMiB = m.ending.MemoryMiB()
 	for _, resume := range m.held.resuming {
 		memoryMiB += int64(resume.MemoryMiB)
 	}
@@ -218,7 +232,7 @@ func (m *Manager) TemplateBuilds() (ids []string, memoryMiB, diskGiB int64) {
 	return ids, memoryMiB, diskGiB
 }
 
-// Usage is the memory the tier's running sandboxes were given, and how many run and are stopped.
+// Usage is the memory the tier's running sandboxes were given, with what VMs killed that haven't gone still have, and how many run and are stopped.
 func (m *Manager) Usage() (memoryMiB int64, running int, stopped int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

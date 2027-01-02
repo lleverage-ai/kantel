@@ -91,7 +91,8 @@ func NewConfiner(ctx context.Context, binary, trial, spool, groups string) (*Con
 			return nil, err
 		}
 	}
-	KillLeftover(trial)
+	// One that hasn't gone is left: it has no VM, so next to no memory.
+	_ = KillLeftover(trial)
 	_ = os.RemoveAll(trial)
 	if err := os.MkdirAll(trial, 0o700); err != nil {
 		return nil, err

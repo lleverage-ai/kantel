@@ -120,6 +120,8 @@ type Manager struct {
 	noReseed sync.Once
 	// native is what the native runtime alone keeps (native.go).
 	native nativeState
+	// ending are the runtimes' VMs killed whose processes haven't gone, whose memory is still theirs (Usage).
+	ending *fc.Ending
 }
 
 func New(cfg Config) (*Manager, error) {
@@ -150,11 +152,13 @@ func New(cfg Config) (*Manager, error) {
 			return nil, err
 		}
 	}
-	for _, dir := range []string{"runtimes", makingDir} {
-		entries, _ := os.ReadDir(filepath.Join(root, dir))
-		for _, e := range entries {
-			_ = os.RemoveAll(filepath.Join(root, dir, e.Name()))
-		}
+	made, _ := os.ReadDir(filepath.Join(root, makingDir))
+	for _, e := range made {
+		_ = os.RemoveAll(filepath.Join(root, makingDir, e.Name()))
+	}
+	ending := fc.NewEnding(cfg.Log.With("tier", Tier))
+	if err := endRuntimes(root, ending); err != nil {
+		return nil, err
 	}
 	removeUnrecorded(root, cfg.Log)
 	if cfg.Runtime == "native" {
@@ -162,7 +166,7 @@ func New(cfg Config) (*Manager, error) {
 			return nil, err
 		}
 	}
-	m := &Manager{cfg: cfg, log: cfg.Log.With("tier", Tier), sandboxes: map[string]*sandbox{}, runtimes: map[string]*runtime{}, stopReap: make(chan struct{}), largeDeletes: make(chan struct{}, 1), prepared: make(chan struct{})}
+	m := &Manager{cfg: cfg, log: cfg.Log.With("tier", Tier), sandboxes: map[string]*sandbox{}, runtimes: map[string]*runtime{}, stopReap: make(chan struct{}), largeDeletes: make(chan struct{}, 1), prepared: make(chan struct{}), ending: ending}
 	m.loadRuntimeInfo()
 	// One it can't list isn't one with no sandboxes.
 	sbs, err := os.ReadDir(filepath.Join(root, "sandboxes"))
@@ -186,6 +190,30 @@ func New(cfg Config) (*Manager, error) {
 	go m.reap()
 	go m.collect()
 	return m, nil
+}
+
+// endRuntimes ends the VMs an earlier run of the host left running, as one that didn't stop in order does, all at once, and
+// removes the directory of each once it has gone: an account's next command starts another.
+func endRuntimes(root string, ending *fc.Ending) error {
+	vms, err := fc.ReadProcesses(root)
+	if err != nil {
+		return err
+	}
+	var all sync.WaitGroup
+	defer all.Wait()
+	for _, l := range vms.Strays() {
+		all.Go(func() { ending.End(l.Dir, []fc.Left{l}, func() {}) })
+	}
+	dirs := []string{filepath.Join(root, "template.building")}
+	entries, _ := os.ReadDir(filepath.Join(root, "runtimes"))
+	for _, e := range entries {
+		dirs = append(dirs, filepath.Join(root, "runtimes", e.Name()))
+	}
+	for _, dir := range dirs {
+		vm := filepath.Join(dir, "vm")
+		all.Go(func() { ending.End(vm, vms.In(vm), func() { _ = os.RemoveAll(dir) }) })
+	}
+	return nil
 }
 
 // makingDir is the directory of the tier's root for blobs and snapshots that aren't whole yet, moved to their places once
