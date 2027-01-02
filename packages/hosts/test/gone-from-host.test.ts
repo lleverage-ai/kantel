@@ -6,12 +6,13 @@ import {
 	createComputeApi,
 	createMemoryStore,
 	GONE_FROM_HOST_REASON,
+	HOST_REVOKED_REASON,
 	hostExitReason,
 	joinTokenSpender,
 } from "@kantel/compute";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
-import { HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
+import { HOST_FEATURES, HostMethods, type HostSandbox } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
@@ -105,6 +106,8 @@ async function setup() {
 			heartbeat: { capacity: { freeMemoryMiB: 20_000, freeDiskGiB: 400, running: 0, stopped: 0, load1: 0.1 } },
 		});
 	return {
+		service,
+		hostId,
 		api,
 		root,
 		host,
@@ -244,5 +247,95 @@ describe("a sandbox its host no longer has", () => {
 		await connectsWith(exited);
 		await api.service.idle();
 		expect((await now()).reason).toBe(hostExitReason("the VM exited"));
+	});
+
+	it("can only be deleted once its host is revoked, whatever is tried with it", async () => {
+		const { root, hostId, connectsWith, id, now } = await setup();
+		await connectsWith();
+		await root.revokeHost(hostId);
+		const revoked = { state: "error", reason: HOST_REVOKED_REASON, nextStep: "delete" };
+		expect(await now()).toMatchObject(revoked);
+		for (const attempt of [root.stopSandbox, root.resumeSandbox, root.startSandbox, root.stopSandbox]) {
+			await attempt(id, { wait: true }).catch(() => undefined);
+			expect(await now()).toMatchObject(revoked);
+		}
+	});
+
+	it("is sent nothing for it by a caller that names the host itself, but is asked whether it has it", async () => {
+		const { service, hostId, host, failing, connectsWith, id, held } = await setup();
+		const { call } = service.sandboxes;
+		failing.writes = 1;
+		await connectsWith();
+		const before = host.calls.length;
+		for (const method of [HostMethods.exec, HostMethods.fileWrite, HostMethods.env]) {
+			await expect(call(id, method, { env: ENV }, { hostId })).rejects.toThrow("no longer has it");
+		}
+		await call(id, HostMethods.get, {}, { hostId }).catch(() => undefined);
+		expect(host.calls.slice(before).map(({ method }) => method)).toEqual([HostMethods.get]);
+
+		await connectsWith(held);
+		await call(id, HostMethods.env, { env: ENV }, { hostId });
+		expect(JSON.stringify(host.calls.at(-1))).toContain(ENV.TOKEN);
+	});
+
+	it("is sent nothing for it by a call that waited for the host to be back, and that is sent where it has it", async () => {
+		const { service, hostId, host, connectsWith, id, held } = await setup();
+		const { call } = service.sandboxes;
+		for (const options of [{}, { hostId }]) {
+			await connectsWith(held);
+			for (const back of [[held], []]) {
+				service.hub.disconnect(hostId, 1001, "gone");
+				const before = host.calls.length;
+				const waiting = call(id, HostMethods.env, { env: ENV }, options).then(
+					() => "sent",
+					(error: Error) => error.message,
+				);
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				await connectsWith(...back);
+				expect(await waiting).toBe(back.length === 0 ? "The sandbox's host no longer has it" : "sent");
+				expect(JSON.stringify(host.calls.slice(before)).includes(ENV.TOKEN)).toBe(back.length > 0);
+			}
+		}
+	});
+
+	it("isn't sent again what its link lost, once the host is back without it", async () => {
+		const { service, hostId, host, connectsWith, id } = await setup();
+		host.hold = (method) => (method === HostMethods.env ? new Promise<void>(() => undefined) : undefined);
+		const sent = () => host.calls.filter(({ method }) => method === HostMethods.env).length;
+		const lost = service.sandboxes.call(id, HostMethods.env, { env: ENV }).then(
+			() => "sent",
+			() => "failed",
+		);
+		await vi.waitFor(() => expect(sent()).toBe(1));
+		service.hub.disconnect(hostId, 1001, "gone");
+		await connectsWith();
+		expect(await lost).toBe("failed");
+		expect(sent()).toBe(1);
+	});
+
+	it("is said again by the later of two hellos, though the earlier one's report fails after it", async () => {
+		const { api, connectsWith, beats, now } = await setup();
+		const real = api.service.reportGone;
+		const said: ((error?: Error) => void)[] = [];
+		const reports = vi.spyOn(api.service, "reportGone").mockImplementation(
+			() =>
+				new Promise((resolve, reject) => {
+					said.push((error) => (error === undefined ? resolve() : reject(error)));
+				}),
+		);
+		const away = new Error("the store is away");
+		const earlier = connectsWith();
+		await vi.waitFor(() => expect(said).toHaveLength(1));
+		const later = connectsWith();
+		await vi.waitFor(() => expect(said).toHaveLength(2));
+		said[1]?.(away);
+		await later;
+		said[0]?.(away);
+		await earlier;
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		reports.mockImplementation(real);
+		expect((await now()).state).toBe("running");
+		beats();
+		await vi.waitFor(async () => expect(await now()).toMatchObject({ state: "error", reason: GONE_FROM_HOST_REASON }));
 	});
 });

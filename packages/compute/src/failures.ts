@@ -46,10 +46,10 @@ export function createFailures(options: FailuresOptions): Failures {
 		/** What else the move to `error` writes, from the sandbox as it is then. */
 		also?: (current: StoredSandbox) => Partial<StoredSandbox>,
 	): Promise<StoredSandbox | undefined> {
-		// Whatever a stop of one on a revoked host failed with, its host is revoked still.
 		const whyOf = ({ errorCause }: StoredSandbox): Pick<StoredSandbox, "errorCause" | "reason"> => {
-			if (isGoneFromHost(error)) return inErrorFor("gone_from_host");
-			return errorCause === "host_revoked" ? inErrorFor(errorCause) : { reason: messageOf(error) };
+			// Whatever a stop of one on a revoked host failed with, its host is revoked still.
+			if (errorCause === "host_revoked") return inErrorFor(errorCause);
+			return isGoneFromHost(error) ? inErrorFor("gone_from_host") : { reason: messageOf(error) };
 		};
 		const placementReason = placementReasonOf(error);
 		const result = await transition(

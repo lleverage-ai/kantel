@@ -83,6 +83,9 @@ export interface SandboxReports {
 	eventsApplied(sandboxId: string): Promise<void> | undefined;
 }
 
+/** What the compute plane is to be told of a host's sandboxes, by sandbox. */
+type Words = Map<string, () => Promise<unknown>>;
+
 export function createSandboxReports(options: SandboxReportsOptions): SandboxReports {
 	const {
 		store,
@@ -210,21 +213,19 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 	/**
 	 * What each host's last hello said of a sandbox there that the compute plane has still to take, by sandbox: that the
 	 * host hasn't it, or has it again. It is kept here alone, as it is the hello's: should this gateway go, or the host
-	 * connect elsewhere, the host says hello again.
+	 * connect elsewhere, the host says hello again. Each hello has a map of its own, which alone its words go back into: one
+	 * that fails once a later hello has come is said no more.
 	 */
-	const unsaid = new Map<string, Map<string, () => Promise<unknown>>>();
-	/** Says each, and answers those that failed, to be said again on the host's next heartbeat. */
-	const sayOf = async (hostId: string, words: Map<string, () => Promise<unknown>>): Promise<typeof words> => {
-		const failed: typeof words = new Map();
-		await eachOf([...words], async ([sandboxId, say]) => {
+	const unsaid = new Map<string, Words>();
+	/** Says each of `words`, leaving those that fail in `left`, to be said again on the host's next heartbeat. */
+	const sayOf = (hostId: string, words: Words, left: Words): Promise<void> =>
+		eachOf([...words], async ([sandboxId, say]) => {
 			await say().catch((error: unknown) => {
-				failed.set(sandboxId, say);
+				left.set(sandboxId, say);
 				const why = error instanceof Error ? error.message : String(error);
 				log(`[hosts] couldn't report whether host ${hostId} has sandbox ${sandboxId}, to be tried again: ${why}`);
 			});
 		});
-		return failed;
-	};
 
 	return {
 		ask,
@@ -237,7 +238,9 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			const watchesHealth = facts.features?.includes(HOST_FEATURES.guestHealth) === true;
 			const exits: { sandboxId: string; error: string; healthAt?: number }[] = [];
 			// Whether it has a sandbox, where it hasn't, or hadn't: what the compute plane is to be told.
-			const words = new Map<string, () => Promise<unknown>>();
+			const words: Words = new Map();
+			const left: Words = new Map();
+			unsaid.set(hostId, left);
 			/** Whether that is the host's last word on `placement` yet: its connection's, and what is recorded of it there. */
 			const stands = (placement: PlacementRecord, gone: boolean) => async () => {
 				if (!(await heldStill())) return false;
@@ -326,9 +329,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 					log(`[hosts] couldn't report sandbox ${exit.sandboxId}'s exit on host ${hostId}: ${why}`);
 				});
 			});
-			const failed = await sayOf(hostId, words);
-			if (failed.size > 0) unsaid.set(hostId, failed);
-			else unsaid.delete(hostId);
+			await sayOf(hostId, words, left);
 			if (starting.length > 0) startingOn.set(hostId, starting);
 			else startingOn.delete(hostId);
 			if (strays.length > 0) straysOn.set(hostId, strays);
@@ -410,16 +411,12 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			report(work);
 		},
 		onHeartbeat(hostId) {
-			const words = unsaid.get(hostId);
-			if (words === undefined) return;
-			// None is left while they are said, so two heartbeats never say the same one at once. Those of a later hello are
-			// left as they are: it has said it all over.
-			unsaid.delete(hostId);
-			report(
-				sayOf(hostId, words).then((failed) => {
-					if (failed.size > 0 && !unsaid.has(hostId)) unsaid.set(hostId, failed);
-				}),
-			);
+			const left = unsaid.get(hostId);
+			if (left === undefined || left.size === 0) return;
+			// None is left while they are said, so two heartbeats never say the same one at once.
+			const words = new Map(left);
+			left.clear();
+			report(sayOf(hostId, words, left));
 		},
 		onWelcomed(hostId) {
 			const starting = startingOn.get(hostId) ?? [];
