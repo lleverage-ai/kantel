@@ -263,12 +263,10 @@ describe.each(STORES)("a clone that waits for its sandbox's rules, %s", timeout,
 	});
 
 	it.each([
-		["is detached as the first of several is made", async (at: { detach: () => Promise<unknown> }) => at.detach()],
-		[
-			"is another gateway's by then, this one's claim having run out",
-			async (at: { take: () => Promise<unknown> }) => at.take(),
-		],
-	] as const)("is made no further once it %s", async (_what, lose) => {
+		["is detached as the first of several is made", "detach", CLONE_TIMEOUT_MS],
+		["is detached as the first of several is made, in no time", "detach", 0],
+		["is another gateway's by then, this one's claim having run out", "take", CLONE_TIMEOUT_MS],
+	] as const)("is made no further once it %s", async (_what, lose, took) => {
 		const { clock, store, first, attach, clones, id } = await setup(open, ["one", "two", "three"]);
 		const environmentId = (await first.tom.listEnvironments()).items[0]?.id ?? "";
 		const detach = () => first.tom.detachSandboxEnvironment(id, environmentId);
@@ -282,8 +280,8 @@ describe.each(STORES)("a clone that waits for its sandbox's rules, %s", timeout,
 				),
 			}));
 		first.host.clone = async () => {
-			clock.at += CLONE_TIMEOUT_MS;
-			await lose({ detach, take });
+			clock.at += took;
+			await { detach, take }[lose]();
 			return CLONED;
 		};
 		await attach();
@@ -376,6 +374,61 @@ describe.each(STORES)("files given to a running sandbox, %s", timeout, (_name, o
 		expect(await said()).toBe("done");
 		expect((await other.tom.readFile(id, { path: ".npmrc" })).content).toBe("registry=code\n");
 		first.host.write = async () => undefined;
+	});
+
+	it.each(["detached", "deleted"] as const)(
+		"are written no further once their environment is %s by another gateway",
+		async (how) => {
+			const { first, attach, gateway, id, pending } = await setup(open, []);
+			const environmentId = (await first.tom.listEnvironments()).items[0]?.id ?? "";
+			for (const path of [".one", ".two"]) await first.tom.setEnvironmentFile(environmentId, { path, content: path });
+			const other = gateway();
+			const writes: string[] = [];
+			first.host.wrote = async () => {
+				writes.push("written");
+				if (how === "detached") await other.tom.detachSandboxEnvironment(id, environmentId);
+				else await other.tom.deleteEnvironment(environmentId);
+				await other.api.service.idle();
+			};
+			await attach();
+			await first.api.service.idle();
+			expect(writes).toHaveLength(1);
+			expect(await pending()).toEqual([]);
+			await other.sweep();
+			await expect(other.tom.readFile(id, { path: ".two" })).rejects.toMatchObject({ code: "not_found" });
+		},
+	);
+
+	it("that a move gave it are another environment's again once the one moved is detached part way", async () => {
+		const { clock, first, attach, gateway, id, pending } = await setup(open, []);
+		const code = (await first.tom.listEnvironments()).items[0]?.id ?? "";
+		const over = (await first.tom.createEnvironment({ name: "over" })).id;
+		for (const path of [".one", ".two"]) {
+			await first.tom.setEnvironmentFile(code, { path, content: "code's" });
+			await first.tom.setEnvironmentFile(over, { path, content: "over's" });
+		}
+		await attach();
+		await first.tom.attachSandboxEnvironment(id, { environment: "over" });
+		await first.api.service.idle();
+		const other = gateway();
+		let detached = false;
+		first.host.wrote = async () => {
+			if (detached) return;
+			detached = true;
+			await other.tom.detachSandboxEnvironment(id, code);
+		};
+		// Now the last, so its files win.
+		await attach();
+		await first.api.service.idle();
+		const read = async (path: string) => (await other.tom.readFile(id, { path })).content;
+		expect([detached, await read(".one"), await read(".two")]).toEqual([true, "code's", "over's"]);
+		expect(await pending()).toEqual(["paths"]);
+		await other.tom.writeFile(id, { path: ".two", content: "changed since" });
+		clock.at += SET_UP_LEASE_MS;
+		await other.sweep();
+		// Written once more, as whoever wins it now, and the one the detach found written is left.
+		expect([await read(".one"), await read(".two")]).toEqual(["code's", "over's"]);
+		expect(await pending()).toEqual([]);
 	});
 
 	it("are still found where a sweep read their sandbox as a stop that was undone was under way", async () => {

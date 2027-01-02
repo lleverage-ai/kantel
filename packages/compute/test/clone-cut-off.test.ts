@@ -127,13 +127,20 @@ describe("the command that clones", () => {
 		git("add", ".");
 		git("commit", "-q", "-m", "First");
 		const path = join(dir, "it's here");
-		const run = (piece = "pw_ours") =>
-			execFileSync(
-				"/bin/sh",
-				["-c", cloneCommand({ url: `file://${source}`, path }, { credential: [], piece, attempt: 7 })],
-				{ stdio: "pipe" },
-			);
-		return { dir, path, run };
+		const command = (piece: string) =>
+			cloneCommand({ url: `file://${source}`, path }, { credential: [], piece, attempt: 7 });
+		const run = (piece = "pw_ours") => execFileSync("/bin/sh", ["-c", command(piece)], { stdio: "pipe" });
+		/** `run`, with `script` run just before or just after the command `of` its shell's, such as the clone's `git`. */
+		const runWith = (of: "git" | "mv", script: string) => {
+			const real = execFileSync("/bin/sh", ["-c", `command -v ${of}`], { encoding: "utf8" }).trim();
+			const steps = of === "git" ? [`${real} "$@" || exit`, script] : [script, `exec ${real} "$@"`];
+			const bin = join(dir, "bin");
+			mkdirSync(bin);
+			writeFileSync(join(bin, of), ["#!/bin/sh", ...steps].join("\n"), { mode: 0o755 });
+			const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AT: path };
+			return execFileSync("/bin/sh", ["-c", command("pw_ours")], { stdio: "pipe", env });
+		};
+		return { dir, path, run, runWith };
 	}
 
 	it("clears away what one of its piece cut off with its machine left, and nothing else beside its path", () => {
@@ -173,5 +180,20 @@ describe("the command that clones", () => {
 		writeFileSync(join(full.path, "mine"), "mine\n");
 		expect(() => full.run()).toThrow(/already exists and is not an empty directory/);
 		expect(readdirSync(full.path)).toEqual(["mine"]);
+	});
+
+	// Before the command looks at its path again, and after.
+	it.each(["git", "mv"] as const)("leaves what is made at its path as it clones, and says so, by its %s", (of) => {
+		const { dir, path, runWith } = repository();
+		expect(() => runWith(of, 'mkdir "$AT"; echo mine >"$AT/mine"')).toThrow(/was made by something else/);
+		expect(readdirSync(path)).toEqual(["mine"]);
+		expect(readdirSync(dir).sort()).toEqual(["bin", "it's here", "source"]);
+	});
+
+	it.each(["git", "mv"] as const)("is done where another attempt of its piece was first, by its %s", (of) => {
+		const { dir, path, runWith } = repository();
+		runWith(of, 'mkdir -p "$AT/.git"; touch "$AT/.git/kantel-pw_ours" "$AT/first"');
+		expect(readdirSync(path).sort()).toEqual([".git", "first"]);
+		expect(readdirSync(dir).sort()).toEqual(["bin", "it's here", "source"]);
 	});
 });
