@@ -69,7 +69,8 @@ const logDropped = createFailureLog();
 
 /**
  * For a `catch` that goes on without what failed: logs it, with `about`, the ID of what it was on (one of ours, never
- * text a host or a caller sent), and answers undefined. A `conflict` or `not_found` isn't logged: the record moved on or went meanwhile, which is no failure.
+ * text a host or a caller sent), and answers undefined. A `conflict` or `not_found` isn't logged: the record moved on
+ * or went meanwhile, which is no failure.
  */
 export const loggedAs =
 	(what: string, about?: string) =>

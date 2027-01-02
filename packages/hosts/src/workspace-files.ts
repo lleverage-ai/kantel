@@ -2,7 +2,7 @@
  * An isolate's `/workspace` copied into a microVM on another host, by way of the control plane: listed, read, and
  * extracted there as one tar, its links made to point at the same files.
  */
-// biome-ignore lint/correctness/noNodejsModules: node:crypto hashes a tar as it goes, which Web Crypto can't; Node, Bun and Cloudflare Workers with nodejs_compat have it.
+// biome-ignore lint/correctness/noNodejsModules: Web Crypto can't hash a tar as it goes.
 import { createHash } from "node:crypto";
 import { TAR_END_BYTES, tarFileBytes, tarHead, UPGRADE_WORKSPACE } from "@kantel/compute";
 import { base64ToBytes, bytesToBase64, isKantelError, KantelError } from "@kantel/contracts";
@@ -335,7 +335,8 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions): WorkspaceF
 
 	/**
 	 * An isolate's `/workspace` as an upgrade to another host moves it, listed while it is held still (each directory in
-	 * one call, `UPGRADE_LISTS` at once, kept in the order they were found): refused here, before a microVM is made or a file read, when its listing is past `UPGRADE_MOVE_LIMITS`.
+	 * one call, `UPGRADE_LISTS` at once, kept in the order they were found): refused here, before a microVM is made or
+	 * a file read, when its listing is past `UPGRADE_MOVE_LIMITS`.
 	 */
 	const listWorkspace = async (sandboxId: string, fromHost: string): Promise<WorkspaceEntry[]> => {
 		const entries: WorkspaceEntry[] = [];

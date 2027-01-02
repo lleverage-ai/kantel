@@ -4,7 +4,7 @@ import { isIndexStatement, migratePostgresIndexes } from "@kantel/sql/postgres-i
 import { hostReleasesSchema } from "../releases.ts";
 import { BOOKING_STATES_SQL } from "./sql.ts";
 
-/** The registry's tables and indexes, for SQLite and Postgres alike. */
+/** The statements that make the registry's tables and indexes, on SQLite or on Postgres. */
 export function hostsSchema(dialect: SqlDriver["dialect"]): string[] {
 	const pg = dialect === "postgres";
 	const real = pg ? "DOUBLE PRECISION" : "REAL";
@@ -33,30 +33,34 @@ export function hostsSchema(dialect: SqlDriver["dialect"]): string[] {
 			data TEXT NOT NULL
 		)`,
 		"CREATE INDEX IF NOT EXISTS compute_placements_host ON compute_placements (host_id, created_at)",
-		// Partial indexes for `placementSummaries` and `placeWithinVcpus`: stopped and paused microVMs stay in
-		// `compute_placements` for disk accounting, so a create reads only live microVMs and isolates with an owner.
-		// SQLite includes the predicate expressions and `vcpus`/`owner` so both reads stay covering index scans.
+		// Two partial indexes, for `placementSummaries` and for a microVM's admission under a vCPU cap
+		// (`placeWithinVcpus`). A stopped or paused microVM keeps its placement, as its disk is still on the host, so a
+		// create that read a host's every placement would read many that book nothing. By these indexes it reads only
+		// live microVMs, and isolates with an owner. On SQLite each index also holds the fields those reads need, so
+		// that they never go to the table.
 		pg
 			? `CREATE INDEX IF NOT EXISTS compute_placements_live_microvms ON compute_placements (host_id, sandbox_id) WHERE (data::jsonb ->> 'tier') = 'microvm' AND (data::jsonb ->> 'state') IN (${BOOKING_STATES_SQL})`
 			: `CREATE INDEX IF NOT EXISTS compute_placements_live_microvms ON compute_placements (host_id, json_extract(data, '$.tier'), json_extract(data, '$.state'), sandbox_id, json_extract(data, '$.vcpus')) WHERE json_extract(data, '$.tier') = 'microvm' AND json_extract(data, '$.state') IN (${BOOKING_STATES_SQL})`,
 		pg
 			? "CREATE INDEX IF NOT EXISTS compute_placements_isolate_owners ON compute_placements (host_id) WHERE (data::jsonb ->> 'tier') = 'isolate' AND (data::jsonb ->> 'owner') IS NOT NULL"
 			: "CREATE INDEX IF NOT EXISTS compute_placements_isolate_owners ON compute_placements (host_id, json_extract(data, '$.tier'), json_extract(data, '$.owner')) WHERE json_extract(data, '$.tier') = 'isolate' AND json_extract(data, '$.owner') IS NOT NULL",
-		// Partial indexes for `occupying(hostId)` and `fencedOn(hostId)`: almost no placements are mid-upgrade, mid-move,
-		// awaiting cleanup, or fenced, so each stays tiny and avoids scanning `compute_placements`.
+		// Four partial indexes, for `occupying` and `fencedOn`. Almost no placement is in an upgrade or a move, owes a
+		// cleanup or is fenced, so each index stays tiny. Without them, both reads would scan the whole of
+		// `compute_placements`.
 		`CREATE INDEX IF NOT EXISTS compute_placements_upgrade_target ON compute_placements (${upgradeTarget}) WHERE ${upgradeTarget} IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS compute_placements_move_target ON compute_placements (${moveTarget}) WHERE ${moveTarget} IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS compute_placements_cleanup_host ON compute_placements (${cleanupHost}) WHERE ${cleanupHost} IS NOT NULL`,
 		`CREATE INDEX IF NOT EXISTS compute_placements_fenced_host ON compute_placements (host_id, created_at) WHERE ${fencedField} IS NOT NULL`,
-		// When the latest kantel-host release was last checked, for every replica (`createSqlHostReleasesStore`).
+		// When the latest kantel-host release was last checked for, shared by every replica
+		// (`createSqlHostReleasesStore`).
 		...hostReleasesSchema(dialect),
 	];
 }
 
 /**
- * Creates the registry's tables and indexes if they are missing. On Postgres the tables are made in one batch under a
- * lock, then the indexes without locking out writes, one gateway at a time (`migratePostgresIndexes`, which says what it
- * asks of `driver`).
+ * Creates the registry's tables and indexes where they are missing. On Postgres the tables are made in one batch under
+ * a lock, as several gateways may start at once. The indexes are made after that, one gateway at a time and without
+ * locking out writes, since the tables may be in use (`migratePostgresIndexes`, which says what it needs of `driver`).
  */
 export async function migrateHosts(driver: SqlDriver): Promise<void> {
 	const statements = hostsSchema(driver.dialect);

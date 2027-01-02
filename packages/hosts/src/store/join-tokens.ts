@@ -1,6 +1,7 @@
 /** The one-time tokens hosts join with, in memory here and in SQL in `join-tokens-sql.ts`. */
 import { copy } from "./memory.ts";
 
+/** A token that lets one host join, as the registry keeps it. */
 export interface JoinTokenRecord {
 	readonly id: string;
 	/** The token's SHA-256, hex. */
@@ -17,8 +18,9 @@ export interface JoinTokenRecord {
 export interface JoinTokensStore {
 	insertJoinToken(token: JoinTokenRecord): Promise<void>;
 	/**
-	 * Spends a token, once: resolves it when it was unspent and unexpired at `now`, marking it used by `hostId`, and
-	 * undefined otherwise.
+	 * Spends a token, which works once, so that two hosts racing with the same one can't both join. Resolves to the
+	 * token, marked as used by `hostId`. Resolves to undefined where there is no such token, or it was spent already or
+	 * had expired by `now`.
 	 */
 	spendJoinToken(hash: string, hostId: string, now: number): Promise<JoinTokenRecord | undefined>;
 }

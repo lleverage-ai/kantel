@@ -82,8 +82,8 @@ export const maySpareNewest = (
 ): boolean => sandbox.latestSnapshotId === snapshotId && !NEEDS_NEWEST.includes(sandbox.state);
 
 /**
- * Whether a snapshot of `sandbox` (as read after it was) is its newest, to be moved back before the snapshot is deleted. Refused, `conflict`, while the sandbox resumes from it, or is stopping and about to
- * name it.
+ * Whether a snapshot of `sandbox` (as read after it was) is its newest, to be moved back before the snapshot is
+ * deleted. Refused, `conflict`, while the sandbox resumes from it, or is stopping and about to name it.
  */
 export function newestMovesBack(
 	snapshot: Pick<StoredSnapshot, "id" | "kind">,

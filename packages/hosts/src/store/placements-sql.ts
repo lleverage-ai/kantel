@@ -5,7 +5,10 @@ import { type HostFlag, hostIsntSql } from "./hosts-sql.ts";
 import { byHost, occupies, type PlacementRecord, type PlacementsStore, sameRecord } from "./placements.ts";
 import { BOOKING_STATES_SQL, compareAndSet, parse, RETRY, SELECT_HOST } from "./sql.ts";
 
-/** Maximum bound values in a generated `IN (...)` list: stays safely below Cloudflare SQLite/D1's 100-parameter cap. */
+/**
+ * The most values bound in one generated `IN (...)` list. Cloudflare's SQLite, D1's included, takes no more than 100
+ * parameters in a statement.
+ */
 const SQL_IN_CHUNK = 80;
 
 const SELECT_PLACEMENT = "SELECT data FROM compute_placements WHERE sandbox_id = ?";
@@ -21,7 +24,10 @@ export function sqlPlacements(driver: SqlDriver): PlacementsStore {
 	};
 	const admission =
 		driver.dialect === "postgres" ? "(data::jsonb ->> 'admission')" : "json_extract(data, '$.admission')";
-	/** What an admission does where its sandbox is placed already: writes over `over` as it was read, or nothing. */
+	/**
+	 * What an admission does where its sandbox is placed already: it writes over `over`, as long as that is still as it
+	 * was read, and otherwise writes nothing.
+	 */
 	const overOnly = (over: PlacementRecord | undefined) =>
 		over === undefined
 			? { sql: "ON CONFLICT (sandbox_id) DO NOTHING", params: [] }
@@ -35,10 +41,12 @@ export function sqlPlacements(driver: SqlDriver): PlacementsStore {
 	const pg = driver.dialect === "postgres";
 	const fenced = pg ? "(data::jsonb -> 'fenced')" : "json_extract(data, '$.fenced')";
 	/**
-	 * What has a placement's write made only while `on` is its host's last connection: `first` goes before the statement,
-	 * and `and` ends its conditions. On Postgres the host's row is locked against a hello writing it (`FOR SHARE`, so two
-	 * reports don't wait for each other), and read as it then is: a hello's write waits for this one, and the placements it
-	 * reads after have it. SQLite (D1 too) has one writer at a time.
+	 * The SQL that makes a placement's write land only while `on` is its host's last connection. `first` goes before
+	 * the statement, and `and` at the end of its conditions.
+	 *
+	 * On Postgres the host's row is locked (`FOR SHARE`, so that two reports don't wait for each other). A hello that
+	 * is already writing the row is waited for, and the row is read as the hello left it. A later hello waits for this
+	 * write, and then finds it in the placements it reads. SQLite (D1 too) has one writer at a time, and needs no lock.
 	 */
 	const whileLast = (on: SaidOn | undefined) => {
 		if (on === undefined) return { first: { sql: "", params: [] }, and: { sql: "", params: [] } };
@@ -54,18 +62,25 @@ export function sqlPlacements(driver: SqlDriver): PlacementsStore {
 			},
 		};
 	};
-	/** Whether `on` is its host's last connection: why a write of `whileLast` didn't land, or not. */
+	/**
+	 * Whether `on` is its host's last connection. It tells a write of `whileLast` that didn't land because of its
+	 * connection from one that lost to another write, and is asked too where there is nothing to write.
+	 */
 	const isLast = async (on: SaidOn | undefined): Promise<boolean> => {
 		if (on === undefined) return true;
 		const [row] = await driver.query("SELECT data FROM compute_hosts WHERE id = ?", [on.hostId]);
 		return row !== undefined && parse<HostRecord>(row).connection === on.connection;
 	};
 	/**
-	 * A capped microVM's admission (`placeOnTakingHost` with `maxVcpus`): the placement is inserted only while its host
-	 * admits it and the vCPUs its live microVMs book (`bookedOn`, but its own ID's), with its own, are at most `maxVcpus`,
-	 * or it has none booked. On Postgres the host's row is locked first, in the same transaction, so the insert's own read
-	 * (a new snapshot under read committed) sees every placement admitted before it there; SQLite (D1 too) has one writer
-	 * at a time. That it went in, and its host's pool, the write itself answers; why it didn't is read after.
+	 * A microVM's admission under a vCPU cap (`placeOnTakingHost` with `maxVcpus`). One statement counts what the
+	 * host's other live microVMs book and inserts the placement.
+	 *
+	 * On Postgres the host's row is locked first, in the same transaction. Each statement there reads a new snapshot
+	 * (read committed), so the insert then counts every placement admitted before it. Without the lock, two creates at
+	 * once would each miss the other's. SQLite (D1 too) has one writer at a time.
+	 *
+	 * The write itself answers that the placement went in, and its host's pool. Only where it didn't is anything read
+	 * again, to say why.
 	 */
 	const placeWithinVcpus = async (
 		placement: PlacementRecord,
@@ -164,14 +179,16 @@ export function sqlPlacements(driver: SqlDriver): PlacementsStore {
 				return placeWithinVcpus(placement, poolId, maxVcpus, over);
 			}
 			const replaces = overOnly(over);
-			// The host's row is read locked on Postgres (`FOR UPDATE`), so a drain writing it waits for this placement, and
-			// one already writing it is waited for and read as it then is (draining, and refused): a move's check, made after
-			// its drain, sees every placement that got in. SQLite (D1 too) has one writer at a time, so needs no lock.
+			// On Postgres the host's row is read under a lock (`FOR UPDATE`). A drain then waits for this placement to
+			// be written, and one that is being written already is waited for, and refuses this placement. So the check
+			// a move to another pool makes after its drain sees every placement that got in. SQLite (D1 too) has one
+			// writer at a time, and needs no lock.
 			const lock = driver.dialect === "postgres" ? " FOR UPDATE" : "";
-			// In the pool it was chosen in, where the host's row says one: its own top-level `poolId` (not a label's).
+			// The host must be in the pool it was chosen in, unless its row says none. The field is the record's own
+			// `poolId`, as a label may have the same name.
 			const field = driver.dialect === "postgres" ? "(data::jsonb ->> 'poolId')" : "json_extract(data, '$.poolId')";
 			const pooled = poolId === undefined ? "" : ` AND (${field} IS NULL OR ${field} = ?)`;
-			// The host's pool comes back with the placement, from the row as it admitted it: the same statement.
+			// The same statement answers the host's pool, from the row as it admitted the placement.
 			const rows = await driver.query(
 				`WITH taking AS (
 					SELECT id, ${field} AS pool FROM compute_hosts
@@ -201,9 +218,9 @@ export function sqlPlacements(driver: SqlDriver): PlacementsStore {
 			return typeof row.pool === "string" ? { poolId: row.pool } : {};
 		},
 		async occupying(hostId) {
-			// One statement, so one snapshot: a handover between hosts (one write) is seen on one side or the other.
-			// Each branch seeks its own index (`compute_placements_host` and the three tiny partial indexes for in-flight
-			// upgrades, moves, and pending cleanups), avoiding a full-table scan over `compute_placements`.
+			// One statement reads one snapshot, so a handover between hosts, which is one write, is seen on one side or
+			// the other. Each branch looks in an index of its own (`compute_placements_host`, and the three tiny
+			// partial ones for upgrades, moves and cleanups under way), and none scans the table.
 			const pg = driver.dialect === "postgres";
 			const upgradeTarget = pg ? "(data::jsonb -> 'upgrade' ->> 'target')" : "json_extract(data, '$.upgrade.target')";
 			const moveTarget = pg ? "(data::jsonb -> 'move' ->> 'target')" : "json_extract(data, '$.move.target')";
@@ -251,7 +268,8 @@ export function sqlPlacements(driver: SqlDriver): PlacementsStore {
 					const next = change(current);
 					if (next === undefined) return undefined;
 					if (next === current) return (await isLast(on)) ? current : undefined;
-					// Its host and when it was written kept in their columns too (a late copy's fence has its own, `fenceOrphan`).
+					// The host and `createdAt` have columns of their own, which are written along with the record. A
+					// change can give both new values, as the fence of a late copy does (`fenceOrphan`).
 					const won = await driver.query(
 						`${first.sql}UPDATE compute_placements SET host_id = ?, created_at = ?, data = ? WHERE sandbox_id = ? AND data = ?${and.sql} RETURNING sandbox_id`,
 						[...first.params, next.hostId, next.createdAt, JSON.stringify(next), sandboxId, read, ...and.params],
@@ -262,10 +280,10 @@ export function sqlPlacements(driver: SqlDriver): PlacementsStore {
 			);
 		},
 		async updatePlacementUnseen(sandboxId, hostId, seenAt, change) {
-			// One statement: the placement's compare and set, and its host's `lastSeenAt` as it is then. On Postgres the host's
-			// row is locked whatever it says (`FOR UPDATE`, which waits for a hello writing it and reads it as written), so a
-			// hello's write waits for this one, and the fences it reads after see it (`placeOnTakingHost` locks it the same
-			// way). SQLite (D1 too) has one writer at a time.
+			// One statement checks the host's `lastSeenAt` and writes the placement only as it was read. On Postgres
+			// the host's row is locked whatever it says (`FOR UPDATE`, as in `placeOnTakingHost`). A hello that is
+			// already writing it is waited for, and the row is read as the hello left it. A later hello waits for this
+			// write, and then finds it among the fences it reads. SQLite (D1 too) has one writer at a time.
 			const postgres = driver.dialect === "postgres";
 			const seen = postgres
 				? "(host.data::jsonb ->> 'lastSeenAt')::double precision"
@@ -287,8 +305,9 @@ export function sqlPlacements(driver: SqlDriver): PlacementsStore {
 						[hostId, next.hostId, JSON.stringify(next), sandboxId, read, ...(seenAt === undefined ? [] : [seenAt])],
 					);
 					if (won.length > 0) return next;
-					// Not written: the placement as it is now first. One changed since it was read (another caller's fence, landed
-					// before its host was seen) is changed again as it now is, and so answered as fenced, never refused.
+					// Nothing was written. The placement is looked at before the host: one that changed since it was
+					// read is changed again as it is now. Another caller's fence may have landed just before the host
+					// was seen, and the placement is then answered as fenced, not refused.
 					const [now] = await driver.query(SELECT_PLACEMENT, [sandboxId]);
 					if (now === undefined || String(now.data) !== read) return RETRY;
 					const [hostRow] = await driver.query(SELECT_HOST, [hostId]);
@@ -331,14 +350,15 @@ export function sqlPlacements(driver: SqlDriver): PlacementsStore {
 			const state = pg ? "(data::jsonb ->> 'state')" : "json_extract(data, '$.state')";
 			const vcpus = pg ? "(data::jsonb ->> 'vcpus')::integer" : "json_extract(data, '$.vcpus')";
 			const owner = pg ? "(data::jsonb ->> 'owner')" : "json_extract(data, '$.owner')";
-			// Each branch binds every host ID in the chunk, so halve `SQL_IN_CHUNK` to stay below the 100-parameter cap.
+			// Both branches below bind every host ID in the chunk, so a chunk is half as long as `SQL_IN_CHUNK`.
 			const step = Math.max(1, Math.floor(SQL_IN_CHUNK / 2));
 			const chunks: string[][] = [];
 			for (let from = 0; from < unique.length; from += step) chunks.push(unique.slice(from, from + step));
 			const batches = await Promise.all(
 				chunks.map((chunk) => {
 					const placeholders = chunk.map(() => "?").join(", ");
-					// Two branches so each seeks its own partial index without touching stopped or paused microVM rows.
+					// There are two branches so that each uses its own partial index, and no stopped or paused microVM
+					// is read.
 					const sql = `SELECT host_id, COALESCE(SUM(${vcpus}), 0) AS booked_vcpus, NULL AS owner
 						FROM compute_placements
 						WHERE host_id IN (${placeholders}) AND ${tier} = 'microvm' AND ${state} IN (${BOOKING_STATES_SQL})

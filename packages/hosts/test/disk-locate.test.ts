@@ -1,5 +1,6 @@
 // The disk store over the host link (docs/design/disk-store.md, 2c): a host's welcome carries the control plane's grant
-// keys (told again when they change), its reports' sticky disk holdings reach the catalogue, and its `disk.locate` is answered for its own connection.
+// keys (told again when they change), its reports' sticky disk holdings reach the catalogue, and its `disk.locate` is
+// answered for its own connection.
 import { KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostComputeLink } from "../src/compute-link.ts";

@@ -45,7 +45,8 @@ export function baseOutdatedTitle(
 }
 
 /**
- * "Base outdated", with whether security fixes wait and the versions in its tooltip. Nothing for a base that's current, or none. Not inside a link (`TipMark`).
+ * "Base outdated", with whether security fixes wait and the versions in its tooltip. Nothing for a base that's current,
+ * or none. Not inside a link (`TipMark`).
  */
 export function BaseOutdatedBadge({
 	base,

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net"
@@ -80,6 +81,51 @@ func signal(c chan struct{}) {
 	}
 }
 
+// opening is a stream Kantel has asked for, from when its call is read until it is open or has failed. Its call is done
+// beside the connection's other messages, so Kantel's stream.close may come before it is open: Kantel has given up on
+// it, and nobody would ever read what it gives.
+type opening struct {
+	id uint32
+	// ctx ends once Kantel has given up on it, or the session is over.
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+var errOpeningGivenUp = &proto.Error{Code: proto.ErrUnavailable, Message: "Kantel gave up on the stream before it was open"}
+
+// beginOpening is the stream that call m opens; nil for any other call. Called as m is read, in turn with the
+// connection's other messages, so a stream.close read after it always finds it.
+func (s *session) beginOpening(ctx context.Context, m proto.Message) *opening {
+	if m.Method != proto.MethodPortOpen && m.Method != proto.MethodFileOpen {
+		return nil
+	}
+	var p struct {
+		Stream uint32 `json:"stream"`
+	}
+	// Params that can't be read are refused as it is opened.
+	_ = json.Unmarshal(m.Params, &p)
+	o := &opening{id: p.Stream}
+	o.ctx, o.cancel = context.WithCancel(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.openings == nil {
+		s.openings = map[uint32]*opening{}
+	}
+	s.openings[o.id] = o
+	return o
+}
+
+// endOpening ends o, its stream open (added to the session's before this, so a stream.close finds the one or the other)
+// or failed. It says whether Kantel still waits for it.
+func (s *session) endOpening(o *opening) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.openings[o.id] == o {
+		delete(s.openings, o.id)
+	}
+	return o.ctx.Err() == nil
+}
+
 // addStream registers conn as stream id, in place of any other, and starts its writer.
 func (s *session) addStream(id uint32, conn net.Conn) *stream {
 	st := &stream{id: id, conn: conn, wake: make(chan struct{}, 1), done: make(chan struct{}), more: make(chan struct{}, 1), tookAt: time.Now()}
@@ -143,10 +189,15 @@ func (s *session) endStreams() {
 	}
 }
 
-// closeStream is Kantel closing a stream. A file's is aborted. A port gets what was sent before the close, as it did
-// when each frame was written as it was read.
+// closeStream is Kantel closing a stream. One still being opened is given up on. A file's is aborted. A port gets what
+// was sent before the close, as it did when each frame was written as it was read.
 func (s *session) closeStream(id uint32) {
-	st := s.stream(id)
+	s.mu.Lock()
+	st, o := s.streams[id], s.openings[id]
+	if st == nil && o != nil {
+		o.cancel()
+	}
+	s.mu.Unlock()
 	if st == nil {
 		return
 	}

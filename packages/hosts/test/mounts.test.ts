@@ -25,6 +25,7 @@ import {
 	type HostBucketSource,
 	type HostFileOpen,
 	type HostMessage,
+	HostMethods,
 	type HostMountStatus,
 } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
@@ -274,6 +275,66 @@ describe("the hub's file streams", () => {
 		const blindCall = await other.called("sandbox.files.open");
 		other.send({ type: "result", id: blindCall.id, result: {} });
 		await (await blindOpening).stream.drained();
+	});
+
+	it.each(["file", "port"] as const)("tells the host of a %s it gives up on before that is open", async (what) => {
+		const hub = hubWith();
+		const host = attach(hub, "host_a");
+		await host.welcomed();
+		const method = what === "file" ? HostMethods.fileOpen : HostMethods.portOpen;
+		const open = (opening: { readonly timeoutMs?: number; readonly signal?: AbortSignal }) =>
+			what === "file"
+				? hub.openFile("host_a", { sandboxId: "sbx_a", path: "/a", op: "read" }, keeping().sink, opening)
+				: hub.openPort("host_a", "sbx_a", 80, keeping().sink, opening);
+		const calls = () => host.sent.filter((message) => message.type === "call" && message.method === method);
+		const closes = () => host.sent.filter((message) => message.type === "stream.close").map(({ stream }) => stream);
+		const streamOf = (at: number) => (calls()[at]?.params as { readonly stream: number } | undefined)?.stream;
+
+		await expect(open({ timeoutMs: 5 })).rejects.toMatchObject({ code: "timeout" });
+		expect(closes()).toEqual([streamOf(0)]);
+		const caller = new AbortController();
+		const aborted = open({ signal: caller.signal });
+		caller.abort();
+		await expect(aborted).rejects.toMatchObject({ code: "timeout" });
+		expect(closes()).toEqual([streamOf(0), streamOf(1)]);
+
+		// Never sent, or refused by its host: there is nothing for it to end.
+		await expect(open({ signal: AbortSignal.abort() })).rejects.toMatchObject({ code: "timeout" });
+		const refused = open({});
+		host.send({ type: "result", id: calls()[2]?.id, error: { code: "not_found", message: "no such file" } });
+		await expect(refused).rejects.toMatchObject({ code: "not_found" });
+		expect(closes()).toHaveLength(2);
+	});
+
+	it("sets no timer for a write that waits only for the host's acks, and lets it go as the stream or link ends", async () => {
+		const hub = hubWith();
+		const host = attach(hub, "host_a");
+		await host.welcomed();
+		const open = async (at: number) => {
+			const opening = hub.openFile("host_a", { sandboxId: "sbx_a", path: "/a", op: "write" }, keeping().sink);
+			const call = host.sent.filter(({ type, method }) => type === "call" && method === "sandbox.files.open")[at];
+			host.send({ type: "result", id: call?.id, result: {} });
+			const { stream } = await opening;
+			stream.write(new Uint8Array(FILE_STREAM_WINDOW_BYTES));
+			return stream;
+		};
+		const [acked, ended, closed, dropped] = [await open(0), await open(1), await open(2), await open(3)];
+		const timers = vi.spyOn(globalThis, "setTimeout");
+		const drained: string[] = [];
+		const waits = (name: string, stream: typeof acked) => stream.drained().then(() => drained.push(name));
+		const all = [waits("acked", acked), waits("acked too", acked), waits("ended", ended)];
+		all.push(waits("closed", closed), waits("dropped", dropped));
+		await Promise.resolve();
+		expect(drained).toEqual([]);
+		host.send({ type: "stream.ack", stream: acked.stream, acked: 1 });
+		host.send({ type: "stream.close", stream: ended.stream, reason: "error unavailable: the disk is full" });
+		closed.close();
+		await Promise.all(all.slice(0, 4));
+		expect(drained).toEqual(["acked", "acked too", "ended", "closed"]);
+		expect(timers).not.toHaveBeenCalled();
+		timers.mockRestore();
+		host.closed("gone");
+		await all[4];
 	});
 
 	it("keeps a write only FILE_STREAM_WINDOW_BYTES ahead of what the host acks, whatever the socket says", async () => {
