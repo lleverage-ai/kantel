@@ -259,15 +259,6 @@ func extra[T any](e *extras, ask func(ctx context.Context) (T, error)) func() T 
 	}
 }
 
-// priced is whether the deployment has set prices of its own. Costs are worked out from placeholder rates where it hasn't,
-// so no text shows them then, nor where it can't be told.
-func priced(e *extras, client *api.Client) func() bool {
-	return extra(e, func(ctx context.Context) (bool, error) {
-		shapes, err := client.GetSandboxShapes(ctx, nil, api.NoRetry())
-		return err == nil && shapes.Rates != nil, err
-	})
-}
-
 // costText is a cost so far, or "" where the deployment has set no prices.
 func costText(cost api.Cost, priced bool) string {
 	if !priced {

@@ -79,7 +79,7 @@ func sandboxIDs(c *cli.Context, refs []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	found, errs := make([]string, len(names)), make([]error, len(names))
+	found, errs := make([]api.Sandbox, len(names)), make([]error, len(names))
 	sideBySide(len(names), func(i int) { found[i], errs[i] = sandboxNamed(c.Ctx, client, account, names[i], now(c)) })
 	for _, err := range errs {
 		if err != nil {
@@ -89,10 +89,20 @@ func sandboxIDs(c *cli.Context, refs []string) ([]string, error) {
 	ids := slices.Clone(refs)
 	for i, ref := range refs {
 		if at := slices.Index(names, ref); at >= 0 {
-			ids[i] = found[at]
+			ids[i] = found[at].ID
+			c.Values[lookedUp+found[at].ID] = found[at]
 		}
 	}
 	return ids, nil
+}
+
+// lookedUp starts the key, in the command's Values, of a sandbox its name's lookup answered: the sandbox's ID follows.
+const lookedUp = "sandbox "
+
+// asLookedUp is the sandbox as its name's lookup answered it a moment ago, and false where it was given by its ID.
+func asLookedUp(c *cli.Context, id string) (api.Sandbox, bool) {
+	s, ok := c.Values[lookedUp+id].(api.Sandbox)
+	return s, ok
 }
 
 // sandboxesNamed is the sandboxes called name in the account, stopped ones too: none, the one, or several, which aren't all
@@ -149,19 +159,19 @@ func hintsName(c *cli.Context, beside *extras, client *api.Client, account, name
 	}
 }
 
-// sandboxNamed is the ID of the one sandbox called name in the account, stopped ones too. Of several, the newest are
+// sandboxNamed is the one sandbox called name in the account, stopped ones too. Of several, the newest are
 // listed, for the caller to choose from.
-func sandboxNamed(ctx context.Context, client *api.Client, account *string, name string, at time.Time) (string, error) {
+func sandboxNamed(ctx context.Context, client *api.Client, account *string, name string, at time.Time) (api.Sandbox, error) {
 	found, more, err := sandboxesNamed(ctx, client, account, name)
 	if err != nil {
-		return "", err
+		return api.Sandbox{}, err
 	}
 	switch len(found) {
 	case 0:
-		return "", &cli.Error{Message: fmt.Sprintf(`there is no sandbox called "%s" in this account`, name), Code: "not_found",
+		return api.Sandbox{}, &cli.Error{Message: fmt.Sprintf(`there is no sandbox called "%s" in this account`, name), Code: "not_found",
 			Hint: "kantel list --all shows its sandboxes, and --account another account's.", Exit: cli.ExitFailed}
 	case 1:
-		return found[0].ID, nil
+		return found[0], nil
 	}
 	several := fmt.Sprint(len(found))
 	if more {
@@ -171,5 +181,5 @@ func sandboxNamed(ctx context.Context, client *api.Client, account *string, name
 	for _, s := range found {
 		lines = append(lines, fmt.Sprintf("  %s  %s, %s, made %s", s.ID, KindOf(s), s.State, cli.Ago(s.CreatedAt, at)))
 	}
-	return "", cli.Fail(strings.Join(lines, "\n"))
+	return api.Sandbox{}, cli.Fail(strings.Join(lines, "\n"))
 }

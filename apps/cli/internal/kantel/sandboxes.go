@@ -139,7 +139,12 @@ func infoCommand() *cli.Command {
 			}
 			beside := extrasOf(c)
 			defer beside.drop()
-			isPriced, names := priced(beside, client), sandboxEnvironmentNames(beside, client, c.Arg(0))
+			isPriced := priced(c, beside, client)
+			// Asked beside, so they take no time of their own, but for a sandbox its name's lookup has said has none.
+			names := func() map[string]string { return nil }
+			if s, ok := asLookedUp(c, c.Arg(0)); !ok || len(environmentIDsOf(s)) > 0 {
+				names = sandboxEnvironmentNames(beside, client, c.Arg(0))
+			}
 			var raw json.RawMessage
 			sandbox, err := client.GetSandbox(c.Ctx, c.Arg(0), api.Raw(&raw))
 			if err != nil {
@@ -196,7 +201,7 @@ func usageCommand() *cli.Command {
 			}
 			beside := extrasOf(c)
 			defer beside.drop()
-			isPriced := priced(beside, client)
+			isPriced := priced(c, beside, client)
 			var raw json.RawMessage
 			usage, err := client.GetSandboxUsage(c.Ctx, c.Arg(0), nil, api.Raw(&raw))
 			if err != nil {
