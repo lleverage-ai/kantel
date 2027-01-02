@@ -279,6 +279,21 @@ func leftOf(dir string, proc *os.Process) Left {
 	return l
 }
 
+// ofThisHost says process pid could be one a host started here: it is in the host's own PID namespace, or the first of one
+// of its own, as a confined VM's is (Confiner.start). A container's processes are seen here too, with their directories as
+// they are called in there, and a kantel-host in one calls them what this one does.
+func ofThisHost(pid int) bool {
+	raw, _ := os.ReadFile(of(pid, "status"))
+	_, numbers, ok := strings.Cut(string(raw), "\nNSpid:")
+	if !ok {
+		return true
+	}
+	numbers, _, _ = strings.Cut(numbers, "\n")
+	// Its number in each namespace, from this one inwards.
+	inwards := strings.Fields(numbers)
+	return len(inwards) < 2 || len(inwards) == 2 && inwards[1] == "1"
+}
+
 func realPath(path string) (string, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {

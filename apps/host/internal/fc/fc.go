@@ -663,13 +663,14 @@ func KillLeftover(dir string) bool {
 
 // processIn is process pid, if it is running and works in dir, as a VM's Firecracker does its own: a number noted by an
 // earlier run of the host may be some other process's by now. Nil otherwise. It is taken hold of before it is looked at,
-// and still running after, so what was looked at is what is held.
+// and still running after, so what was looked at is what is held. Nor is it one of another host's, in a container on this
+// machine (ofThisHost), whatever its directory is called there.
 func processIn(dir string, pid int) *os.Process {
 	if pid <= 1 {
 		return nil
 	}
 	proc, err := os.FindProcess(pid)
-	if err != nil || !workingIn(pid, dir) || !alive(proc) {
+	if err != nil || !workingIn(pid, dir) || !ofThisHost(pid) || !alive(proc) {
 		return nil
 	}
 	return proc

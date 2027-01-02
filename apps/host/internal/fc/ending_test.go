@@ -2,12 +2,14 @@ package fc_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -110,6 +112,69 @@ func TestStraysAreFound(t *testing.T) {
 	fc.NewEnding(slog.New(slog.DiscardHandler)).End(dir, strays, func() {})
 	if !fctest.Gone(pid) {
 		t.Error("it runs on")
+	}
+}
+
+// A container's processes are seen from outside it, and a kantel-host in one has its VMs in directories called what this
+// host's are: they are left alone, noted, found or strays. A confined VM of this host's is the first process of a PID
+// namespace of its own.
+func TestAnotherHostsVMInAContainerIsLeftAlone(t *testing.T) {
+	const vm = `sh -c "sleep 60; :" firecracker --api-sock ` + fc.APISocket + ` --level Warning`
+	for name, c := range map[string]struct {
+		script string
+		found  int
+	}{
+		"a container's": {vm + " & wait", 0},
+		"a confined VM": {"exec " + vm, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			dir, script := filepath.Join(root, "template.building", "vm"), filepath.Join(t.TempDir(), "script")
+			if err := errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(script, []byte(c.script), 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("unshare", "-Urpf", "--kill-child", "sh", script)
+			cmd.Dir = dir
+			if err := cmd.Start(); err != nil {
+				t.Skip("no unshare:", err)
+			}
+			over := make(chan struct{})
+			go func() { defer close(over); _ = cmd.Wait() }()
+			t.Cleanup(func() { _ = cmd.Process.Kill(); <-over })
+			pid := 0
+			for deadline := time.Now().Add(5 * time.Second); pid == 0; time.Sleep(10 * time.Millisecond) {
+				select {
+				case <-over:
+					t.Skip("no PID namespace of our own")
+				default:
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("it never started")
+				}
+				found, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+				for _, file := range found {
+					at := filepath.Dir(file)
+					cwd, _ := os.Readlink(filepath.Join(at, "cwd"))
+					raw, _ := os.ReadFile(file)
+					if cwd == dir && strings.Contains(string(raw), "--api-sock") {
+						pid, _ = strconv.Atoi(filepath.Base(at))
+					}
+				}
+			}
+			if left := processes(t, root).In(dir); len(left) != c.found {
+				t.Errorf("found %d by its directory, not %d", len(left), c.found)
+			}
+			fctest.Note(t, dir, pid)
+			if left := processes(t, root).In(dir); len(left) != c.found {
+				t.Errorf("found %d noted, not %d", len(left), c.found)
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			if left := processes(t, root).Strays(); len(left) != c.found {
+				t.Errorf("found %d strays, not %d", len(left), c.found)
+			}
+		})
 	}
 }
 
