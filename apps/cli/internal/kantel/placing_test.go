@@ -162,6 +162,25 @@ func TestAnUploadInPartsReplacesWhatIsThere(t *testing.T) {
 	eq(t, "what is left", namesIn(t, dir), "folder it's $HOME; * link none yet other name read only shared to folder")
 }
 
+// A directory that another program makes at the path as the parts are joined is refused too, and nothing is put into it.
+func TestAnUploadInPartsGoesIntoNoDirectoryMadeMeanwhile(t *testing.T) {
+	target, programs := filepath.Join(t.TempDir(), "big.bin"), t.TempDir()
+	chmod, err := exec.LookPath("chmod")
+	if err != nil {
+		t.Skip(err)
+	}
+	// It runs between the look at the path and the last step.
+	script := "#!/bin/sh\nmkdir " + shellPath(target) + "\nexec " + chmod + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(programs, "chmod"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := sendInParts(t, shellSandbox(t, programs), target, bytes.Repeat([]byte("newer\n"), 300_000), ""); err == nil {
+		t.Error("it said the file was copied")
+	}
+	eq(t, "what is in the directory", namesIn(t, target), "")
+	eq(t, "what is beside it", namesIn(t, filepath.Dir(target)), "big.bin")
+}
+
 // A file system of its own, in a namespace where this user may mount one: it is full as the parts are joined, or another
 // program takes the room as soon as the parts are gone.
 func TestAnUploadInPartsOnAFullDisk(t *testing.T) {

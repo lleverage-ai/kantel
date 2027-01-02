@@ -296,9 +296,11 @@ func putFileBase64Parts(ctx context.Context, client *api.Client, sandboxID, p st
 	target, whole, parts := shellPath(p), shellPath(name), shellPaths(names)
 	ended := true
 	if err == nil {
-		// mv would put the file into a directory. Its -T refuses one, but an isolate's mv has none.
-		ended, err = placeIn(ctx, client, sandboxID, "if [ -d "+target+" ]; then echo "+target+"\" is a directory\" >&2; (exit 1); "+
-			"else cat "+parts+" > "+whole+" && chmod "+cmp.Or(mode, "0644")+" "+whole+" && mv -f "+whole+" "+target+"; fi; "+
+		// mv would put the file into a directory, one made while the parts are joined too: its -T never does. An isolate's mv
+		// has none, and there nothing else runs meanwhile.
+		ended, err = placeIn(ctx, client, sandboxID, "exactly=; if mv --help 2>&1 | grep -q -e -T; then exactly=-T; fi; "+
+			"if [ -d "+target+" ]; then echo "+target+"\" is a directory\" >&2; (exit 1); "+
+			"else cat "+parts+" > "+whole+" && chmod "+cmp.Or(mode, "0644")+" "+whole+" && mv -f $exactly "+whole+" "+target+"; fi; "+
 			"s=$?; rm -f "+whole+" "+parts+"; exit $s", 120_000)
 	}
 	if err != nil && ended && len(names) > 0 {
