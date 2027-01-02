@@ -114,7 +114,7 @@ function EnvironmentsTable({
 							Repositories
 						</th>
 						<th className={`${th} text-right`} scope="col" data-from="half">
-							Grants
+							Egress rules
 						</th>
 						<th className={`${th} text-right`} scope="col">
 							Sandboxes
