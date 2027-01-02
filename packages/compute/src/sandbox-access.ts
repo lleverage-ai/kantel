@@ -200,29 +200,22 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 		};
 		startWaits.set(sandboxId, wait);
 		void (async () => {
-			/** Work queued here that has ended, and may be listed still: no reason to look again. */
-			let endedWork: Promise<unknown> | undefined;
+			/** The work queued here whose end is listened for: once each, as it may be listed still when it has ended. */
+			let heardWork: Promise<unknown> | undefined;
 			try {
 				while (!stopped) {
+					const work = pending.get(sandboxId);
+					if (work !== undefined && work !== heardWork) {
+						heardWork = work;
+						// A wake as any other, so one that comes during a read has it read again.
+						void work.catch(() => undefined).then(poke);
+					}
 					if (!dirty) {
 						const heard = new Promise<void>((resolve) => {
 							wakePoll = resolve;
 						});
-						const work = pending.get(sandboxId);
 						pollTimer = delay(startPollMs);
-						await Promise.race([
-							...(work === undefined || work === endedWork
-								? []
-								: [
-										work
-											.catch(() => undefined)
-											.then(() => {
-												endedWork = work;
-											}),
-									]),
-							heard,
-							pollTimer.done,
-						]);
+						await Promise.race([heard, pollTimer.done]);
 						pollTimer.cancel();
 						pollTimer = undefined;
 						wakePoll = undefined;

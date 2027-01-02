@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
 import { portNotRunningText } from "../src/not-running.ts";
-import { SHARED_HOSTS_REFUSED } from "../src/sandbox-access.ts";
+import { createSandboxAccess, type SandboxAccessOptions, SHARED_HOSTS_REFUSED } from "../src/sandbox-access.ts";
 import { createMemoryStore, type StoredSandbox } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { failure, setup } from "./service-fixture.ts";
@@ -244,6 +244,46 @@ describe("calls on a sandbox that isn't running", () => {
 		const refused = await failure(tom.listFiles(sandbox.id));
 		clearTimeout(late);
 		expect(refused.details?.code).toBe("sandbox_starting");
+	});
+
+	it("reads a starting sandbox again at once where its queued work ends during a read", async () => {
+		vi.useFakeTimers();
+		try {
+			const starting = { id: "sbx_1", accountId: "acc_1", state: "starting" } as StoredSandbox;
+			let endWork = () => {};
+			const work = new Promise<void>((resolve) => {
+				endWork = resolve;
+			});
+			const pending = new Map<string, Promise<unknown>>([[starting.id, work]]);
+			const reads: ((sandbox: StoredSandbox) => void)[] = [];
+			const access = createSandboxAccess({
+				store: createMemoryStore(),
+				now: Date.now,
+				apiBasePath: "/v1",
+				startHoldMs: 60_000,
+				startPollMs: 1_000,
+				work: { pending, settledOn: async (id: string) => void (await pending.get(id)) },
+				records: { mustGetSandbox: () => new Promise((resolve) => reads.push(resolve)) },
+				hosts: { mayShare: async () => true, requireHostReachable: async () => undefined },
+				activity: { noteActivity: () => undefined },
+			} as unknown as SandboxAccessOptions);
+			const running = access.requireRunningByToken(starting.id, starting);
+			reads[0]?.(starting);
+			await vi.advanceTimersByTimeAsync(1_000);
+			expect(reads).toHaveLength(2);
+
+			// The work ends while the poll's read is out, which answers what it saw before that.
+			pending.delete(starting.id);
+			endWork();
+			await vi.advanceTimersByTimeAsync(0);
+			reads[1]?.(starting);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(reads).toHaveLength(3);
+			reads[2]?.({ ...starting, state: "running" });
+			expect((await running).state).toBe("running");
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("consumes an unread terminal boot result published while a waiter's host check is in flight", async () => {
