@@ -152,7 +152,6 @@ async fn run(
     shell
         .exec(
             &prepared.request,
-            prepared.manifest,
             prepared.workspace,
             Command::new(Duration::from_secs(20), Duration::from_secs(20)),
         )
@@ -172,7 +171,6 @@ async fn run_on(
     shell
         .exec(
             &request,
-            manifest,
             workspace,
             Command::new(Duration::from_secs(20), Duration::from_secs(20)),
         )

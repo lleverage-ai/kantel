@@ -86,7 +86,6 @@ fn shell_sees(io: &tokio::runtime::Runtime, shell: &ShellHandle) -> Value {
         .block_on(
             shell.exec(
                 &json!({ "command": "x", "manifest": {} }),
-                json!({}),
                 kantel_isolate::engine()
                     .filesystem
                     .open("kinds", &json!({}))

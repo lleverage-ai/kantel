@@ -56,7 +56,7 @@ Once per process, in this order:
    It builds the startup snapshot from the embedding's guest bundle and ops; every isolate is made from it.
 
 Then `isolate::spawn_shell(sandbox_id, memory_mib, warm)` makes a sandbox's shell isolate on its own thread, and the
-handle's `exec(request, manifest, workspace, command)` runs one command in it (the workspace is the filesystem
+handle's `exec(request, workspace, command)` runs one command in it (the workspace is the filesystem
 provider's, below) (`load(memory_mib)` changes its memory). The
 `node`/`python` ready pools are filled by `isolate::node_refill()` and `isolate::python_refill()` (the sizes are in
 `Config`). `server::serve(config, embedding)` is the whole of `kantel-isolate serve`, Kantel's HTTP protocol, for an

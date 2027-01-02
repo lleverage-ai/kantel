@@ -247,6 +247,20 @@ pub trait Workspace: Send + Sync {
         manifest::manifest_of(&view.entries)
     }
 
+    /// The starting version's generation and, where the provider builds the manifest rather than taking the request's,
+    /// its manifest object. Returning `None` for the manifest means the request's own `manifest` object is the starting
+    /// one (Kantel's [`ManifestWorkspace`](manifest::ManifestWorkspace)), so `/exec` can pass it straight through
+    /// without cloning every entry into a [`View`].
+    ///
+    /// The default reads [`view`](Self::view) and formats it with [`manifest`](Self::manifest).
+    fn start_manifest(&self) -> BoxFuture<'_, Result<(String, Option<Value>)>> {
+        Box::pin(async move {
+            let view = self.view().await?;
+            let manifest = self.manifest(&view);
+            Ok((view.generation, Some(manifest)))
+        })
+    }
+
     /// A file's bytes, by the id a view or [`stage`](Self::stage) gave. At most `cap` bytes: a larger file is
     /// [`ReadError::TooLarge`], refused before it is read. `charge`, when given, is charged as the bytes arrive (the
     /// isolate's memory budget), so a read can't bring in more than the isolate may hold.
