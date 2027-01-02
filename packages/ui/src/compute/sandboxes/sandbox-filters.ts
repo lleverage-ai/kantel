@@ -125,11 +125,27 @@ export function snapshotBucket(
 	return now - box.snapshot.takenAt <= DAY ? "day" : "older";
 }
 
+const searchFields = new WeakMap<Pick<Sandbox, "id" | "name" | "hostname">, readonly [string, string, string]>();
+
+/** A sandbox's name, address and ID in lower case, cached per sandbox so typing in search doesn't re-allocate them. */
+function searchFieldsOf(box: Pick<Sandbox, "id" | "name" | "hostname">): readonly [string, string, string] {
+	let fields = searchFields.get(box);
+	if (fields === undefined) {
+		fields = [box.name.toLowerCase(), box.hostname.toLowerCase(), box.id.toLowerCase()];
+		searchFields.set(box, fields);
+	}
+	return fields;
+}
+
+function matchesNeedle(box: Pick<Sandbox, "id" | "name" | "hostname">, needle: string): boolean {
+	if (needle === "") return true;
+	const [name, hostname, id] = searchFieldsOf(box);
+	return name.includes(needle) || hostname.includes(needle) || id.includes(needle);
+}
+
 /** Whether the search is in its name, its address or its ID, trimmed and case-blind. Empty matches everything. */
 export function matchesSearch(box: Pick<Sandbox, "id" | "name" | "hostname">, search: string): boolean {
-	const needle = search.trim().toLowerCase();
-	if (needle === "") return true;
-	return [box.name, box.hostname, box.id].some((field) => field.toLowerCase().includes(needle));
+	return matchesNeedle(box, search.trim().toLowerCase());
 }
 
 /** Which options of a filter a sandbox counts under. */
@@ -161,8 +177,10 @@ export function sandboxesShown(
 	now: number,
 ): readonly Sandbox[] {
 	const set = FILTER_KEYS.filter((key) => (filters[key] ?? "all") !== "all");
+	const needle = filters.search.trim().toLowerCase();
+	if (set.length === 0 && needle === "") return sandboxes;
 	return sandboxes.filter(
-		(box) => set.every((key) => optionsOf(box, key, now).includes(filters[key])) && matchesSearch(box, filters.search),
+		(box) => set.every((key) => optionsOf(box, key, now).includes(filters[key])) && matchesNeedle(box, needle),
 	);
 }
 
@@ -266,8 +284,11 @@ export function creatorFilters(
 }
 
 /** How many people and API keys made the sandboxes listed. */
-export const creatorCount = (sandboxes: readonly Pick<Sandbox, "creator">[]): number =>
-	new Set(sandboxes.flatMap((box) => (box.creator === undefined ? [] : [box.creator.id]))).size;
+export function creatorCount(sandboxes: readonly Pick<Sandbox, "creator">[]): number {
+	const ids = new Set<string>();
+	for (const box of sandboxes) if (box.creator !== undefined) ids.add(box.creator.id);
+	return ids.size;
+}
 
 /**
  * The Pool filter's options: Any pool, then each pool a listed sandbox is in (and the chosen one, though none is), by name. A pool the account's list doesn't
@@ -278,7 +299,8 @@ export function poolFilters(
 	poolNames: ReadonlyMap<string, string>,
 	chosen: PoolFilter = "all",
 ): readonly { value: PoolFilter; label: string }[] {
-	const ids = new Set(sandboxes.flatMap((box) => (box.poolId === undefined ? [] : [box.poolId])));
+	const ids = new Set<string>();
+	for (const box of sandboxes) if (box.poolId !== undefined) ids.add(box.poolId);
 	if (chosen !== "all") ids.add(chosen);
 	return [
 		{ value: "all", label: "Any pool" },
@@ -317,7 +339,8 @@ export function labelFilters(
 	sandboxes: readonly Pick<Sandbox, "labels">[],
 	chosen: LabelFilter = "all",
 ): readonly { value: LabelFilter; label: string }[] {
-	const labels = new Set(sandboxes.flatMap(labelsOf));
+	const labels = new Set<LabelFilter>();
+	for (const box of sandboxes) for (const label of labelsOf(box)) labels.add(label);
 	if (chosen !== "all") labels.add(chosen);
 	return [
 		{ value: "all", label: "Any label" },

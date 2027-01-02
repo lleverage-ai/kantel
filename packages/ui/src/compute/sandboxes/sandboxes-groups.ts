@@ -280,7 +280,7 @@ export function useRowGroups(
 } {
 	const [step, setStep] = useState({ key: resetKey, made: FIRST_ROWS });
 	const made = step.key === resetKey ? step.made : FIRST_ROWS;
-	if (step.key !== resetKey) setStep({ key: resetKey, made: FIRST_ROWS });
+	if (step.key !== resetKey && step.made !== FIRST_ROWS) setStep({ key: resetKey, made: FIRST_ROWS });
 
 	const shownCount = visibleRowCount(sandboxes.length, made);
 	const hasMore = shownCount < sandboxes.length;

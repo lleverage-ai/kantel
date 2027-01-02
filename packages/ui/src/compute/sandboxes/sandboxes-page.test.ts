@@ -38,6 +38,7 @@ import {
 import { canRestartOnLatest, type StopInMenu, useSandboxMenu, whyNoSave } from "./sandbox-actions.tsx";
 import { filesShown } from "./sandbox-files.tsx";
 import {
+	creatorCount,
 	creatorFilters,
 	creatorText,
 	filterCounts,
@@ -62,6 +63,7 @@ import { filtersOffered } from "./sandbox-toolbar.tsx";
 import { sandboxViewShown } from "./sandbox-view.ts";
 import { quickSandbox } from "./sandboxes-new.tsx";
 import { SandboxesPage } from "./sandboxes-page.tsx";
+import { mergeSandboxes } from "./sandboxes-read.ts";
 
 const box = (name: string, state: SandboxState): Sandbox => ({
 	id: `sbx_${name}`,
@@ -686,6 +688,70 @@ describe("the sandboxes list", () => {
 	it("shortens a long ID to its start and end, and leaves a short one whole", () => {
 		expect(shortId("sbx_9f2k7d1qzz4m")).toBe("sbx_9f2k…zz4m");
 		expect(shortId("sbx_33aa")).toBe("sbx_33aa");
+	});
+
+	it("returns the input array untouched when no filter or search is active, and counts creators without allocations", () => {
+		const all: Sandbox[] = [
+			{ ...box("a", "running"), creator: { kind: "user", id: "u_1" } },
+			{ ...box("b", "stopped"), creator: { kind: "user", id: "u_1" } },
+			{ ...box("c", "running") },
+		];
+		expect(sandboxesShown(all, NO_FILTERS, 0)).toBe(all);
+		expect(creatorCount(all)).toBe(1);
+		expect(creatorCount([...all, { ...box("d", "running"), creator: { kind: "api_key", id: "key_1" } }])).toBe(2);
+		expect(creatorCount([])).toBe(0);
+	});
+
+	it("keeps already-ordered pages in place without sorting, keeps ties stable, and preserves local changes", () => {
+		const at = (name: string, createdAt: number, state: SandboxState = "running"): Sandbox => ({
+			...box(name, state),
+			createdAt,
+		});
+		const empty = new Map();
+		const page1 = [at("newest", 300), at("tie-a", 200), at("tie-b", 200)];
+		// First page, already newest-first and unique: returned as-is.
+		const first = mergeSandboxes(page1, empty, []);
+		expect(first).toBe(page1);
+
+		// Later pages appended with the same first-page object references: prefix stays identical and no row jumps.
+		const full = [...page1, at("older", 100), at("oldest", 50)];
+		const afterPages = mergeSandboxes(full, empty, first);
+		expect(afterPages).toBe(full);
+		expect(afterPages.slice(0, 3).map((each, i) => each === first[i])).toEqual([true, true, true]);
+		expect(afterPages.map((each) => each.name)).toEqual(["newest", "tie-a", "tie-b", "older", "oldest"]);
+
+		// Reload with fresh objects of equal value: keeps previous references for unchanged rows and takes changed ones.
+		const reloaded = full.map((each) => (each.name === "tie-a" ? { ...each, state: "stopped" as const } : { ...each }));
+		const afterReload = mergeSandboxes(reloaded, empty, afterPages);
+		expect(afterReload.map((each, i) => each === afterPages[i])).toEqual([true, false, true, true, true]);
+		expect(afterReload[1]?.state).toBe("stopped");
+
+		// Out-of-order timestamps, NaN, or duplicate IDs fall back to deduplicating and sorting newest-first.
+		const unsorted = [at("old", 100), at("new", 300), at("old", 150, "stopped")];
+		const sorted = mergeSandboxes(unsorted, empty, []);
+		expect(sorted.map((each) => [each.name, each.state])).toEqual([
+			["new", "running"],
+			["old", "stopped"],
+		]);
+		const withNaN = [at("a", Number.NaN), at("b", 100)];
+		expect(mergeSandboxes(withNaN, empty, []).map((each) => each.name)).toEqual(["a", "b"]);
+
+		// Changes that arrive during the load (stop, create, delete) are never lost when later pages land.
+		const stopped = { ...page1[0]!, state: "stopped" as const };
+		const created = at("brand-new", 400, "starting");
+		const local = new Map([
+			[stopped.id, { box: stopped, read: 1 }],
+			[created.id, { box: created, read: 1 }],
+			[page1[2]!.id, { box: null, read: 1 }],
+		]);
+		const merged = mergeSandboxes(full, local, first);
+		expect(merged.map((each) => [each.name, each.state])).toEqual([
+			["brand-new", "starting"],
+			["newest", "stopped"],
+			["tie-a", "running"],
+			["older", "running"],
+			["oldest", "running"],
+		]);
 	});
 });
 
