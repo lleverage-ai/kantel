@@ -27,6 +27,12 @@ import (
 // isolate is as it was, and the host sends no event for the ID, so Kantel never sees a half-made microVM or a deleted
 // isolate; a failure deletes what was made, thaws the isolate and answers why.
 //
+// So while one is under way, or stopped short, the ID is on both tiers, and what is on the disk says which is the sandbox:
+// its isolate, held still (Freeze), until the outcome kept says done; its microVM from then on (onBothTiers). The freeze
+// with no outcome is also what says that the microVM is still to be deleted, so it is never let go, nor the upgrade said
+// to have failed, before that is done. What is left of one that stopped short, whoever's turn is next ends first
+// (endUpgrade): the host as it starts, the settling, another upgrade, a delete.
+//
 // Each upgrade has Kantel's operation ID, and its outcome is kept on disk (Root/upgrades/<sandbox>.json) before it is
 // answered, so an answer Kantel never got is not an unknown: sandbox.upgrade sent again answers the same outcome, and
 // sandbox.upgrade.settle answers it, waiting for one under way, or rolls back and fails one that never finished (or
@@ -114,7 +120,7 @@ func (h *Host) outcomeOf(id, op string, mv Tier) (*upgradeRecord, error) {
 	if _, err := mv.Get(id); err == nil && codeOf(isolateErr) == proto.ErrNotFound {
 		return &upgradeRecord{OperationID: op, State: "done"}, nil
 	}
-	return nil, &proto.Error{Code: proto.ErrUnavailable, Message: fmt.Sprintf("what became of sandbox %s's upgrade can't be read on its host: %v", id, err)}
+	return nil, upgradeUnread(id, err)
 }
 
 func (h *Host) writeUpgrade(id string, rec upgradeRecord) error {
@@ -148,8 +154,103 @@ func (h *Host) upgradeTiers() (upgradeSource, Tier, FileStreamer, ArchiveExtract
 	return iso, mv, streamer, extractor, nil
 }
 
-// recorded answers an upgrade's kept outcome: the microVM (removing the isolate if a restart left it) or the error.
-func (h *Host) recorded(id string, rec *upgradeRecord, source upgradeSource, mv Tier) (proto.SandboxInfo, error) {
+// onBothTiers is the upgrade that left id on both tiers, "" where none did, and whether its outcome is kept as done: the
+// microVM is then the sandbox, and until then the isolate is. An outcome that can't be read isn't done, and is an error
+// to who would delete either.
+func (h *Host) onBothTiers(id string) (op string, done bool, err error) {
+	source, ok := h.tiers[isolate.Tier].(upgradeSource)
+	if !ok {
+		return "", false, nil
+	}
+	mv, ok := h.tiers[microvm.Tier]
+	if !ok {
+		return "", false, nil
+	}
+	// The microVM first: an isolate that is alone isn't waited for (FrozenBy), as its stop or snapshot may hold it.
+	if !mv.Has(id) {
+		return "", false, nil
+	}
+	if op = source.FrozenBy(id); op == "" {
+		return "", false, nil
+	}
+	rec, err := h.readUpgrade(id)
+	return op, err == nil && rec != nil && rec.OperationID == op && rec.State == "done", err
+}
+
+// staged says id's microVM is one an upgrade is making, or left unfinished: its isolate is the sandbox (onBothTiers).
+func (h *Host) staged(id string) bool {
+	op, done, _ := h.onBothTiers(id)
+	return op != "" && !done
+}
+
+// endUpgrade leaves id on one tier, where an upgrade that stopped short left it on both: done, its isolate goes; else its
+// microVM does, and then the isolate runs again and the upgrade is kept as failed. Called with the sandbox's lifecycle
+// lock held, so none is under way.
+func (h *Host) endUpgrade(ctx context.Context, id string) error {
+	op, done, err := h.onBothTiers(id)
+	if op == "" {
+		return nil
+	}
+	if err != nil {
+		return upgradeUnread(id, err)
+	}
+	source := h.tiers[isolate.Tier].(upgradeSource)
+	if done {
+		if err := source.Dispose(id); err != nil {
+			return fmt.Errorf("removing the isolate that sandbox %s was before its upgrade: %w", id, err)
+		}
+		return nil
+	}
+	// Kantel has heard nothing of the microVM.
+	defer h.holdEvents(id)()
+	if err := h.tiers[microvm.Tier].Delete(ctx, id); err != nil {
+		return fmt.Errorf("deleting the microVM an upgrade of sandbox %s left: %w", id, err)
+	}
+	return h.rolledBack(source, proto.UpgradeRef{SandboxID: id, OperationID: op})
+}
+
+// undoUpgrade is endUpgrade for who only needs the microVM of one that never finished gone: an isolate still to be removed
+// changes nothing of an upgrade that is done.
+func (h *Host) undoUpgrade(ctx context.Context, id string) error {
+	err := h.endUpgrade(ctx, id)
+	if _, done, _ := h.onBothTiers(id); done {
+		h.log.Warn("upgrade: done, with its isolate still to be removed", "sandbox", id, "err", err)
+		return nil
+	}
+	return err
+}
+
+// endUpgrades is endUpgrade for every upgrade the host's previous run left, before the host takes calls.
+func (h *Host) endUpgrades() {
+	iso, ok := h.tiers[isolate.Tier]
+	if !ok {
+		return
+	}
+	for _, info := range iso.List() {
+		if err := h.endUpgrade(context.Background(), info.ID); err != nil {
+			h.log.Warn("upgrade: what the host's previous run left of one is still there", "sandbox", info.ID, "err", err)
+		}
+	}
+}
+
+// rolledBack lets go the isolate of an upgrade that never finished, its microVM gone, and keeps it as failed, so the
+// operation sent late can't start.
+func (h *Host) rolledBack(source upgradeSource, p proto.UpgradeRef) error {
+	if err := thawOver(source, p); err != nil {
+		return err
+	}
+	return h.writeUpgrade(p.SandboxID, upgradeRecord{OperationID: p.OperationID, State: "failed", Code: proto.ErrUnavailable, Error: upgradeUndone})
+}
+
+const upgradeUndone = "the upgrade didn't finish on its host, which rolled it back"
+
+// upgradeUnread is an upgrade's outcome that can't be read, over which nothing is made, deleted or settled.
+func upgradeUnread(id string, err error) error {
+	return &proto.Error{Code: proto.ErrUnavailable, Message: fmt.Sprintf("what became of sandbox %s's upgrade can't be read on its host: %v", id, err)}
+}
+
+// recorded answers an upgrade's kept outcome: the microVM or the error.
+func (h *Host) recorded(id string, rec *upgradeRecord, mv Tier) (proto.SandboxInfo, error) {
 	if rec.State != "done" {
 		code := rec.Code
 		if code == "" {
@@ -157,15 +258,9 @@ func (h *Host) recorded(id string, rec *upgradeRecord, source upgradeSource, mv 
 		}
 		return proto.SandboxInfo{}, &proto.Error{Code: code, Message: rec.Error}
 	}
-	// The microVM first: while it isn't there, an isolate left is the sandbox's only copy.
 	info, err := mv.Get(id)
 	if err != nil {
 		return proto.SandboxInfo{}, err
-	}
-	if source != nil {
-		if iso, err := h.tiers[isolate.Tier].Get(id); err == nil && iso.ID == id {
-			_ = source.Dispose(id)
-		}
 	}
 	info.Moved = rec.Moved
 	return info, nil
@@ -198,11 +293,14 @@ func (h *Host) upgrade(ctx context.Context, p proto.UpgradeParams) (proto.Sandbo
 		return proto.SandboxInfo{}, err
 	}
 	defer h.lifecycle.lock(p.SandboxID)()
+	if err := h.undoUpgrade(ctx, p.SandboxID); err != nil {
+		return proto.SandboxInfo{}, err
+	}
 	// Sent again: the first's outcome, even if its snapshot has gone since.
 	if rec, err := h.outcomeOf(p.SandboxID, p.OperationID, mv); err != nil {
 		return proto.SandboxInfo{}, err
 	} else if rec != nil {
-		return h.recorded(p.SandboxID, rec, source, mv)
+		return h.recorded(p.SandboxID, rec, mv)
 	}
 	// Only a microVM's snapshot: an isolate's (its own, perhaps) is no machine to start.
 	if p.From != "" {
@@ -277,11 +375,13 @@ func (h *Host) upgrade(ctx context.Context, p proto.UpgradeParams) (proto.Sandbo
 		// Its own context: the call's may be what ended.
 		cleanup, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		if err := mv.Delete(cleanup, p.SandboxID); err != nil {
-			h.log.Warn("upgrade: the microVM made for it couldn't be deleted", "sandbox", p.SandboxID, "err", err)
-		}
+		err := mv.Delete(cleanup, p.SandboxID)
 		if fresh {
 			_ = h.cas.Forget(p.SandboxID)
+		}
+		if err != nil {
+			// The isolate stays held, which says the microVM is still to go (endUpgrade). Unavailable, which Kantel settles.
+			return proto.SandboxInfo{}, &proto.Error{Code: proto.ErrUnavailable, Message: fmt.Sprintf("%v; and the microVM made for it couldn't be deleted yet: %v", cause, err)}
 		}
 		return letGo(cause)
 	}
@@ -307,11 +407,17 @@ func (h *Host) upgrade(ctx context.Context, p proto.UpgradeParams) (proto.Sandbo
 	// Kept before the isolate goes and before it is answered: from here the upgrade is done, whatever becomes of the
 	// answer.
 	if err := h.writeUpgrade(p.SandboxID, upgradeRecord{OperationID: p.OperationID, State: "done", Moved: &moved}); err != nil {
-		return undo(fmt.Errorf("keeping the upgrade's outcome: %w", err))
+		err = fmt.Errorf("keeping the upgrade's outcome: %w", err)
+		// The write may have landed all the same: a microVM the disk may say is the sandbox isn't deleted, and the
+		// upgrade's settling goes by what the disk says then.
+		if _, done, unread := h.onBothTiers(p.SandboxID); done || unread != nil {
+			return proto.SandboxInfo{}, &proto.Error{Code: proto.ErrUnavailable, Message: err.Error()}
+		}
+		return undo(err)
 	}
 	// The microVM runs with the files: the isolate goes, without an event (the sandbox lives on with its ID).
-	if err := source.Dispose(p.SandboxID); err != nil {
-		h.log.Warn("upgrade: the isolate couldn't be removed", "sandbox", p.SandboxID, "err", err)
+	if err := h.endUpgrade(ctx, p.SandboxID); err != nil {
+		h.log.Warn("upgrade: the isolate is still to be removed", "sandbox", p.SandboxID, "err", err)
 	}
 	h.forgetSecrets(p.SandboxID)
 	if info.Timings == nil {
@@ -331,8 +437,8 @@ func (h *Host) upgrade(ctx context.Context, p proto.UpgradeParams) (proto.Sandbo
 }
 
 // settleUpgrade answers an upgrade's outcome for Kantel, which lost its answer: once one under way has ended (the
-// lifecycle lock), its kept outcome; else it never finished here, or never came, and it is rolled back (a microVM
-// made for it deleted, the isolate thawed) and kept as failed, so the operation sent late can't start.
+// lifecycle lock), its kept outcome; else it never finished here, or never came, and it is rolled back (endUpgrade, where
+// it left a microVM) and kept as failed.
 func (h *Host) settleUpgrade(ctx context.Context, p proto.UpgradeRef) (proto.UpgradeOutcome, error) {
 	if err := validUpgrade(p.SandboxID, p.OperationID); err != nil {
 		return proto.UpgradeOutcome{}, err
@@ -342,10 +448,13 @@ func (h *Host) settleUpgrade(ctx context.Context, p proto.UpgradeRef) (proto.Upg
 		return proto.UpgradeOutcome{}, err
 	}
 	defer h.lifecycle.lock(p.SandboxID)()
+	if err := h.undoUpgrade(ctx, p.SandboxID); err != nil {
+		return proto.UpgradeOutcome{}, err
+	}
 	if rec, err := h.outcomeOf(p.SandboxID, p.OperationID, mv); err != nil {
 		return proto.UpgradeOutcome{}, err
 	} else if rec != nil {
-		info, err := h.recorded(p.SandboxID, rec, source, mv)
+		info, err := h.recorded(p.SandboxID, rec, mv)
 		if err != nil {
 			// The isolate, where it is still there, is the sandbox again: held still no longer.
 			if terr := thawOver(source, p); terr != nil {
@@ -355,21 +464,10 @@ func (h *Host) settleUpgrade(ctx context.Context, p proto.UpgradeRef) (proto.Upg
 		}
 		return proto.UpgradeOutcome{State: "done", Sandbox: &info}, nil
 	}
-	if source.FrozenBy(p.SandboxID) == p.OperationID {
-		if _, err := mv.Get(p.SandboxID); err == nil {
-			if err := mv.Delete(ctx, p.SandboxID); err != nil {
-				return proto.UpgradeOutcome{}, err
-			}
-		}
-	}
-	if err := thawOver(source, p); err != nil {
+	if err := h.rolledBack(source, p); err != nil {
 		return proto.UpgradeOutcome{}, err
 	}
-	const why = "the upgrade didn't finish on its host, which rolled it back"
-	if err := h.writeUpgrade(p.SandboxID, upgradeRecord{OperationID: p.OperationID, State: "failed", Code: proto.ErrUnavailable, Error: why}); err != nil {
-		return proto.UpgradeOutcome{}, err
-	}
-	return proto.UpgradeOutcome{State: "failed", Error: why}, nil
+	return proto.UpgradeOutcome{State: "failed", Error: upgradeUndone}, nil
 }
 
 // freezeIsolate and thawIsolate are sandbox.upgrade.freeze and .thaw: an isolate held still while Kantel copies its

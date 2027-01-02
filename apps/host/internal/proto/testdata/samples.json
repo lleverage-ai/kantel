@@ -611,6 +611,7 @@
 				"data": "cGFydA==",
 				"mode": 384,
 				"fence": 1,
+				"piece": "pw_1",
 				"admission": "adm_1"
 			},
 			"result": { "ok": true, "fenced": true }

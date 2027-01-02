@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -197,6 +198,7 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 	if len(h.tiers) == 0 {
 		return nil, errors.New("this host can run no sandbox tier: run `kantel-host doctor`")
 	}
+	h.endUpgrades()
 	if cfg.ImagePatching {
 		h.startImagePatching(kvm)
 	} else if cfg.ImageSource != nil {
@@ -422,18 +424,27 @@ func (h *Host) sandboxEvent(info proto.SandboxInfo) {
 func (h *Host) List() []proto.SandboxInfo {
 	making := h.making.list()
 	out := []proto.SandboxInfo{} // [], not null, on a host with none
+	at := map[string]int{}
+	// The isolates looked at first: one that becomes a microVM meanwhile is then seen as the one, the other or both, never as
+	// neither.
+	has := map[string][]proto.SandboxInfo{}
+	for _, name := range slices.Backward(h.order) {
+		has[name] = h.tiers[name].List()
+	}
 	for _, name := range h.order {
-		out = append(out, h.tiers[name].List()...)
-	}
-	if len(making) == 0 {
-		return out
-	}
-	has := make(map[string]bool, len(out))
-	for _, info := range out {
-		has[info.ID] = true
+		for _, info := range has[name] {
+			i, twice := at[info.ID]
+			if !twice {
+				at[info.ID] = len(out)
+				out = append(out, info)
+			} else if h.staged(info.ID) || !h.tiers[out[i].Tier].Has(info.ID) {
+				// An upgrade's two, its microVM first: the isolate, while that is being made, or was undone since.
+				out[i] = info
+			}
+		}
 	}
 	for _, info := range making {
-		if !has[info.ID] {
+		if _, listed := at[info.ID]; !listed {
 			out = append(out, info)
 		}
 	}

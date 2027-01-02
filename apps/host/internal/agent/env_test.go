@@ -374,6 +374,47 @@ func TestKeptFencesOutlastTheAgent(t *testing.T) {
 	}
 }
 
+// A piece of set-up that wrote a file, sent again as whoever sent it couldn't tell, leaves what the sandbox has made of
+// the file since: through the agent's restart, and however long after. Another piece's write replaces it, as does one
+// that names none, and a sandbox made again under the ID has nothing written yet.
+func TestAPieceOfSetUpWritesAFileOnce(t *testing.T) {
+	for _, tierName := range []string{microvm.Tier, isolate.Tier} {
+		t.Run(tierName, func(t *testing.T) {
+			tier := newEnvTier(t, tierName)
+			tier.state["sbx_1"] = proto.StateRunning
+			h := newEnvHost(t, tier)
+			write := func(piece string, fence int64, content, want string) {
+				t.Helper()
+				data := base64.StdEncoding.EncodeToString([]byte(content))
+				p := proto.FileParams{SandboxID: "sbx_1", Path: "/a", Data: data, Fence: fence, Piece: piece}
+				if err := call(t, h, proto.MethodFileWrite, p); err != nil {
+					t.Fatal(err)
+				}
+				if got := tier.files["/a"]; got != want {
+					t.Fatalf("the file is %q after %s's write, want %q", got, piece, want)
+				}
+			}
+			write("pw_1", 1, "given", "given")
+			tier.files["/a"] = "changed since"
+			write("pw_1", 2, "given", "changed since")
+			// The second try's fence counts, though it wrote nothing.
+			write("pw_0", 1, "older", "changed since")
+
+			h = newEnvHost(t, tier)
+			long := tier.fences["/a"]
+			long.At = time.Now().Add(-fencesKept - time.Minute).UnixMilli()
+			tier.fences["/a"] = long
+			write("pw_1", 3, "given", "changed since")
+			write("pw_2", 4, "another's", "another's")
+			write("", 5, "from an older Kantel", "from an older Kantel")
+			write("pw_2", 6, "another's", "another's")
+
+			tier.fences, tier.files["/a"] = nil, ""
+			write("pw_2", 7, "another's", "another's")
+		})
+	}
+}
+
 // A write whose fence can't be kept fails, so its set-up is done again, and holds back older ones meanwhile.
 func TestAFenceThatCannotBeKeptFailsItsWrite(t *testing.T) {
 	tier := newEnvTier(t, microvm.Tier)

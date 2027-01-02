@@ -261,7 +261,7 @@ describe("the host protocol's samples", () => {
 		await service.sandboxes.fork("sbx_1", { newId: "sbx_2", ...signing });
 		await backend.start("sbx_1", { env: {}, eligibleHosts: [hostId], ...signing });
 		host.answer = (method) => (method === HostMethods.fileWrite ? { ok: true, fenced: true } : undefined);
-		const written = await backend.writeFile("sbx_1", "/a", new Uint8Array([1]), 0o600, { fence: 1 });
+		const written = await backend.writeFile("sbx_1", "/a", new Uint8Array([1]), 0o600, { fence: 1, piece: "pw_1" });
 		expect(written).toMatchObject({ fenced: true });
 		host.answer = () => ({});
 		await backend.deleteFile("sbx_1", "/a");
@@ -275,7 +275,7 @@ describe("the host protocol's samples", () => {
 			"sandbox.create": expect.arrayContaining(["sshAuthorizedKeys", ...boot]),
 			"sandbox.fork": expect.arrayContaining(boot),
 			"sandbox.start": expect.arrayContaining(boot),
-			"sandbox.files.write": expect.arrayContaining(["fence"]),
+			"sandbox.files.write": expect.arrayContaining(["fence", "piece"]),
 			"sandbox.files.delete": expect.arrayContaining(["recursive"]),
 			"sandbox.secrets": expect.arrayContaining(["version"]),
 			"sticky.delete": expect.arrayContaining(["version"]),

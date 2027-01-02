@@ -175,6 +175,7 @@ func New(cfg Config) (*Manager, error) {
 		if json.Unmarshal(raw, &s.meta) != nil {
 			continue
 		}
+		s.freeze(s.meta.Frozen)
 		// An isolate keeps nothing in memory, so a sandbox that was running is running again: its next command
 		// loads it.
 		m.info(s)

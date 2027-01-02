@@ -47,6 +47,16 @@ export interface EgressEntryFilter {
 	readonly keepSeq?: number | undefined;
 }
 
+/** One row read from an account's newest-first egress index (`EgressReads.accountEntries`). */
+export interface AccountEgressRow {
+	readonly seq: number;
+	readonly id: string;
+	readonly at: number;
+	readonly sandboxId: string;
+	/** The full entry when it matched `filter` (or when no `filter` was given). */
+	readonly entry?: StoredEgressEntry;
+}
+
 /** Reads of the egress log, by the indexes it has: `egress-log.ts` makes one log of several sandboxes' with them. */
 export interface EgressReads {
 	/** The next `take` places in each sandbox's log, newest first, strictly past `after`; one list for each asked for. */
@@ -56,6 +66,19 @@ export interface EgressReads {
 	): Promise<readonly (readonly NewestCursor[])[]>;
 	/** The entries at these places in the store, by place, narrowed by `filter` where given. One trimmed since is missing. */
 	at(seqs: readonly number[], filter?: EgressEntryFilter): Promise<ReadonlyMap<number, StoredEgressEntry>>;
+	/**
+	 * Up to `limit` entries of `accountId`'s log, newest first (`at DESC, seq DESC`), strictly past `after`.
+	 * When `filter` is given, non-matching entries omit `entry` so full payloads aren't sent back while keeping their
+	 * place and `sandboxId` for visibility checks and cursor tracking.
+	 */
+	accountEntries(
+		accountId: string,
+		options: {
+			readonly after?: NewestCursor | undefined;
+			readonly limit: number;
+			readonly filter?: Pick<EgressEntryFilter, "decision" | "swapped"> | undefined;
+		},
+	): Promise<readonly AccountEgressRow[]>;
 	/** The ID of the log's last entry to arrive, where a reader of what arrives from now on begins; `""` for none. */
 	arrivals(log: FollowedLog): Promise<string>;
 	/**
@@ -154,6 +177,31 @@ function memoryEgressReads(egress: MemoryTable<StoredEgressEntry>): EgressReads 
 					return [[seq, structuredClone(record)]];
 				}),
 			);
+		},
+		async accountEntries(accountId, { after, limit, filter }) {
+			const narrowed = filter !== undefined && (filter.decision !== undefined || filter.swapped !== undefined);
+			return egress
+				.entries()
+				.filter(({ record }) => record.accountId === accountId)
+				.filter(
+					({ record, seq }) =>
+						after === undefined || record.at < after.at || (record.at === after.at && seq < after.seq),
+				)
+				.sort((a, b) => b.record.at - a.record.at || b.seq - a.seq)
+				.slice(0, Math.max(0, limit))
+				.map(({ record, seq }): AccountEgressRow => {
+					const matched =
+						!narrowed ||
+						((filter.decision === undefined || record.decision === filter.decision) &&
+							(filter.swapped === undefined || record.swapped.length > 0 === filter.swapped));
+					return {
+						seq,
+						id: record.id,
+						at: record.at,
+						sandboxId: record.sandboxId,
+						...(matched ? { entry: structuredClone(record) } : {}),
+					};
+				});
 		},
 		arrivals: async ({ accountId, sandboxId }) => ofAccount(accountId).filter(isOf(sandboxId)).at(-1)?.id ?? "",
 		async arrived({ accountId, sandboxId }, last, limit) {

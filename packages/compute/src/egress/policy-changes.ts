@@ -15,7 +15,7 @@ import {
 	secretsVersionOf,
 	signingVersionOf,
 } from "../environments/environment-resolution.ts";
-import { pendingWithout } from "../environments/environment-setup.ts";
+import { pendingWithout } from "../environments/pending-set-up.ts";
 import type { SandboxRecords } from "../sandbox-records.ts";
 import type { ComputeStore, StoredPolicyChange, StoredSandbox } from "../store.ts";
 import { randomId } from "../util.ts";

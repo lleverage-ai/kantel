@@ -1,5 +1,10 @@
 package proto
 
+import (
+	"cmp"
+	"slices"
+)
+
 // FeatureFileStreams: the host serves sandbox.files.open (FileOpenParams), a file's bytes on a port stream, for the
 // sandboxes of a tier that streams files (the microVM tier), and acks a write's bytes as the sandbox takes them
 // (stream.ack).
@@ -31,6 +36,10 @@ type FileParams struct {
 	// the highest the host has taken for the sandbox is from an older set-up, delivered late, and is dropped (answered
 	// {ok, fenced}), so it never lands over a newer one. 0 is unfenced.
 	Fence int64 `json:"fence,omitempty"`
+	// Piece, with a Fence, is the piece of set-up (its ID in Kantel's record of what is pending) the write is part of. Sent
+	// again, by whichever gateway, as it couldn't tell whether the first was made, it is answered as written and the file
+	// left as it is: the sandbox may have changed it since. A host from before it writes the file again.
+	Piece string `json:"piece,omitempty"`
 	// Admission, for a write, is the placement it is for (CreateParams.Admission): a microVM made for another, which has
 	// the sandbox's ID since, refuses it (conflict). Absent, whichever microVM has the ID takes it.
 	Admission string `json:"admission,omitempty"`
@@ -51,19 +60,36 @@ const FileReadsMax = 256
 // keeps them in the sandbox's record: an agent that restarts has them, and a move takes them to the sandbox's next host.
 type SetUpFences map[string]SetUpFence
 
-// SetUpFence is the highest fence taken of a path, and when it was (Unix milliseconds).
+// SetUpFence is the highest fence taken of a path, when it was (Unix milliseconds), and the piece of set-up that wrote it
+// (FileParams.Piece), none from a Kantel or host from before pieces were said.
 type SetUpFence struct {
-	Fence int64 `json:"fence"`
-	At    int64 `json:"at"`
+	Fence int64  `json:"fence"`
+	At    int64  `json:"at"`
+	Piece string `json:"piece,omitempty"`
 }
 
-// With is a copy of f with taken as path's, and without those taken before since.
+// SetUpPiecesKept is how many paths' pieces are kept past their fences' time: as many as a sandbox may have pending at
+// once (MAX_SANDBOX_ENVIRONMENTS environments of MAX_ENVIRONMENT_FILES files, in packages/compute/src/environments).
+const SetUpPiecesKept = 200
+
+// With is a copy of f with taken as path's. A fence taken before since holds back nothing any more, but the piece that
+// took it may still be sent again, by the sandbox's next start, however long it was stopped: of those, the latest
+// SetUpPiecesKept stay.
 func (f SetUpFences) With(path string, taken SetUpFence, since int64) SetUpFences {
 	out := SetUpFences{path: taken}
+	var past []string
 	for p, kept := range f {
-		if p != path && kept.At >= since {
+		switch {
+		case p == path:
+		case kept.At >= since:
 			out[p] = kept
+		case kept.Piece != "":
+			past = append(past, p)
 		}
+	}
+	slices.SortFunc(past, func(a, b string) int { return cmp.Compare(f[b].At, f[a].At) })
+	for _, p := range past[:min(len(past), SetUpPiecesKept)] {
+		out[p] = f[p]
 	}
 	return out
 }
