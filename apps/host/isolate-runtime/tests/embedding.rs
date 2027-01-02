@@ -65,7 +65,6 @@ fn an_embedder_runs_its_own_guest_and_ops() {
         .block_on(
             shell.exec(
                 &json!({ "command": "hello", "manifest": {} }),
-                json!({}),
                 kantel_isolate::engine()
                     .filesystem
                     .open("sandbox-1", &json!({}))
@@ -86,7 +85,6 @@ fn an_embedder_runs_its_own_guest_and_ops() {
         .block_on(
             shell.exec(
                 &json!({ "command": "spin", "manifest": {} }),
-                json!({}),
                 kantel_isolate::engine()
                     .filesystem
                     .open("sandbox-1", &json!({}))
@@ -102,7 +100,6 @@ fn an_embedder_runs_its_own_guest_and_ops() {
         .block_on(
             shell.exec(
                 &json!({ "command": "again", "manifest": {} }),
-                json!({}),
                 kantel_isolate::engine()
                     .filesystem
                     .open("sandbox-1", &json!({}))
