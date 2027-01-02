@@ -54,6 +54,7 @@ export function setup(
 		| "requireConfinedVms"
 		| "snapshotExpiry"
 		| "snapshotExpiryDelayMs"
+		| "liveRelay"
 	> = {},
 ) {
 	const api = createComputeApi({
