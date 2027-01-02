@@ -587,16 +587,22 @@ func DefaultIO() *IO {
 	cwd, _ := os.Getwd()
 	env := EnvOf(os.Environ())
 	self := invokedAs()
+	// A question is asked only where stdin and stderr are terminals: with either /dev/null it would be seen or answered by
+	// nobody. Stdout sent there is still a person's: kantel desktop opens the browser for them.
+	columns, _ := terminalOf(os.Stdout)
+	_, stderrTTY := terminalOf(os.Stderr)
+	_, stdinTTY := terminalOf(os.Stdin)
 	return &IO{
 		Stdout: os.Stdout, Stderr: os.Stderr, Stdin: os.Stdin,
-		StdoutTTY: isTerminal(os.Stdout), StderrTTY: isTerminal(os.Stderr), StdinTTY: isTerminal(os.Stdin),
-		Columns: columnsOf(os.Stdout),
+		StdoutTTY: isDevice(os.Stdout), StderrTTY: stderrTTY, StdinTTY: stdinTTY,
+		Columns: columns,
 		Env:     env, Home: home, ConfigDir: ConfigDir(env, home), Cwd: cwd,
 		HTTP: api.DefaultHTTP, Now: time.Now, OpenURL: openInBrowser, Self: self,
 	}
 }
 
-func isTerminal(f *os.File) bool {
+// isDevice is whether f is a character device: a terminal, or /dev/null and its like.
+func isDevice(f *os.File) bool {
 	info, err := f.Stat()
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }

@@ -5,6 +5,7 @@ package kantel
 
 import (
 	"encoding/json"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -46,7 +47,7 @@ func egressPolicyCommand() *cli.Command {
 					{"allowed", strings.Join(policy.Allow, ", ")},
 					{"denied", strings.Join(policy.Deny, ", ")},
 					{"upstream proxy", upstream},
-					{"change it at", egressPage(client)},
+					{"change it at", egressPage(client, policy)},
 				})
 			})
 			return nil
@@ -54,8 +55,11 @@ func egressPolicyCommand() *cli.Command {
 	}
 }
 
-// egressPage is the address of the console's Egress page, which a gateway serves beside its API.
-func egressPage(client *api.Client) string { return cli.Origin(client.BaseURL) + "/egress" }
+// egressPage is the address of the console's Egress page, which a gateway serves beside its API, for the policy's own
+// account: without it the console shows the one it was last used in.
+func egressPage(client *api.Client, policy *api.ProxySettings) string {
+	return cli.Origin(client.BaseURL) + "/egress?account=" + url.QueryEscape(policy.AccountID)
+}
 
 // mayReach is the policy in the console's words: a default of deny with nothing allowed is nothing.
 func mayReach(policy *api.ProxySettings) string {
@@ -147,7 +151,7 @@ func editEgressList(c *cli.Context, action string) error {
 		return text
 	})
 	if !c.JSON {
-		for _, note := range listNotes(policy, egressPage(client), action, domains, remove) {
+		for _, note := range listNotes(policy, egressPage(client, policy), action, domains, remove) {
 			c.Note(note)
 		}
 	}

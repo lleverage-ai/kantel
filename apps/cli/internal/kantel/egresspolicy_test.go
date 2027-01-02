@@ -28,7 +28,7 @@ func TestEgressPolicyShowsWhatTheConsoleDoes(t *testing.T) {
 		// What it can't change itself, it gives the address of: the console's page, where this Kantel is.
 		says, page, _ := strings.Cut(r.Stdout, "change it at  ")
 		eq(t, "says", says, want)
-		matches(t, "page", page, `^http://127\.0\.0\.1:\d+/egress\n$`)
+		matches(t, "page", page, `^http://127\.0\.0\.1:\d+/egress\?account=acc_1\n$`)
 	}
 }
 
@@ -86,6 +86,7 @@ func TestEgressPolicyListsSayWhatTheyCameTo(t *testing.T) {
 	r, _ = edit(map[string]any{"enabled": false}, "deny", "example.com")
 	eq(t, "off", r.Stdout, "Denied for every sandbox: example.com.\n")
 	contains(t, "off", r.Stderr, "The proxy is off, so this doesn't apply yet. Turn it on at http://127.0.0.1:")
+	contains(t, "off, in this account", r.Stderr, "/egress?account=acc_1.")
 
 	r, _ = edit(map[string]any{"deny": []any{"*.example.com"}}, "allow", "api.example.com")
 	contains(t, "denied too", r.Stderr, "deny wins: *.example.com.")
@@ -93,6 +94,7 @@ func TestEgressPolicyListsSayWhatTheyCameTo(t *testing.T) {
 	contains(t, "some of it denied", r.Stderr, "deny wins: api.example.com, *.eu.example.com. ")
 	r, _ = edit(map[string]any{"defaultAction": "allow"}, "allow", "api.example.com")
 	contains(t, "anything", r.Stderr, "They may reach anything as it is")
+	contains(t, "anything, in this account", r.Stderr, "/egress?account=acc_1.")
 
 	r, _ = edit(nil, "allow", "https://example.com")
 	eq(t, "a URL", r.Code, 2)
