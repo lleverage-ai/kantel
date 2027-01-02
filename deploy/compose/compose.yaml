@@ -94,6 +94,10 @@ services:
       # behind a TLS proxy: invites link to it, and hosts on other machines
       # reach the gateway there.
       KANTEL_PUBLIC_URL: ${KANTEL_PUBLIC_URL:-}
+      # Reverse proxies whose X-Forwarded-For header sign-in rate limiting
+      # trusts: comma-separated IP addresses or CIDR ranges, such as
+      # 127.0.0.1,10.0.0.0/8. Empty (default) ignores X-Forwarded-For.
+      KANTEL_TRUSTED_PROXIES: ${KANTEL_TRUSTED_PROXIES:-}
       # Sign-in with GitHub and Google beside email codes: an OAuth client
       # of each, made by you, with its callback at
       # KANTEL_PUBLIC_URL/auth/oauth/<github|google>/callback. A provider
