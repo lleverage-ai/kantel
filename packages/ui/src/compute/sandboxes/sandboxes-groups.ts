@@ -21,37 +21,161 @@ export const visibleRowCount = (total: number, made: number): number =>
 
 const ALL_NEAR = { has: () => true };
 
-/** Whether the browser says when it lays out what it had skipped; where it doesn't, every row is made whole. */
-const SAYS_NEAR = typeof document !== "undefined" && "oncontentvisibilityautostatechange" in document.documentElement;
+/** Whether the browser says when it lays out what it had skipped; where it doesn't, one IntersectionObserver watches instead. */
+const saysNear = () =>
+	typeof document !== "undefined" && "oncontentvisibilityautostatechange" in document.documentElement;
+
+/**
+ * Applies a batch of group visibility updates (`key -> near`) to `near` (`keepSeen = false`) or `seen`
+ * (`keepSeen = true`), returning `current` unchanged when nothing moves so React skips a redraw.
+ */
+export function applyNearChanges(
+	current: ReadonlySet<number>,
+	changes: ReadonlyMap<number, boolean>,
+	keepSeen: boolean,
+): ReadonlySet<number> {
+	let next: Set<number> | undefined;
+	for (const [key, isNear] of changes) {
+		const state = next ?? current;
+		if (isNear) {
+			if (!state.has(key)) {
+				next ??= new Set(current);
+				next.add(key);
+			}
+		} else if (!keepSeen && state.has(key)) {
+			next ??= new Set(current);
+			next.delete(key);
+		}
+	}
+	return next ?? current;
+}
+
+/**
+ * Watches `[data-group]` children of `list` through one shared IntersectionObserver (for browsers without
+ * `contentvisibilityautostatechange`), recreating it only when `resize` or list growth changes which element scrolls
+ * `list`. Call `sync()` as groups come and go to observe new ones and drop removed ones without recreating it.
+ */
+export function watchNearGroups(
+	list: HTMLElement,
+	onChange: (changes: ReadonlyMap<number, boolean>) => void,
+): { readonly sync: () => void; readonly stop: () => void } {
+	let observer: IntersectionObserver | undefined;
+	let root: HTMLElement | null = null;
+	const observed = new Set<Element>();
+
+	const observeCurrent = () => {
+		if (observer === undefined) return;
+		const current = new Set(list.querySelectorAll("[data-group]"));
+		for (const node of observed) {
+			if (!current.has(node)) {
+				observer.unobserve(node);
+				observed.delete(node);
+			}
+		}
+		for (const node of current) {
+			if (!observed.has(node)) {
+				observer.observe(node);
+				observed.add(node);
+			}
+		}
+	};
+
+	const attach = () => {
+		const scroller = scrollerOf(list);
+		if (observer !== undefined && scroller === root) return;
+		observer?.disconnect();
+		observed.clear();
+		root = scroller;
+		observer = new IntersectionObserver(
+			(entries) => {
+				const changes = new Map<number, boolean>();
+				for (const entry of entries) {
+					const key = Number((entry.target as HTMLElement).dataset.group);
+					if (!Number.isNaN(key)) changes.set(key, entry.isIntersecting);
+				}
+				if (changes.size > 0) onChange(changes);
+			},
+			{ root, rootMargin: SCROLL_AHEAD },
+		);
+		observeCurrent();
+	};
+
+	const sync = () => {
+		if (observer === undefined) return;
+		if (scrollerOf(list) !== root) {
+			attach();
+			return;
+		}
+		observeCurrent();
+	};
+
+	attach();
+	window.addEventListener("resize", attach, { passive: true });
+	return {
+		sync,
+		stop: () => {
+			observer?.disconnect();
+			observed.clear();
+			observer = undefined;
+			window.removeEventListener("resize", attach);
+		},
+	};
+}
 
 /**
  * The groups of rows in view or near it, those that have been, by key (`data-group`), and the ref for what holds them.
  * One that has been keeps its rows whole: one that scrolled away may have a dialog open or a name half typed.
  */
-function useNearGroups(): readonly [
+function useNearGroups(
+	groups: readonly RowGroup<Sandbox>[],
+): readonly [
 	Pick<ReadonlySet<number>, "has">,
 	Pick<ReadonlySet<number>, "has">,
 	(list: HTMLElement | null) => (() => void) | undefined,
 ] {
 	const [near, setNear] = useState<ReadonlySet<number>>(new Set());
 	const [seen, setSeen] = useState<ReadonlySet<number>>(new Set());
-	const watch = useCallback((list: HTMLElement | null) => {
-		if (list === null) return undefined;
-		const onChange = (event: Event) => {
-			const { skipped } = event as Event & { readonly skipped?: boolean };
-			const key = Number((event.target as HTMLElement).dataset.group);
-			if (skipped === true) {
-				setNear((current) => (current.has(key) ? new Set([...current].filter((other) => other !== key)) : current));
-				return;
-			}
-			const withKey = (current: ReadonlySet<number>) => (current.has(key) ? current : new Set(current).add(key));
-			setNear(withKey);
-			setSeen(withKey);
-		};
-		list.addEventListener("contentvisibilityautostatechange", onChange, true);
-		return () => list.removeEventListener("contentvisibilityautostatechange", onChange, true);
+	const [list, setList] = useState<HTMLElement | null>(null);
+	const watcher = useRef<ReturnType<typeof watchNearGroups> | null>(null);
+
+	const watch = useCallback((node: HTMLElement | null) => {
+		if (saysNear()) {
+			if (node === null) return undefined;
+			const onChange = (event: Event) => {
+				const { skipped } = event as Event & { readonly skipped?: boolean };
+				const key = Number((event.target as HTMLElement).dataset.group);
+				if (Number.isNaN(key)) return;
+				const changes = new Map([[key, skipped !== true]]);
+				setNear((current) => applyNearChanges(current, changes, false));
+				if (skipped !== true) setSeen((current) => applyNearChanges(current, changes, true));
+			};
+			node.addEventListener("contentvisibilityautostatechange", onChange, true);
+			return () => node.removeEventListener("contentvisibilityautostatechange", onChange, true);
+		}
+		setList(node);
+		return undefined;
 	}, []);
-	return SAYS_NEAR ? [near, seen, watch] : [ALL_NEAR, ALL_NEAR, watch];
+
+	useEffect(() => {
+		if (saysNear() || list === null || typeof IntersectionObserver === "undefined") return;
+		const active = watchNearGroups(list, (changes) => {
+			setNear((current) => applyNearChanges(current, changes, false));
+			setSeen((current) => applyNearChanges(current, changes, true));
+		});
+		watcher.current = active;
+		return () => {
+			watcher.current = null;
+			active.stop();
+		};
+	}, [list]);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `groups` changes which `[data-group]` children exist
+	useEffect(() => {
+		watcher.current?.sync();
+	}, [groups]);
+
+	const tracks = saysNear() || typeof IntersectionObserver !== "undefined";
+	return tracks ? [near, seen, watch] : [ALL_NEAR, ALL_NEAR, watch];
 }
 
 /** What a group of rows has, on either width. */
@@ -175,7 +299,7 @@ export function useRowGroups(
 		lastGroups.current = groupRows(rows, groupOf, lastGroups.current);
 		return lastGroups.current;
 	}, [sandboxes, shownCount, groupOf]);
-	const [near, seen, watchGroups] = useNearGroups();
+	const [near, seen, watchGroups] = useNearGroups(groups);
 	const lastTicks = useRef<ReadonlyMap<number, ReadonlySet<string>>>(new Map());
 	const ticks = useMemo(() => {
 		lastTicks.current = ticksOf(groups, ticked, lastTicks.current);
