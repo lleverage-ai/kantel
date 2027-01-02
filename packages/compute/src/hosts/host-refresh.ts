@@ -81,6 +81,29 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 	const hostMeshAddress = new Map<string, string>();
 	// Each host's mesh health as the backend last said, kept as its memory is: it moves on every heartbeat too.
 	const hostMesh = new Map<string, computeSchema.HostMesh>();
+	// Per-host freshness and publication serialisation across overlapping refresh scopes (`ensureHosts`,
+	// `ensureAccountHosts`, `ensureHost`): disjoint hosts run independently, while overlapping scopes never let an
+	// older backend observation overwrite a newer one in the store or caches.
+	let nextObservationSeq = 0;
+	let publishTick = 0;
+	const hostPublishedSeq = new Map<string, number>();
+	const hostPublishedTick = new Map<string, number>();
+	const hostPublishedRecord = new Map<string, StoredHost>();
+	const hostLocks = new Map<string, Promise<void>>();
+
+	function withHostLock<T>(hostId: string, work: () => Promise<T>): Promise<T> {
+		const previous = hostLocks.get(hostId) ?? Promise.resolve();
+		const run = previous.then(work, work);
+		const tail = run.then(
+			() => undefined,
+			() => undefined,
+		);
+		hostLocks.set(hostId, tail);
+		void tail.then(() => {
+			if (hostLocks.get(hostId) === tail) hostLocks.delete(hostId);
+		});
+		return run;
+	}
 
 	/** Batched join-token lookup for all unseen host IDs in one store read (oldest token per host). */
 	async function enrolmentsOf(unseenIds: readonly string[]): Promise<Map<string, StoredJoinToken>> {
@@ -159,6 +182,8 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 		records: readonly StoredHost[],
 		listedPools: readonly StoredPool[],
 		scope: RefreshScope,
+		observationSeq: number,
+		tickAtStart: number,
 	): Promise<StoredHost[]> {
 		const allById = new Map(records.map((record) => [record.id, record]));
 		const candidateHosts =
@@ -216,20 +241,10 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 		};
 		let templateInputsChanged = false;
 		if (scope.kind === "all") {
-			hostMemory.clear();
-			hostMeshAddress.clear();
-			hostMesh.clear();
 			poolsReadByOwner.clear();
 			for (const [owner, owned] of ownerPools) poolsReadByOwner.set(owner, owned);
 		} else {
 			for (const owner of scope.owners) poolsReadByOwner.set(owner, ownerPools.get(owner) ?? []);
-			for (const record of scopedRecords) {
-				if (!advertised.has(record.id)) {
-					hostMemory.delete(record.id);
-					hostMesh.delete(record.id);
-					hostMeshAddress.delete(record.id);
-				}
-			}
 		}
 		// Mesh addresses are up only in pools with sync on: a host in another is no holder to fetch from (taken below).
 		const syncing = new Set<string>();
@@ -238,10 +253,6 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 		}
 
 		for (const { host, known, enrolment, accountId } of scopedHosts) {
-			if (host.memory !== undefined) hostMemory.set(host.id, host.memory);
-			else hostMemory.delete(host.id);
-			if (host.mesh !== undefined) hostMesh.set(host.id, host.mesh);
-			else hostMesh.delete(host.id);
 			const reachable = host.connected !== false;
 			// Its pool: the one it is in; else, first seen, the one its join token named; else (one from before pools, or
 			// a pool that has gone) its owner's default (`poolFor`). A revoked host's is left.
@@ -296,115 +307,174 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 					lastSeenAt: host.lastSeenAt ?? (reachable ? now() : current.lastSeenAt),
 				};
 			};
-			const kept = (written: StoredHost | undefined) => {
-				if (written !== undefined) byId.set(host.id, written);
-			};
-			if (known !== undefined) {
-				const next = refresh(known);
-				byId.set(host.id, next);
-				if (hostChanged(known, next)) {
-					if (hostTemplateChanged(known, next)) templateInputsChanged = true;
-					write(store.hosts.update(host.id, refresh, known).then(kept));
-				}
-				continue;
-			}
-			templateInputsChanged = true;
-			const joined: StoredHost = {
-				id: host.id,
-				name: host.name,
-				state: reachable ? "online" : "unreachable",
-				version: host.version,
-				...hostVersions(host),
-				os: host.os,
-				arch: host.arch,
-				tiers: [...host.tiers],
-				kvm: host.kvm,
-				nestedVirtualisation: host.nestedVirtualisation,
-				...saidOf(host),
-				capacity: { ...host.capacity },
-				...(host.diskUsage === undefined ? {} : { diskUsage: { ...host.diskUsage } }),
-				allocated: { sandboxes: 0, vcpus: 0, memoryMb: 0, diskGb: 0 },
-				labels: { ...host.labels },
-				...(accountId === undefined ? {} : { accountId }),
-				...(poolId === undefined ? {} : { poolId }),
-				...(enrolment === undefined ? {} : { joinTokenId: enrolment.id }),
-				joinedAt: now(),
-				lastSeenAt: now(),
-			};
-			byId.set(host.id, joined);
-			// Another gateway saw it first: refresh what that one wrote.
+
 			write(
-				store.hosts
-					.insert(joined)
-					.then(async (inserted) => (inserted ? undefined : kept(await store.hosts.update(host.id, refresh)))),
+				withHostLock(host.id, async () => {
+					if ((hostPublishedSeq.get(host.id) ?? 0) > observationSeq) {
+						const fresher = hostPublishedRecord.get(host.id);
+						if (fresher !== undefined) byId.set(host.id, fresher);
+						return;
+					}
+					const overlapped = (hostPublishedTick.get(host.id) ?? 0) > tickAtStart;
+					let published: StoredHost;
+					if (known !== undefined) {
+						const next = refresh(known);
+						published = next;
+						if (hostChanged(known, next)) {
+							if (hostTemplateChanged(known, next)) templateInputsChanged = true;
+							const written = await store.hosts.update(host.id, refresh, overlapped ? undefined : known);
+							if (written !== undefined) published = written;
+						} else if (overlapped) {
+							const written = await store.hosts.update(host.id, (current) => {
+								const updated = refresh(current);
+								if (!hostChanged(current, updated)) return undefined;
+								if (hostTemplateChanged(current, updated)) templateInputsChanged = true;
+								return updated;
+							});
+							if (written !== undefined) published = written;
+						}
+					} else {
+						templateInputsChanged = true;
+						const joined: StoredHost = {
+							id: host.id,
+							name: host.name,
+							state: reachable ? "online" : "unreachable",
+							version: host.version,
+							...hostVersions(host),
+							os: host.os,
+							arch: host.arch,
+							tiers: [...host.tiers],
+							kvm: host.kvm,
+							nestedVirtualisation: host.nestedVirtualisation,
+							...saidOf(host),
+							capacity: { ...host.capacity },
+							...(host.diskUsage === undefined ? {} : { diskUsage: { ...host.diskUsage } }),
+							allocated: { sandboxes: 0, vcpus: 0, memoryMb: 0, diskGb: 0 },
+							labels: { ...host.labels },
+							...(accountId === undefined ? {} : { accountId }),
+							...(poolId === undefined ? {} : { poolId }),
+							...(enrolment === undefined ? {} : { joinTokenId: enrolment.id }),
+							joinedAt: now(),
+							lastSeenAt: now(),
+						};
+						published = joined;
+						// Another gateway saw it first: refresh what that one wrote.
+						const inserted = await store.hosts.insert(joined);
+						if (!inserted) {
+							const written = await store.hosts.update(host.id, refresh);
+							if (written !== undefined) published = written;
+						}
+					}
+					byId.set(host.id, published);
+					hostPublishedSeq.set(host.id, observationSeq);
+					hostPublishedTick.set(host.id, ++publishTick);
+					hostPublishedRecord.set(host.id, published);
+					if (host.memory !== undefined) hostMemory.set(host.id, host.memory);
+					else hostMemory.delete(host.id);
+					if (host.mesh !== undefined) hostMesh.set(host.id, host.mesh);
+					else hostMesh.delete(host.id);
+					if (published.state === "revoked") {
+						hostMeshAddress.delete(host.id);
+					} else {
+						// Its mesh address, given in the registry's pool: only while that is the pool here too (a move the
+						// registry hasn't taken yet has an address in the pool it left) and it has sync on.
+						if (
+							host.meshAddress !== undefined &&
+							host.poolId === published.poolId &&
+							syncing.has(published.poolId ?? "")
+						) {
+							hostMeshAddress.set(host.id, host.meshAddress);
+						} else {
+							hostMeshAddress.delete(host.id);
+						}
+						// The registry keeps each host's pool too, for what runs on the hosts (the mesh): told where it differs.
+						if (published.poolId !== undefined && host.poolId !== published.poolId) {
+							tellPool(published.id, published.poolId, host.poolId !== undefined);
+						}
+					}
+				}),
 			);
 		}
 		// A host the backend no longer has (account hosts switched off, say) can't take sandboxes: it is unreachable,
 		// so placement passes it over, its record (owner, revocation, sandboxes) kept for when the backend has it again.
 		for (const record of scopedRecords) {
+			if (advertised.has(record.id)) continue;
 			// One that isn't here now goes into a pool that exists too.
-			const poolId =
-				advertised.has(record.id) || record.state === "revoked"
-					? record.poolId
-					: poolFor(poolOwnerOf(record), record.poolId);
-			if (poolId !== undefined && poolId !== record.poolId) {
-				templateInputsChanged = true;
-				byId.set(record.id, { ...(byId.get(record.id) ?? record), poolId });
-				write(
-					store.hosts
-						.update(
+			const poolId = record.state === "revoked" ? record.poolId : poolFor(poolOwnerOf(record), record.poolId);
+			write(
+				withHostLock(record.id, async () => {
+					if ((hostPublishedSeq.get(record.id) ?? 0) > observationSeq) {
+						const fresher = hostPublishedRecord.get(record.id);
+						if (fresher !== undefined) byId.set(record.id, fresher);
+						return;
+					}
+					const overlapped = (hostPublishedTick.get(record.id) ?? 0) > tickAtStart;
+					let published = byId.get(record.id) ?? record;
+					if (poolId !== undefined && poolId !== record.poolId) {
+						templateInputsChanged = true;
+						published = { ...published, poolId };
+						const written = await store.hosts.update(
 							record.id,
 							(current) => (current.poolId === record.poolId ? { ...current, poolId } : undefined),
-							record,
-						)
-						.then(() => undefined),
+							overlapped ? undefined : record,
+						);
+						if (written !== undefined) published = written;
+					}
+					if (record.state === "online" || overlapped) {
+						const written = await store.hosts.update(
+							record.id,
+							(current) => {
+								if (current.state !== "online") return undefined;
+								templateInputsChanged = true;
+								return { ...current, state: "unreachable" };
+							},
+							overlapped ? undefined : record,
+						);
+						if (written !== undefined) published = written;
+						else if (record.state === "online") {
+							templateInputsChanged = true;
+							published = { ...published, state: "unreachable" };
+						}
+					}
+					byId.set(record.id, published);
+					hostPublishedSeq.set(record.id, observationSeq);
+					hostPublishedTick.set(record.id, ++publishTick);
+					hostPublishedRecord.set(record.id, published);
+					hostMemory.delete(record.id);
+					hostMesh.delete(record.id);
+					hostMeshAddress.delete(record.id);
+				}),
+			);
+		}
+		if (scope.kind === "all") {
+			// Drop transient caches for hosts no longer advertised, without clobbering any host already refreshed by a newer pass.
+			for (const id of new Set([...hostMemory.keys(), ...hostMesh.keys(), ...hostMeshAddress.keys()])) {
+				if (advertised.has(id)) continue;
+				write(
+					withHostLock(id, async () => {
+						if ((hostPublishedSeq.get(id) ?? 0) > observationSeq) return;
+						hostMemory.delete(id);
+						hostMesh.delete(id);
+						hostMeshAddress.delete(id);
+					}),
 				);
 			}
-			if (advertised.has(record.id) || record.state !== "online") continue;
-			templateInputsChanged = true;
-			byId.set(record.id, { ...(byId.get(record.id) ?? record), state: "unreachable" });
-			write(
-				store.hosts
-					.update(
-						record.id,
-						(current) => (current.state === "online" ? { ...current, state: "unreachable" } : undefined),
-						record,
-					)
-					.then(() => undefined),
-			);
 		}
 		await Promise.all(writes);
 		if (templateInputsChanged) templates.markDirty();
-		const answer = [...byId.values()];
-		for (const { host } of scopedHosts) {
-			const record = byId.get(host.id);
-			if (record === undefined || record.state === "revoked") {
-				hostMeshAddress.delete(host.id);
-				continue;
-			}
-			// Its mesh address, given in the registry's pool: only while that is the pool here too (a move the registry
-			// hasn't taken yet has an address in the pool it left) and it has sync on.
-			if (host.meshAddress !== undefined && host.poolId === record.poolId && syncing.has(record.poolId ?? "")) {
-				hostMeshAddress.set(host.id, host.meshAddress);
-			} else {
-				hostMeshAddress.delete(host.id);
-			}
-			// The registry keeps each host's pool too, for what runs on the hosts (the mesh): told where it differs.
-			if (record.poolId !== undefined && host.poolId !== record.poolId) {
-				tellPool(record.id, record.poolId, host.poolId !== undefined);
-			}
-		}
-		return answer;
+		return [...byId.values()];
 	}
 
 	const ensureHosts = (read?: Promise<BackendCapabilities>): Promise<StoredHost[]> => {
 		hostsReady ??= (async () => {
+			const observationSeq = ++nextObservationSeq;
+			const tickAtStart = publishTick;
 			const [capabilities, records, allPools] = await Promise.all([
 				read ?? backend.capabilities(),
 				store.hosts.list(),
 				store.pools.list(),
 			]);
-			return reconcile(capabilities, records, allPools, { kind: "all" });
+			return reconcile(capabilities, records, allPools, { kind: "all" }, observationSeq, tickAtStart);
 		})().finally(() => {
 			hostsReady = undefined;
 		});
@@ -423,6 +493,8 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 		if (pending === undefined) {
 			const owners = includeShared ? [accountId, OPERATOR_POOLS] : [accountId];
 			pending = (async () => {
+				const observationSeq = ++nextObservationSeq;
+				const tickAtStart = publishTick;
 				const [capabilities, records, ownedPools] = await Promise.all([
 					read ?? backend.capabilities(),
 					store.hosts.list(),
@@ -430,7 +502,14 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 						? store.pools.list({ owner: owners[0]! })
 						: store.pools.list(undefined, { owner: owners }),
 				]);
-				return reconcile(capabilities, records, ownedPools, { kind: "account", accountId, includeShared, owners });
+				return reconcile(
+					capabilities,
+					records,
+					ownedPools,
+					{ kind: "account", accountId, includeShared, owners },
+					observationSeq,
+					tickAtStart,
+				);
 			})().finally(() => {
 				accountHostsReady.delete(key);
 			});
@@ -443,6 +522,8 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 		let pending = hostReady.get(hostId);
 		if (pending === undefined) {
 			pending = (async () => {
+				const observationSeq = ++nextObservationSeq;
+				const tickAtStart = publishTick;
 				const [capabilities, record] = await Promise.all([backend.capabilities(), store.hosts.get(hostId)]);
 				const host = capabilities.hosts.find((known) => known.id === hostId);
 				if (host === undefined && record === undefined) return undefined;
@@ -458,11 +539,14 @@ export function createHostRefresh(options: HostRefreshOptions): HostRefresh {
 					...capabilities,
 					hosts: host === undefined ? [] : [host],
 				};
-				const reconciled = await reconcile(singleCapabilities, record === undefined ? [] : [record], ownedPools, {
-					kind: "host",
-					owners: [owner],
-					enrolments,
-				});
+				const reconciled = await reconcile(
+					singleCapabilities,
+					record === undefined ? [] : [record],
+					ownedPools,
+					{ kind: "host", owners: [owner], enrolments },
+					observationSeq,
+					tickAtStart,
+				);
 				return reconciled.find((known) => known.id === hostId);
 			})().finally(() => {
 				hostReady.delete(hostId);
