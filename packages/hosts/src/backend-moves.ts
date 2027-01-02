@@ -154,8 +154,10 @@ export function createBackendMoves(options: BackendMovesOptions): BackendMoves {
 		},
 		async placedOn(sandboxId) {
 			const placement = await hosts.sandboxes.placement(sandboxId);
-			// A lost one is an earlier attempt its host said it doesn't have: not where it is placed now.
-			if (placement === undefined || placement.state === "deleted" || placement.state === "lost") return undefined;
+			// A lost one is an earlier attempt its host said it doesn't have: not where it is placed now. Nor is one a lost
+			// host's fence holds, whatever its state says.
+			if (placement === undefined || placement.fenced !== undefined) return undefined;
+			if (placement.state === "deleted" || placement.state === "lost") return undefined;
 			// A move starting it on its target (its files there, its rollback not begun): it boots there, so that host
 			// fetches its mounts' sources, though it is placed on its source until it runs.
 			const move = placement.move;

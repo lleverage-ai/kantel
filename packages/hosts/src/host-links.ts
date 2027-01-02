@@ -1,8 +1,14 @@
 /** Which connection each host is on here, and this replica's claim on the host for it (`cluster.ts`). */
 import type { HostCluster } from "./cluster.ts";
+import { shortId } from "./ids.ts";
 
 /** One connection of a host here, by its claim on the host among replicas. */
-interface HostLink {
+export interface HostLink {
+	/** Its name on the host's record (`HostRecord.connection`), once its hello is taken. */
+	readonly connection: string;
+	/** Settles once its hello is taken, or refused (false): what the host says after it is judged only then. */
+	readonly taken: Promise<boolean>;
+	settle(taken: boolean): void;
 	claimed: boolean;
 	claim: Promise<number | undefined>;
 }
@@ -21,8 +27,20 @@ export function createHostLinks({
 	const links = new Map<string, HostLink>();
 	const linked = (hostId: string): HostLink => {
 		const before = links.get(hostId);
-		const link: HostLink = { claimed: false, claim: Promise.resolve(undefined) };
+		let settle: (taken: boolean) => void = () => undefined;
+		const taken = new Promise<boolean>((resolve) => {
+			settle = resolve;
+		});
+		const link: HostLink = {
+			connection: shortId("con"),
+			taken,
+			settle,
+			claimed: false,
+			claim: Promise.resolve(undefined),
+		};
 		links.set(hostId, link);
+		// What an earlier one said, its own hello still being taken, this one's hello says over again.
+		before?.settle(false);
 		if (cluster !== undefined) {
 			link.claim = Promise.resolve(before?.claim)
 				.catch(() => undefined)
@@ -59,5 +77,8 @@ export function createHostLinks({
 		}
 	};
 
-	return { linked, stillHolds, unlinked };
+	/** The connection a host is on here, or was last. */
+	const linkOf = (hostId: string): HostLink | undefined => links.get(hostId);
+
+	return { linked, linkOf, stillHolds, unlinked };
 }

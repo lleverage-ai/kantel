@@ -20,7 +20,7 @@ import {
 	signPeerRequest,
 } from "../src/cluster.ts";
 import { createHostHub, type HostHubOptions } from "../src/hub.ts";
-import { HOST_CLOSE_REVOKED, HOST_EVENT_TAKEN, HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
+import { HOST_CLOSE_REVOKED, HOST_EVENT_TAKEN, HOST_FEATURES, HostMethods, type HostSandbox } from "../src/protocol.ts";
 import { migrateRelay } from "../src/relay-store.ts";
 import { createHostsService, type HostsService } from "../src/service.ts";
 import { createMemoryHostStore, type HostStore, migrateHosts } from "../src/store.ts";
@@ -30,6 +30,13 @@ const opened: { close(): void }[] = [];
 afterEach(() => {
 	for (const item of opened.splice(0)) item.close();
 });
+
+/** Once what a replica heard from its hosts of a sandbox is taken: a delete's answer waits for that, were it even sent. */
+const wordTaken = ({ node }: { readonly node: HostCluster }, hostId: string, sandboxId: string) =>
+	node
+		.local()
+		.call(hostId, HostMethods.delete, { sandboxId })
+		.catch(() => undefined);
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 
@@ -298,8 +305,10 @@ describe("gateway replicas", () => {
 			await vi.waitFor(() => expect(now.welcomed()).toBe(true));
 			await make(2);
 			const owner = await store.getOwner(hostId);
+			// A hello refused lets its claim go.
+			const released = vi.spyOn(store, "releaseHost");
 			reading?.();
-			await new Promise((resolve) => setTimeout(resolve, 20));
+			await vi.waitFor(() => expect(released).toHaveBeenCalledWith(hostId, "rep_a", 2));
 			expect(await hosts.getPlacement("sbx-again")).toMatchObject({ attempt: 2, state: "running" });
 			expect(await store.getOwner(hostId)).toEqual(owner);
 			expect(owner?.epoch).toBe(3);
@@ -401,7 +410,7 @@ describe("gateway replicas", () => {
 				expect(await store.getOwner(hostId)).toBeUndefined();
 			}
 			reads[0]?.();
-			await new Promise((resolve) => setTimeout(resolve, 50));
+			await wordTaken(a, hostId, "sbx-said");
 			expect((await hosts.getPlacement("sbx-said"))?.state).toBe(since === "nobody" ? undefined : "running");
 		},
 	);
@@ -454,7 +463,7 @@ describe("gateway replicas", () => {
 				await b.service.sandboxes.delete("sbx-again", { attempt: 0 });
 				await make(b.service, 2);
 				reading?.();
-				await new Promise((resolve) => setTimeout(resolve, 20));
+				await wordTaken(a, hostId, "sbx-again");
 				expect(await hosts.getPlacement("sbx-again")).toMatchObject({ attempt: 2, state: "running" });
 			}
 		},

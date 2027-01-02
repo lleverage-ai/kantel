@@ -44,6 +44,46 @@ afterEach(async () => {
 });
 
 function behaves(open: () => Promise<HostStore>) {
+	it("takes a host's word only while the connection it said it on is its last", async () => {
+		const store = await open();
+		await store.insertHost(host("host_a", 1));
+		await store.updateHost("host_a", (latest) => ({ ...latest, connection: "con_1" }));
+		await store.insertPlacement(placement("s1", "host_a", 1));
+		const on = (connection: string | undefined) => ({ hostId: "host_a", connection });
+		const becomes = (state: string) => (latest: PlacementRecord) => ({ ...latest, state });
+		const state = async () => (await store.getPlacement("s1"))?.state;
+		expect(await store.updatePlacement("s1", becomes("stopped"), on("con_1"))).toMatchObject({ state: "stopped" });
+		await store.updateHost("host_a", (latest) => ({ ...latest, connection: "con_2" }));
+		for (const earlier of ["con_1", undefined]) {
+			expect(await store.updatePlacement("s1", becomes("running"), on(earlier))).toBeUndefined();
+			expect(await store.replacePlacement({ ...placement("s1", "host_a", 1) }, on(earlier))).toBe(false);
+			expect(await store.removePlacementIf("s1", () => true, on(earlier))).toBe(false);
+			expect(await state()).toBe("stopped");
+		}
+		expect(await store.replacePlacement(placement("s1", "host_a", 1), on("con_2"))).toBe(true);
+		expect(await state()).toBe("running");
+		// Two at once both land, as they do with none.
+		await Promise.all([
+			store.updatePlacement("s1", (latest) => ({ ...latest, size: "large" }), on("con_2")),
+			store.updatePlacement("s1", becomes("stopped"), on("con_2")),
+		]);
+		expect(await store.getPlacement("s1")).toMatchObject({ size: "large", state: "stopped" });
+		expect(await store.removePlacementIf("s1", () => true, on("con_2"))).toBe(true);
+		// A host that has said hello to no gateway that writes it has none, and one there is no record of is on none.
+		await store.insertHost(host("host_b", 2));
+		await store.insertPlacement(placement("s2", "host_b", 1));
+		const unnamed = { hostId: "host_b", connection: undefined };
+		expect(await store.updatePlacement("s2", becomes("stopped"), unnamed)).toMatchObject({ state: "stopped" });
+		expect(await store.updatePlacement("s2", becomes("running"), { ...unnamed, hostId: "host_c" })).toBeUndefined();
+	});
+
+	it("puts nothing over a placement a lost host's fence holds", async () => {
+		const store = await open();
+		await store.insertPlacement({ ...placement("s1", "host_a", 1), state: "lost", fenced: 5 });
+		expect(await store.replacePlacement(placement("s1", "host_a", 1))).toBe(false);
+		expect(await store.getPlacement("s1")).toMatchObject({ state: "lost", fenced: 5 });
+	});
+
 	it("spends a join token once, and never after it expires", async () => {
 		const store = await open();
 		await store.insertJoinToken({ id: "t1", hash: "h1", labels: { region: "eu" }, createdAt: 1, expiresAt: 100 });
@@ -1171,5 +1211,45 @@ describe.skipIf(postgresUrl === undefined || postgresUrl === "")("Postgres, two 
 		await other.query("COMMIT");
 		await hello;
 		expect((await store.placementsOn("host_d")).map((p) => p.fenced)).toEqual([30]);
+
+		// An event of a host's earlier connection while its next hello is writing its own (not yet committed): it waits, then
+		// is refused. And a hello while an event holds the host: it waits, and the placements read after it have the event's.
+		await store.putHost({ ...host("host_e", 5), connection: "con_1" });
+		await store.putPlacement(placement("e1", "host_e", 1));
+		const stopped = (latest: PlacementRecord) => ({ ...latest, state: "stopped" });
+		await other.query("BEGIN");
+		await other.query("UPDATE compute_hosts SET data = $1 WHERE id = $2", [
+			JSON.stringify({ ...host("host_e", 5), connection: "con_2" }),
+			"host_e",
+		]);
+		let eventSettled = false;
+		const event = store.updatePlacement("e1", stopped, { hostId: "host_e", connection: "con_1" }).finally(() => {
+			eventSettled = true;
+		});
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		expect(eventSettled).toBe(false);
+		await other.query("COMMIT");
+		expect(await event).toBeUndefined();
+		expect((await store.getPlacement("e1"))?.state).toBe("running");
+		await other.query("BEGIN");
+		await other.query("SELECT id FROM compute_hosts WHERE id = $1 FOR SHARE", ["host_e"]);
+		await other.query("UPDATE compute_placements SET data = $1 WHERE sandbox_id = $2", [
+			JSON.stringify(stopped(placement("e1", "host_e", 1))),
+			"e1",
+		]);
+		let nextDone = false;
+		const next = store
+			.updateHost("host_e", (current) => ({ ...current, connection: "con_3" }))
+			.finally(() => {
+				nextDone = true;
+			});
+		// Another event of the same connection doesn't wait for the first.
+		await store.putPlacement(placement("e2", "host_e", 2));
+		await store.updatePlacement("e2", stopped, { hostId: "host_e", connection: "con_2" });
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		expect(nextDone).toBe(false);
+		await other.query("COMMIT");
+		await next;
+		expect((await store.placementsOn("host_e")).map((p) => p.state)).toEqual(["stopped", "stopped"]);
 	});
 });
