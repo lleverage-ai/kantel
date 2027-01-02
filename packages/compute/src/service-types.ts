@@ -333,9 +333,16 @@ export interface ComputeService {
 	 * delete under way owns its outcome. `healthAt` is the host's last health stamp for the machine that ended (its clock,
 	 * from that machine's start on): one earlier than the stamp the sandbox's run was booted with (`machineAt`, the same
 	 * host's clock) is an earlier machine's exit, reported late, and dropped, as is one without a stamp for a run that
-	 * has one.
+	 * has one. `said`, where an earlier report of it failed: when the host said so (this clock), as a run with no stamp takes
+	 * it only if begun by then, and whether that stands yet, asked last.
 	 */
-	reportExit(hostId: string, sandboxId: string, error: string | undefined, healthAt?: number): Promise<void>;
+	reportExit(
+		hostId: string,
+		sandboxId: string,
+		error: string | undefined,
+		healthAt?: number,
+		said?: { readonly at: number; readonly still: () => Promise<boolean> },
+	): Promise<void>;
 	/**
 	 * A host connected, and has nothing of a sandbox placed there: one `running` on it is in `error`, as for `reportExit`
 	 * and dropped as that is, but for the stamps, which a host has none of for a machine it doesn't know. What it says is of

@@ -28,8 +28,11 @@ export const asReported = (
 			? hostSizeNamed(host, report.size)
 			: undefined;
 	if (made === undefined && report.state === placement.state) return placement;
+	const { returned, ...rest } = placement;
+	const back = report.state !== "lost" && (returned === true || placement.state === "lost");
 	return {
-		...placement,
+		...rest,
+		...(back ? { returned: true as const } : {}),
 		...(made === undefined
 			? {}
 			: { size: made.name, vcpus: made.vcpus, memoryMiB: made.memoryMiB, diskGiB: made.diskGiB }),
@@ -65,7 +68,7 @@ export interface PlacementRecords {
 	/**
 	 * Applies a host's report of a sandbox, said `on` that connection, to `read`, its placement as read for it, as that is
 	 * now: false where it may change nothing any more. With `heeded` false, its caller doesn't go by that, and the
-	 * connection isn't read for a report the placement says already.
+	 * connection isn't read for a report the placement says already. `only` is what else must hold of the placement.
 	 */
 	applyReport(
 		read: PlacementRecord,
@@ -73,7 +76,7 @@ export interface PlacementRecords {
 		reported: { readonly state: string; readonly size?: unknown; readonly admission?: unknown },
 		host: HostRecord | undefined,
 		on: SaidOn,
-		heeded?: boolean,
+		how?: { readonly heeded?: boolean; readonly only?: (latest: PlacementRecord) => boolean },
 	): Promise<boolean>;
 	/**
 	 * Writes what a sandbox's placement `becomes`, with what its host answered of it, judged on the placement as it is in
@@ -116,14 +119,14 @@ export function createPlacementRecords(options: PlacementRecordsOptions): Placem
 		reported: { readonly state: string; readonly size?: unknown; readonly admission?: unknown },
 		host: HostRecord | undefined,
 		on: SaidOn,
-		heeded = true,
+		{ heeded = true, only = () => true }: { heeded?: boolean; only?: (latest: PlacementRecord) => boolean } = {},
 	): Promise<boolean> => {
 		// One that says it already is answered as it is, by the same check of the connection.
 		const taken = await store.updatePlacement(
 			read.sandboxId,
 			(latest) => {
 				if (!samePlacement(latest, read) || !madeFor(latest, reported)) return undefined;
-				if (latest.tier !== tier || latest.fenced !== undefined) return undefined;
+				if (latest.tier !== tier || latest.fenced !== undefined || !only(latest)) return undefined;
 				const next = asReported(latest, reported, host, clock.now());
 				return next === latest && !heeded ? undefined : next;
 			},

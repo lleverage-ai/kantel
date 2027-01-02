@@ -126,9 +126,16 @@ export interface HostComputeLink {
 	 * its limit, a crash) or in its hello after a restart (`ComputeService.reportExit`). A stop Kantel asks for leaves
 	 * no error, so it is never sent for one; the compute plane takes it only for a sandbox it has `running` there, and
 	 * only for the machine its run booted: `healthAt` is the host's last health stamp for the machine that ended
-	 * (absent from a host that predates sending it with a stopped sandbox).
+	 * (absent from a host that predates sending it with a stopped sandbox). `said`, where it is said again as an earlier try
+	 * failed: when the host said so, for a run that names no machine, and whether that stands yet.
 	 */
-	reportExit?(hostId: string, sandboxId: string, error: string, healthAt?: number): Promise<void>;
+	reportExit?(
+		hostId: string,
+		sandboxId: string,
+		error: string,
+		healthAt?: number,
+		said?: { readonly at: number; readonly still: () => Promise<boolean> },
+	): Promise<void>;
 	/**
 	 * A host connects without a sandbox placed there (`ComputeService.reportGone`): `at` is when it said so, and `still`
 	 * whether that is the host's last word on it yet. Called before the host is welcomed there, so a run it is said
