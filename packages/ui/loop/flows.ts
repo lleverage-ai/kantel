@@ -369,9 +369,9 @@ const FLOWS: readonly Flow[] = [
 			await page.getByText("No saved snapshots match.").waitFor();
 			await page.getByRole("button", { name: "Clear search" }).click();
 			is("focus", await search.evaluate((element) => element === document.activeElement), true);
-			// Clearing search mounts the first window rather than every row at once, with Show more for the rest.
+			// Clearing the search mounts the first rows alone, and the rest as they are scrolled to.
 			await settles("first window mounted", () => rows.count(), 100);
-			await page.getByRole("button", { name: "Show more" }).click();
+			await rows.last().scrollIntoViewIfNeeded();
 			await settles("all of them", async () => (await rows.count()) > 200, true);
 			await search.blur();
 			await page.keyboard.press("/");
@@ -385,8 +385,7 @@ const FLOWS: readonly Flow[] = [
 			const search = page.getByRole("searchbox", { name: "Search saved snapshots" });
 			const rows = page.locator("[data-snapshot]");
 			await settles("first window mounted", () => rows.count(), 100);
-			const more = page.getByRole("button", { name: "Show more" });
-			await more.scrollIntoViewIfNeeded();
+			await rows.last().scrollIntoViewIfNeeded();
 			await settles("all of them", async () => (await rows.count()) > 200, true);
 			const last = rows.last();
 			await last.scrollIntoViewIfNeeded();
@@ -2017,8 +2016,7 @@ const FLOWS: readonly Flow[] = [
 		run: async (page) => {
 			const row = (name: string) => page.locator(`[data-entry="home/user/data/${name}"]`);
 			const top = async (name: string) => Math.round((await row(name).boundingBox())?.y ?? Number.NaN);
-			const more = page.getByRole("button", { name: "Show more" });
-			await more.scrollIntoViewIfNeeded();
+			await rows.last().scrollIntoViewIfNeeded();
 			const first = await top("00490-reading.json");
 			await more.click();
 			await page.getByText("The gateway didn't answer.").waitFor();
