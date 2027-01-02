@@ -493,7 +493,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			? linkOf(hostId)?.connection
 			: (known ?? (await store.getHost(hostId)))?.connection,
 	});
-	const records = createPlacementRecords({ store, clock, connectedHere: (hostId) => local.connected(hostId) });
+	const records = createPlacementRecords({ store, clock });
 	const { hostOf, placementOf, applyReport } = records;
 
 	// Copies still to be deleted on their hosts, and lost hosts' fences (`left-copies.ts`).
