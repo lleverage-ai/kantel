@@ -44,6 +44,11 @@ export interface Collection<T extends { readonly id: string }> {
 	 */
 	hasAny(where?: Partial<T>, options?: HasAnyOptions<T>): Promise<boolean>;
 	/**
+	 * How many records match `where` (and none of `options.exclude`, with no field in `options.absent` set).
+	 * SQL stores run `SELECT COUNT(*) ...` without loading record payloads.
+	 */
+	count(where?: Partial<T>, options?: HasAnyOptions<T>): Promise<number>;
+	/**
 	 * At most `limit` matching records, newest first (`seq` descending), starting strictly older than `beforeSeq` when
 	 * given, so callers can stream or page large kinds without reading every row into memory.
 	 *

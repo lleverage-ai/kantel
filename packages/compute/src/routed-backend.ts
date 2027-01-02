@@ -304,7 +304,12 @@ export function createRoutedBackend(options: RoutedBackendOptions): SandboxBacke
 		openSsh: async (id, how) => (await on(id)).openSsh(id, how),
 		openDesktop: async (id, how) => (await on(id)).openDesktop(id, how),
 		openBrowser: async (id, how) => (await on(id)).openBrowser(id, how),
-		usage: async (id) => (await on(id)).usage(id),
+		usage: async (id, signal) => {
+			if (signal?.aborted) throw new KantelError("aborted", "The usage reading was aborted");
+			const target = await on(id);
+			if (signal?.aborted) throw new KantelError("aborted", "The usage reading was aborted");
+			return target.usage(id, signal);
+		},
 		usageReports: either("usageReports", async (since, until) => {
 			const reports = await Promise.all([primary, fallback].map((each) => each.usageReports?.(since, until) ?? []));
 			return reports.flat().sort((a, b) => a.at - b.at);

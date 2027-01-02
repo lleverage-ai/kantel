@@ -205,9 +205,9 @@ export interface SandboxBackend {
 	): Promise<{ readonly url: string; readonly cdpUrl: string; readonly surface?: "browser" | "desktop" }>;
 	/**
 	 * A CPU and memory reading of a running sandbox, read when asked: the fallback for a host that doesn't send its
-	 * readings (`ComputeService.recordUsage`) yet.
+	 * readings (`ComputeService.recordUsage`) yet. `signal` ends the lookup and call when the caller stops waiting.
 	 */
-	usage(sandboxId: string): Promise<UsageSample>;
+	usage(sandboxId: string, signal?: AbortSignal): Promise<UsageSample>;
 	/**
 	 * The sandbox's env changed (an environment attached or detached): the host keeps the new one, and a running
 	 * microVM's guest rewrites its env file so new shells see it. A host too old for it does nothing: the sandbox gets it

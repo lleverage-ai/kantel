@@ -2872,6 +2872,16 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			expect(hasAnyStats.statements).toBe(3);
 			expect(hasAnyStats.rowsRead).toBe(1);
 			expect(hasAnyStats.bytesRead).toBe(0);
+
+			// count runs SELECT COUNT(*) without loading record payloads either.
+			counter.reset();
+			expect(await store.sandboxes.count({ accountId: "acc_has_any" })).toBe(30);
+			expect(await store.sandboxes.count({ accountId: "acc_has_any" }, { exclude: { state: ["deleted"] } })).toBe(0);
+			expect(await store.apiKeys.count({ accountId: "acc_has_any" }, { absent: ["revokedAt"] })).toBe(0);
+			const countStats = counter.stats();
+			expect(countStats.statements).toBe(3);
+			expect(countStats.rowsRead).toBe(3);
+			expect(countStats.bytesRead).toBe(0);
 		},
 	);
 

@@ -97,6 +97,13 @@ export function memoryTable<T extends { readonly id: string }>(unique?: (record:
 			}
 			return false;
 		},
+		async count(where, options) {
+			let total = 0;
+			for (const record of records.values()) {
+				if (matchesAny(record, where, options)) total += 1;
+			}
+			return total;
+		},
 		async listNewest(where, options) {
 			const limit = Math.max(1, options.limit);
 			const items: T[] = [];

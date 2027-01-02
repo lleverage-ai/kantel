@@ -32,6 +32,7 @@ import {
 	round,
 	runningMs,
 	spanMean,
+	usageBuckets,
 	withSummaryOf,
 } from "./usage-arithmetic.ts";
 import { FALLBACK_READ_GAP_MS, type UsageFallback } from "./usage-fallback.ts";
@@ -337,24 +338,7 @@ export function createUsageReadings(options: UsageReadingsOptions): UsageReading
 			const since = Math.max(query.since ?? at - DAY_MS, current.createdAt - intervalMs);
 			const rate = rateOf(current);
 			const start = Math.max(since, at - 1000 * intervalMs);
-			const points: computeSchema.SandboxUsagePoint[] = [];
-			for (let from = start; from < at; from += intervalMs) {
-				const to = Math.min(from + intervalMs, at);
-				const seconds = runningMs(current.runs, from, to) / 1000;
-				const mean = spanMean(kept, from, to);
-				points.push({
-					at: from,
-					cpu: Math.min(1, mean.cpu),
-					memoryMb: round(mean.memoryMb),
-					runningSeconds: round(seconds),
-					cost: round(costOf(current, from, to)),
-					measured: mean.measured,
-					...(mean.cpuMax === undefined ? {} : { cpuMax: Math.min(1, mean.cpuMax) }),
-					...(mean.memoryMbMax === undefined ? {} : { memoryMbMax: round(mean.memoryMbMax) }),
-					...(mean.diskMb === undefined ? {} : { diskUsedBytes: Math.round(mean.diskMb * MIB) }),
-					...(mean.io === undefined ? {} : { ioPressure: Math.min(1, mean.io) }),
-				});
-			}
+			const points = usageBuckets(kept, current.runs, rate, start, at, intervalMs);
 			const seconds = runningMs(current.runs, since, at) / 1000;
 			return {
 				sandboxId: current.id,

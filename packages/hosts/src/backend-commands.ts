@@ -401,16 +401,17 @@ export function createBackendCommands({ calls }: { readonly calls: BackendCalls 
 				total: list.total,
 			};
 		},
-		async usage(sandboxId) {
-			const { tier, hostId } = await tierOf(sandboxId);
+		async usage(sandboxId, signal) {
+			const { tier, hostId } = await tierOf(sandboxId, signal);
 			if (tier !== "microvm") throw new KantelError("not_supported", "An isolate reports no usage");
+			if (signal?.aborted) throw new KantelError("aborted", "The usage reading was aborted");
 			const { stdout } = await call<{ stdout: string }>(
 				sandboxId,
 				"sandbox.exec",
 				{
 					command: "cat /proc/loadavg; nproc; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo",
 				},
-				{ hostId },
+				{ hostId, signal },
 			);
 			const lines = stdout.trim().split("\n");
 			const load = Number(lines[0]?.split(" ")[0] ?? 0);

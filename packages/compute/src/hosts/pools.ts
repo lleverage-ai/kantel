@@ -273,12 +273,12 @@ export function createPoolHandlers(options: PoolServiceOptions): PoolHandlers {
 			);
 		}
 		// Nor while data belongs to it: a snapshot (until it is deleted) or a sticky disk, which are used only in their pool.
-		const [snapshots, disks] = await Promise.all([
-			store.snapshots.list({ poolId: pool.id }),
-			store.stickyDisks.list({ poolId: pool.id }),
+		// Account pools only hold their owner's data, so scoping by `accountId` uses the existing account indexes.
+		const scope = { poolId: pool.id, ...(pool.owner === OPERATOR_POOLS ? {} : { accountId: pool.owner }) };
+		const [kept, live] = await Promise.all([
+			store.snapshots.count(scope, { exclude: { state: ["deleting"] } }),
+			store.stickyDisks.count(scope, { absent: ["deletedAt"] }),
 		]);
-		const kept = snapshots.filter((snapshot) => snapshot.state !== "deleting").length;
-		const live = disks.filter((disk) => disk.deletedAt === undefined).length;
 		if (kept > 0 || live > 0) {
 			const what = [
 				...(kept === 0 ? [] : [kept === 1 ? "a snapshot" : `${kept} snapshots`]),

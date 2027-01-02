@@ -19,6 +19,7 @@ import {
 	ROLLUPS_WAITING_MAX,
 	spanMean,
 } from "../src/usage/usage.ts";
+import { round, runningMs, usageBuckets } from "../src/usage/usage-arithmetic.ts";
 import { createUsageExport } from "../src/usage/usage-export.ts";
 import { createUsageFallback } from "../src/usage/usage-fallback.ts";
 import {
@@ -2805,6 +2806,7 @@ describe("legacy fallback export concurrency and deadline", () => {
 			} as unknown as StoredSandbox);
 		}
 		const asked: string[] = [];
+		const signals: AbortSignal[] = [];
 		const sandboxSeries = createUsageSeries();
 		const ticks = { hostReports: () => false, catchUpUsage: async () => {}, retryHeldUsage: async () => {} };
 		const { sampleUsage } = createUsageExport({
@@ -2816,8 +2818,9 @@ describe("legacy fallback export concurrency and deadline", () => {
 			fallback: createUsageFallback({
 				backend: {
 					capabilities: async () => ({ hosts: [{ id: "host_a", name: "a", connected: true, features: [] }] }) as never,
-					usage: (id) => {
+					usage: (id, signal) => {
 						asked.push(id);
+						if (signal !== undefined) signals.push(signal);
 						return new Promise(() => {});
 					},
 				},
@@ -2834,5 +2837,117 @@ describe("legacy fallback export concurrency and deadline", () => {
 		}
 		expect(asked).toHaveLength(12);
 		expect(new Set(asked).size).toBe(10);
+		expect(signals).toHaveLength(12);
+		expect(signals.every((s) => s.aborted)).toBe(true);
+	});
+
+	it("computes usageBuckets identically to per-bucket spanMean and runningMs over 100 random series", () => {
+		let seed = 0x51a7_9031;
+		const rand = () => {
+			seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+			return seed / 0x1_0000_0000;
+		};
+		const int = (lo: number, hi: number) => lo + Math.floor(rand() * (hi - lo + 1));
+
+		const naive = (
+			samples: Parameters<typeof usageBuckets>[0],
+			runs: Parameters<typeof usageBuckets>[1],
+			rate: number,
+			start: number,
+			at: number,
+			intervalMs: number,
+		) => {
+			const points = [];
+			for (let from = start; from < at; from += intervalMs) {
+				const to = Math.min(from + intervalMs, at);
+				const seconds = runningMs(runs, from, to) / 1000;
+				const mean = spanMean(samples, from, to);
+				let cost = 0;
+				for (const run of runs) cost += (runningMs([run], from, to) / 3_600_000) * (run.ratePerHour ?? rate);
+				points.push({
+					at: from,
+					cpu: Math.min(1, mean.cpu),
+					memoryMb: round(mean.memoryMb),
+					runningSeconds: round(seconds),
+					cost: round(cost),
+					measured: mean.measured,
+					...(mean.cpuMax === undefined ? {} : { cpuMax: Math.min(1, mean.cpuMax) }),
+					...(mean.memoryMbMax === undefined ? {} : { memoryMbMax: round(mean.memoryMbMax) }),
+					...(mean.diskMb === undefined ? {} : { diskUsedBytes: Math.round(mean.diskMb * MIB) }),
+					...(mean.io === undefined ? {} : { ioPressure: Math.min(1, mean.io) }),
+				});
+			}
+			return points;
+		};
+
+		const t0 = Date.UTC(2026, 10, 1, 0, 0, 0);
+		for (let trial = 0; trial < 100; trial += 1) {
+			const spanHours = int(1, 168);
+			const at = t0 + spanHours * 3_600_000 + int(0, 500_000);
+			const intervalMs = [60_000, 180_000, 300_000, 605_000, 1_800_000, 3_600_000][int(0, 5)]!;
+			const start = Math.max(t0 - int(0, 600_000), at - int(1, 1000) * intervalMs);
+			const rate = 0.05 + rand() * 0.5;
+
+			// Build mixed hourly, 5-min, and fallback samples, including overlapping spans and gaps.
+			const sampleCount = trial === 0 ? 0 : int(1, 120);
+			const samples: Parameters<typeof usageBuckets>[0][number][] = [];
+			let cursor = t0 - 3_600_000;
+			for (let i = 0; i < sampleCount; i += 1) {
+				cursor += int(0, 2_400_000);
+				const kind = int(0, 2);
+				const readings = kind === 0 ? undefined : int(1, 720);
+				const spanMs = kind === 2 ? int(300_000, 3_600_000) : undefined;
+				const cpu = rand() * 1.2;
+				const memoryMb = rand() * 4096;
+				const hasDisk = rand() < 0.7;
+				const hasIo = rand() < 0.5;
+				samples.push({
+					at: cursor,
+					cpu,
+					memoryMb,
+					...(rand() < 0.8 ? { cpuMax: cpu + rand() * 0.3, memoryMbMax: memoryMb + rand() * 256 } : {}),
+					...(readings === undefined ? {} : { readings }),
+					...(spanMs === undefined ? {} : { spanMs }),
+					...(hasDisk
+						? {
+								diskMb: rand() * 10_000,
+								...(readings !== undefined && rand() < 0.5 ? { diskReadings: int(1, readings) } : {}),
+							}
+						: {}),
+					...(hasIo
+						? {
+								io: rand() * 1.2,
+								...(readings !== undefined && rand() < 0.5 ? { ioReadings: int(1, readings) } : {}),
+							}
+						: {}),
+				});
+			}
+
+			// Build runs: gapped, occasionally overlapping, with optional ratePerHour and optional open final run.
+			const runCount = trial === 1 ? 0 : int(1, 40);
+			const runs: Parameters<typeof usageBuckets>[1][number][] = [];
+			let runAt = t0 - 1_800_000;
+			for (let i = 0; i < runCount; i += 1) {
+				runAt += int(0, 3_600_000);
+				const open = i === runCount - 1 && rand() < 0.4;
+				runs.push({
+					from: runAt,
+					...(open ? {} : { to: runAt + int(1_000, 7_200_000) }),
+					...(rand() < 0.3 ? { ratePerHour: 0.01 + rand() * 0.2 } : {}),
+				});
+			}
+
+			// On two trials, deliberately shuffle samples/runs to test the unsorted fallback path too.
+			if (trial === 98 && samples.length > 2) {
+				samples.reverse();
+			}
+			if (trial === 99 && runs.length > 2) {
+				runs.reverse();
+			}
+
+			const expected = naive(samples, runs, rate, start, at, intervalMs);
+			const actual = usageBuckets(samples, runs, rate, start, at, intervalMs);
+			expect(actual).toEqual(expected);
+		}
 	});
 });

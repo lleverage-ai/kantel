@@ -56,11 +56,16 @@ export function runningMs(runs: readonly RunPeriod[], from: number, to: number):
  * covers. A 5-minute mean (one with `readings`, what hosts' ticks are kept as) covers its 5 minutes, the one under way
  * included; a single reading (kept before ticks, a minute apart) counts for a minute when it falls in the span, wherever
  * it was taken. A response interval that isn't on a 5-minute boundary so gets the means it overlaps.
+ *
+ * When `sorted` is true (`samples` ordered by `at` ascending), scanning starts at `startIndex` and stops once
+ * `sample.at >= to`, so consecutive buckets (`getSandboxUsage`) sweep the series in one pass.
  */
 export function spanMean(
 	samples: readonly StoredSample[],
 	from: number,
 	to: number,
+	startIndex = 0,
+	sorted = false,
 ): {
 	cpu: number;
 	memoryMb: number;
@@ -77,7 +82,10 @@ export function spanMean(
 	let memoryMbMax = 0;
 	const disk = { weight: 0, sum: 0 };
 	const io = { weight: 0, sum: 0 };
-	for (const sample of samples) {
+	for (let index = startIndex; index < samples.length; index += 1) {
+		const sample = samples[index];
+		if (sample === undefined) continue;
+		if (sorted && sample.at >= to) break;
 		const readings = sample.readings ?? 1;
 		const covered =
 			sample.readings !== undefined
@@ -114,6 +122,82 @@ export function spanMean(
 		...(disk.weight === 0 ? {} : { diskMb: disk.sum / disk.weight }),
 		...(io.weight === 0 ? {} : { io: io.sum / io.weight }),
 	};
+}
+
+/**
+ * Bucketed usage points over `[start, at)` stepping by `intervalMs`, computed in a single two-pointer pass when
+ * `samples` and `runs` are ordered by start time (and falling back to a full scan per bucket if either isn't).
+ */
+export function usageBuckets(
+	samples: readonly StoredSample[],
+	runs: readonly RunPeriod[],
+	rate: number,
+	start: number,
+	at: number,
+	intervalMs: number,
+): computeSchema.SandboxUsagePoint[] {
+	let samplesSorted = true;
+	for (let i = 1; i < samples.length; i += 1) {
+		if (samples[i]!.at < samples[i - 1]!.at) {
+			samplesSorted = false;
+			break;
+		}
+	}
+	let runsSorted = true;
+	for (let i = 1; i < runs.length; i += 1) {
+		if (runs[i]!.from < runs[i - 1]!.from) {
+			runsSorted = false;
+			break;
+		}
+	}
+	let sampleFrom = 0;
+	let runFrom = 0;
+	const points: computeSchema.SandboxUsagePoint[] = [];
+	for (let from = start; from < at; from += intervalMs) {
+		const to = Math.min(from + intervalMs, at);
+		if (samplesSorted) {
+			while (sampleFrom < samples.length) {
+				const s = samples[sampleFrom]!;
+				const done = s.readings !== undefined ? s.at + (s.spanMs ?? ROLLUP_MS) <= from : s.at < from;
+				if (!done) break;
+				sampleFrom += 1;
+			}
+		}
+		if (runsSorted) {
+			while (runFrom < runs.length) {
+				const r = runs[runFrom]!;
+				if (r.to === undefined || r.to > from) break;
+				runFrom += 1;
+			}
+		}
+		let ms = 0;
+		let cost = 0;
+		for (let i = runsSorted ? runFrom : 0; i < runs.length; i += 1) {
+			const run = runs[i]!;
+			if (runsSorted && run.from >= to) break;
+			const runStart = Math.max(run.from, from);
+			const runEnd = Math.min(run.to ?? to, to);
+			if (runEnd > runStart) {
+				const overlap = runEnd - runStart;
+				ms += overlap;
+				cost += (overlap / 3_600_000) * (run.ratePerHour ?? rate);
+			}
+		}
+		const mean = spanMean(samples, from, to, samplesSorted ? sampleFrom : 0, samplesSorted);
+		points.push({
+			at: from,
+			cpu: Math.min(1, mean.cpu),
+			memoryMb: round(mean.memoryMb),
+			runningSeconds: round(ms / 1000),
+			cost: round(cost),
+			measured: mean.measured,
+			...(mean.cpuMax === undefined ? {} : { cpuMax: Math.min(1, mean.cpuMax) }),
+			...(mean.memoryMbMax === undefined ? {} : { memoryMbMax: round(mean.memoryMbMax) }),
+			...(mean.diskMb === undefined ? {} : { diskUsedBytes: Math.round(mean.diskMb * MIB) }),
+			...(mean.io === undefined ? {} : { ioPressure: Math.min(1, mean.io) }),
+		});
+	}
+	return points;
 }
 
 /**

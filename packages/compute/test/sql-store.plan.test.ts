@@ -2851,6 +2851,36 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				expect(duePlan).toContain("compute_api_records_deliveries_pending_due");
 				expect(duePlan).not.toContain("SCAN compute_api_records");
 			}
+
+			// Postgres creates a COLLATE "C" partial index for idempotency prefix deletes (SQLite adds no new index),
+			// and account-scoped snapshot/sticky-disk counts seek the account indexes.
+			if (postgres) {
+				const idxRows = await database.driver.query<{ indexname: string }>(
+					"SELECT indexname FROM pg_indexes WHERE tablename = 'compute_api_records' AND indexname = 'compute_api_records_idempotency_by_prefix'",
+				);
+				expect(idxRows).toHaveLength(1);
+				await store.idempotency.put({ id: "user:u_plan:op:1", createdAt: 1, body: "{}" });
+				queries.splice(0);
+				expect(await store.deleteIdempotencyByPrefix("user:u_plan:", 10)).toBe(1);
+				expect(queries.at(-1)?.sql).toContain('id COLLATE "C" >= ? AND id COLLATE "C" < ?');
+			} else {
+				const idxRows = await database.driver.query<{ name: string }>(
+					"SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'compute_api_records_idempotency_by_prefix'",
+				);
+				expect(idxRows).toHaveLength(0);
+			}
+
+			queries.splice(0);
+			await store.snapshots.count({ accountId: "acc_1", poolId: "pool_1" }, { exclude: { state: ["deleting"] } });
+			const snapCountPlan = await explainLast();
+			expect(snapCountPlan).toContain("compute_api_records_snapshots_by_account_created");
+			if (!postgres) expect(snapCountPlan).not.toContain("SCAN compute_api_records");
+
+			queries.splice(0);
+			await store.stickyDisks.count({ accountId: "acc_1", poolId: "pool_1" }, { absent: ["deletedAt"] });
+			const diskCountPlan = await explainLast();
+			expect(diskCountPlan).toContain("compute_api_records_sticky_disks_by_account");
+			if (!postgres) expect(diskCountPlan).not.toContain("SCAN compute_api_records");
 		}
 	});
 });

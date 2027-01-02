@@ -97,12 +97,11 @@ export async function requestBytes(
 		lines.push(`${name}: ${clean(value)}`);
 	}
 	for (const [name, value] of Object.entries(options.forwarded ?? {})) lines.push(`${name}: ${clean(value)}`);
-	let body = new Uint8Array(0);
+	const chunks: Uint8Array[] = [];
+	let size = 0;
 	if (request.body !== null && request.method !== "GET" && request.method !== "HEAD") {
 		const limit = options.maxBodyBytes ?? 32 * 1024 * 1024;
 		const reader = request.body.getReader();
-		const chunks: Uint8Array[] = [];
-		let size = 0;
 		// Given up on (the answer timed out, say): the body is cancelled and what was read let go.
 		const stop = () => void reader.cancel(signal?.reason).catch(() => undefined);
 		if (signal?.aborted) stop();
@@ -117,6 +116,7 @@ export async function requestBytes(
 				if (done) break;
 				size += value.length;
 				if (size > limit) {
+					chunks.length = 0;
 					await reader.cancel();
 					throw new PortHttpError(413, "The request body is too big");
 				}
@@ -125,16 +125,21 @@ export async function requestBytes(
 		} finally {
 			signal?.removeEventListener("abort", stop);
 		}
-		body = new Uint8Array(size);
-		let at = 0;
-		for (const chunk of chunks) {
-			body.set(chunk, at);
-			at += chunk.length;
-		}
 		lines.push(`Content-Length: ${size}`);
 	}
 	lines.push("Connection: close", "", "");
-	return concat(encoder.encode(lines.join("\r\n")), body);
+	const head = encoder.encode(lines.join("\r\n"));
+	if (size === 0) return head;
+	// Copy head and body chunks straight into one buffer rather than assembling the body and concatenating again.
+	const out = new Uint8Array(head.length + size);
+	out.set(head);
+	let at = head.length;
+	for (const chunk of chunks) {
+		out.set(chunk, at);
+		at += chunk.length;
+	}
+	chunks.length = 0;
+	return out;
 }
 
 export class PortHttpError extends Error {
