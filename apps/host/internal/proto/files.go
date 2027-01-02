@@ -47,7 +47,7 @@ type FileParams struct {
 	Piece string `json:"piece,omitempty"`
 	// IfAbsent, for a write, leaves what is at Path, whatever it is and a link that leads nowhere too, and refuses the write:
 	// ErrExists for a file or a link, which a write without it would replace, and ErrConflict for a directory, which none
-	// would (FeatureFileIfAbsent). A write with a Fence doesn't take it.
+	// would (FeatureFileIfAbsent).
 	IfAbsent bool `json:"ifAbsent,omitempty"`
 	// Admission, for a write, is the placement it is for (CreateParams.Admission): a microVM made for another, which has
 	// the sandbox's ID since, refuses it (conflict). Absent, whichever microVM has the ID takes it.
