@@ -169,14 +169,21 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		sandboxId: string,
 		error: string | undefined,
 		healthAt?: number,
+		said?: { readonly at: number; readonly still: () => Promise<boolean> },
 	): Promise<void> {
 		const at = typeof healthAt === "number" && Number.isSafeInteger(healthAt) && healthAt > 0 ? healthAt : undefined;
 		// This run's machine: both stamps are that host's clock, and a machine's stamps only move on, so one before the
 		// run's machine started is an earlier machine's (a delayed event, or one from before a reconnect). A run whose
 		// machine was stamped is on a host that stamps every exit, so a report without one is stale too; only a run booted
-		// by a host that names no machine (one from before it did) takes an unstamped report.
-		await ended(hostId, sandboxId, { reason: hostExitReason(error) }, ({ machineAt }) =>
-			machineAt === undefined ? true : at !== undefined && at >= machineAt,
+		// by a host that names no machine (one from before it did) takes an unstamped report: said again, only one begun
+		// before the host first said it.
+		await ended(
+			hostId,
+			sandboxId,
+			{ reason: hostExitReason(error) },
+			({ machineAt, startedAt = 0 }) =>
+				machineAt === undefined ? said === undefined || startedAt <= said.at : at !== undefined && at >= machineAt,
+			said?.still,
 		);
 	}
 

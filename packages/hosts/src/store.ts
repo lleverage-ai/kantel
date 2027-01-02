@@ -267,6 +267,12 @@ export interface PlacementRecord {
 	 * from before `admission` deletes by the sandbox's ID alone.
 	 */
 	readonly deleter?: { readonly by: string; readonly until: number };
+	/**
+	 * When its host had it again, after saying it hadn't (`lost`), while the compute plane is still to be told so: written
+	 * with the state that says it has, and gone once it has been told of that very return. So it is told whatever becomes of
+	 * the gateway meanwhile.
+	 */
+	readonly returned?: number;
 }
 
 /** What placement needs from each host's placements: its booked microVM vCPUs and isolate owners. */
