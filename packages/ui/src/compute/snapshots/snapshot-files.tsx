@@ -40,6 +40,8 @@ import {
 } from "../compute-model.ts";
 import { ShowMore, useFolder } from "../history.tsx";
 import { messageOf, None, table, tableFrame, td, th } from "../parts.tsx";
+import { DropFiles, UploadButton } from "../sandboxes/drop-files.tsx";
+import type { Dropped } from "../sandboxes/uploads.ts";
 
 /** Where the browser is: the open folder and its open file. */
 export interface FilesAt {
@@ -132,6 +134,10 @@ export interface SnapshotFilesProps {
 	readonly onBack?: () => void;
 	/** They can change, as a running sandbox's do and a snapshot's don't: Refresh, and read again as the tab is shown. */
 	readonly live?: boolean;
+	/** Puts files in the open folder: Upload, and dropping them on it. Absent: neither. */
+	readonly onUpload?: ((folder: string, files: readonly Dropped[]) => void) | undefined;
+	/** Moves on as the folder may have changed, to read it again: for `onUpload`'s files. */
+	readonly changed?: number | undefined;
 	/** Opens a folder, or a file in the preview, or closes it. */
 	readonly onNavigate: (at: FilesAt) => void;
 	/** The address of a place in the browser, so its folders and files are links. */
@@ -209,6 +215,8 @@ export function SnapshotFiles({
 	backLabel,
 	onBack,
 	live = false,
+	onUpload,
+	changed,
 	onNavigate,
 	href,
 }: SnapshotFilesProps) {
@@ -243,6 +251,7 @@ export function SnapshotFiles({
 	useReloadOn(onScreen, () => {
 		if (live && onScreen) reload();
 	});
+	useReloadOn(changed, reload);
 	const listed = state.status === "ready" ? state.value : undefined;
 	const entries = useMemo(() => (listed === undefined ? undefined : sortEntries(listed)), [listed]);
 	const openEntry =
@@ -268,6 +277,9 @@ export function SnapshotFiles({
 	const current = folders.at(-1);
 
 	const opened = open !== undefined;
+	// Into a folder that is there: what shows has been read.
+	const upload =
+		onUpload === undefined || entries === undefined ? undefined : (files: readonly Dropped[]) => onUpload(path, files);
 	return (
 		<>
 			{onBack === undefined ? null : (
@@ -283,7 +295,11 @@ export function SnapshotFiles({
 			)}
 			{label === undefined ? null : <PageHeader title={label} lede={lede} />}
 			<div className="grid min-w-0 items-start gap-3 lg:grid-cols-2">
-				<div className={`flex min-w-0 flex-col gap-2 ${opened ? "max-lg:hidden" : "lg:col-span-2"}`}>
+				<DropFiles
+					folder={path}
+					onDrop={upload}
+					className={`flex min-w-0 flex-col gap-2 ${opened ? "max-lg:hidden" : "lg:col-span-2"}`}
+				>
 					<div className="flex min-h-control-md min-w-0 items-center gap-1.5">
 						<IconButton
 							variant="ghost"
@@ -310,6 +326,7 @@ export function SnapshotFiles({
 							parents={parents}
 							current={<span className="truncate">{current === undefined ? root.label : nameOf(current)}</span>}
 						/>
+						{onUpload === undefined ? null : <UploadButton onFiles={upload} />}
 					</div>
 					{state.status === "error" && state.error instanceof FilesRefusedError ? (
 						// A refusal stays a refusal: a line, and the way back to the top, never Try again.
@@ -349,7 +366,7 @@ export function SnapshotFiles({
 						/>
 					)}
 					<ShowMore of={read} />
-				</div>
+				</DropFiles>
 				{open === undefined ? null : (
 					<FileView
 						key={`${snapshotId}:${open.path}`}

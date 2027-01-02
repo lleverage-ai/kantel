@@ -40,6 +40,7 @@ import {
 	ShieldCheck,
 	Star,
 	Trash2,
+	Upload,
 	User,
 	UserPlus,
 	UserX,
@@ -129,4 +130,5 @@ export const TelemetryIcon = /* @__PURE__ */ lucide(Activity, "TelemetryIcon");
 export const FolderUpIcon = /* @__PURE__ */ lucide(ArrowUp, "FolderUpIcon");
 export const LucideFolderIcon = /* @__PURE__ */ lucide(FolderClosed, "LucideFolderIcon");
 export const DownloadIcon = /* @__PURE__ */ lucide(Download, "DownloadIcon");
+export const UploadIcon = /* @__PURE__ */ lucide(Upload, "UploadIcon");
 export const CloseIcon = /* @__PURE__ */ lucide(X, "CloseIcon");

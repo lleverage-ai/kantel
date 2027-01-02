@@ -294,7 +294,7 @@ hint and error as `TextField`; its height follows `rows` and the person can drag
 **For** a labelled file to choose, such as a GitHub App's private key: the browser's own control with its button drawn
 as ours. Pass `accept`; read the file only when it is sent, so nothing of it is held in the page.
 
-**Not for** dropping files on a page, or a file a person could paste as easily (use `TextAreaField`).
+**Not for** dropping files on a page (`DropFiles`), or a file a person could paste as easily (use `TextAreaField`).
 
 ### PageTabs
 
@@ -657,6 +657,20 @@ parts as they come.
 `FolderGoesOn`.
 
 **Cost:** one read as it opens and one each press.
+
+### FileUploads
+
+What is on its way into a sandbox from its Files tab (`src/compute/sandboxes/file-uploads.tsx`), over the folder: each
+file with how far it has got, Cancel, and what went wrong. Upload and dropping files on the folder (`DropFiles`,
+`src/compute/sandboxes/drop-files.tsx`) add to it. They go one after another (`src/compute/sandboxes/uploads.ts`) for as
+long as the sandbox's page is open, whichever tab shows. One whose name is taken asks before it replaces anything, and
+holds up none of the others. A folder, and a file too big for the sandbox's host to take here, give the CLI's command.
+
+**Don't use it for** a file a form sends with the rest of it: `FileField`.
+
+**States:** in, there already, failed, too big, a folder, on its way, waiting, finishing, a long name and a phone.
+
+**Cost:** nothing until a file is given. Then one small read to see whether its name is taken, and the file itself.
 
 ### SandboxLogs and CommandOutput
 

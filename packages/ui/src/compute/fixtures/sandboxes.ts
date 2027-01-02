@@ -4,7 +4,7 @@
 import { sandboxNameProblem } from "@kantel/contracts";
 import { MINUTE } from "../../primitives/format.ts";
 import type { SandboxesSource, TemplatesSource } from "../compute-model.ts";
-import { DEFAULT_SANDBOX_SHAPES } from "../compute-model.ts";
+import { DEFAULT_SANDBOX_SHAPES, FileThereError, FileTooLargeError } from "../compute-model.ts";
 import { createAccessFixtures } from "./access.ts";
 import { createActivityFixtures } from "./activity.ts";
 import { createSandboxEnvironmentFixtures } from "./environments.ts";
@@ -17,6 +17,8 @@ import { createUsageFixtures } from "./usage.ts";
 
 export function createSandboxFixtures(state: FixtureState, templates: TemplatesSource | undefined): SandboxesSource {
 	const { hosting, sandboxes, sandboxGrants, hosts, gate, now, moved } = state;
+	/** Files put in a sandbox here, by its ID and their path. */
+	const added = new Map<string, Blob>();
 	return {
 		...createLifecycleFixtures(state, templates),
 		...createAccessFixtures(state),
@@ -98,9 +100,38 @@ export function createSandboxFixtures(state: FixtureState, templates: TemplatesS
 		files: {
 			list: (id, path) =>
 				gate(() => ({
-					items: sampleFolder(sandboxes.get(id)?.kind, path).map((entry) => moved(entry, ["modifiedAt"])),
+					items: [
+						...sampleFolder(sandboxes.get(id)?.kind, path)
+							.map((entry) => moved(entry, ["modifiedAt"]))
+							.filter((entry) => !added.has(`${id}:${entry.path}`)),
+						...[...added.entries()].flatMap(([at, file]) => {
+							const key = at.slice(id.length + 1);
+							if (!at.startsWith(`${id}:`) || key.slice(0, Math.max(0, key.lastIndexOf("/"))) !== path) return [];
+							const entry = { name: key.slice(key.lastIndexOf("/") + 1), path: key, kind: "file" as const };
+							return [{ ...entry, sizeBytes: file.size, modifiedAt: now() }];
+						}),
+					],
 				})),
-			read: (_id, path, range) => gate(() => samplePart(path, range)),
+			read: (id, path, range) =>
+				gate(async () => {
+					const file = added.get(`${id}:${path}`);
+					if (file === undefined) return samplePart(path, range);
+					const part = file.slice(range.offset, range.offset + range.length);
+					return { bytes: new Uint8Array(await part.arrayBuffer()), size: file.size };
+				}),
+			// Ten steps of it, a moment apart. One over 1 GB is more than it takes.
+			upload: async (id, path, file, { replace, onSent, signal }) => {
+				const folder = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+				const there = sampleFolder(sandboxes.get(id)?.kind, folder).some((entry) => entry.path === path);
+				if (!replace && (there || added.has(`${id}:${path}`))) throw new FileThereError();
+				if (file.size > 1e9) throw new FileTooLargeError(file.size);
+				for (let step = 1; step <= 10; step++) {
+					await new Promise((resolve) => setTimeout(resolve, 80));
+					signal.throwIfAborted();
+					onSent((file.size * step) / 10);
+				}
+				added.set(`${id}:${path}`, file);
+			},
 		},
 	};
 }
