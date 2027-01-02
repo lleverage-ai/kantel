@@ -174,6 +174,104 @@ func TestAFrozenIsolateListsAsAnyOther(t *testing.T) {
 	}
 }
 
+// A refused write puts no blob on disk: IfAbsent, path conflicts, a frozen sandbox, a missing manifest, and a write
+// whose run ended while waiting for s.exec all leave no unreferenced blob behind.
+func TestARefusedWriteWritesNoBlob(t *testing.T) {
+	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"f": "theirs", "d/x": "x"}, nil, map[string]string{"l": "nowhere"})
+	s := m.sandboxes["iso_1"]
+	blobOf := func(payload []byte) string {
+		sum := sha256.Sum256(payload)
+		return m.blobPath("acct", hex.EncodeToString(sum[:]))
+	}
+	expectNoBlob := func(name string, payload []byte, err error, wantCode string) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("%s: expected refusal, got nil", name)
+		}
+		if wantCode != "" && codeOf(err) != wantCode {
+			t.Fatalf("%s: got %v, want code %s", name, err, wantCode)
+		}
+		if _, statErr := os.Stat(blobOf(payload)); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("%s: refused write left a blob on disk (%v)", name, statErr)
+		}
+	}
+
+	cases := []struct {
+		name     string
+		params   proto.FileParams
+		payload  []byte
+		wantCode string
+	}{
+		{"ifAbsent over file", proto.FileParams{SandboxID: "iso_1", Path: "/workspace/f", IfAbsent: true}, []byte("refused-1"), proto.ErrExists},
+		{"ifAbsent over symlink", proto.FileParams{SandboxID: "iso_1", Path: "/workspace/l", IfAbsent: true}, []byte("refused-2"), proto.ErrExists},
+		{"over directory", proto.FileParams{SandboxID: "iso_1", Path: "/workspace/d"}, []byte("refused-3"), proto.ErrConflict},
+		{"under file", proto.FileParams{SandboxID: "iso_1", Path: "/workspace/f/sub"}, []byte("refused-4"), proto.ErrConflict},
+		{"under symlink", proto.FileParams{SandboxID: "iso_1", Path: "/workspace/l/sub"}, []byte("refused-5"), proto.ErrConflict},
+	}
+	for _, tc := range cases {
+		expectNoBlob(tc.name, tc.payload, m.WriteFile(t.Context(), tc.params, tc.payload), tc.wantCode)
+	}
+
+	// Concurrent IfAbsent writes with distinct payloads: only the winner writes a blob.
+	payloads := make([][]byte, 8)
+	errs := make(chan error, len(payloads))
+	for i := range payloads {
+		payloads[i] = fmt.Appendf(nil, "concurrent-unique-%d", i)
+		go func(data []byte) {
+			errs <- m.WriteFile(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/race", IfAbsent: true}, data)
+		}(payloads[i])
+	}
+	written, blobs := 0, 0
+	for range payloads {
+		if err := <-errs; err == nil {
+			written++
+		} else if codeOf(err) != proto.ErrExists {
+			t.Errorf("concurrent write: %v", err)
+		}
+	}
+	for _, p := range payloads {
+		if _, err := os.Stat(blobOf(p)); err == nil {
+			blobs++
+		}
+	}
+	if written != 1 || blobs != 1 {
+		t.Fatalf("concurrent IfAbsent: %d succeeded, %d blobs written (want 1 and 1)", written, blobs)
+	}
+
+	// Frozen sandbox: refused before blob write.
+	if err := m.Freeze("iso_1", "upg_1", 0); err != nil {
+		t.Fatal(err)
+	}
+	frozenPayload := []byte("refused-frozen")
+	expectNoBlob("frozen", frozenPayload, m.WriteFile(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/fresh"}, frozenPayload), proto.ErrConflict)
+	if err := m.Thaw("iso_1", "upg_1", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write whose run ends while it waits on s.exec: refused before blob write.
+	s.exec.Lock()
+	waitedPayload := []byte("refused-stopped-while-waiting")
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- m.WriteFile(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/after-stop"}, waitedPayload)
+	}()
+	time.Sleep(25 * time.Millisecond)
+	if _, err := m.Stop(t.Context(), proto.StopParams{SandboxID: "iso_1"}); err != nil {
+		s.exec.Unlock()
+		t.Fatal(err)
+	}
+	s.exec.Unlock()
+	expectNoBlob("ended run", waitedPayload, <-waitDone, proto.ErrConflict)
+
+	// Missing manifest: refused before blob write.
+	manPath := filepath.Join(s.dir, "manifest.json")
+	if err := os.Remove(manPath); err != nil {
+		t.Fatal(err)
+	}
+	missingPayload := []byte("refused-missing-manifest")
+	expectNoBlob("missing manifest", missingPayload, m.WriteFile(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/any"}, missingPayload), "")
+}
+
 // A write only where nothing is leaves a file or a link that is there, saying so, and refuses a directory as any write
 // does. Of several at once one is made: whether one is there is decided as the manifest changes.
 func TestAWriteOnlyWhereNothingIs(t *testing.T) {

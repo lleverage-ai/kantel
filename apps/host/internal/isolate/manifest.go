@@ -1,6 +1,7 @@
 package isolate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fsutil"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -28,48 +30,49 @@ type Entry struct {
 // Manifest is a sandbox's files: path (relative to /workspace) → entry.
 type Manifest map[string]Entry
 
-// manifest is the sandbox's manifest, kept in memory once read (keep). Callers must not mutate it; writers clone it and
-// replace s.man only once the new manifest is on disk. Under mu.
-func (s *sandbox) manifest() (Manifest, error) {
+// loadManifest returns the sandbox's manifest and, when available, its canonical compact JSON encoding. Callers must
+// not mutate either; writers clone the manifest and replace s.man only once the new manifest is on disk. Under mu.
+func (s *sandbox) loadManifest() (Manifest, json.RawMessage, error) {
 	if s.man != nil {
-		return s.man, nil
+		return s.man, s.manRaw, nil
 	}
-	man, err := readManifest(filepath.Join(s.dir, "manifest.json"))
+	man, raw, err := readManifestWithRaw(filepath.Join(s.dir, "manifest.json"))
 	if err != nil {
-		return nil, fmt.Errorf("the files of sandbox %s can't be read: %w", s.meta.ID, err)
+		return nil, nil, fmt.Errorf("the files of sandbox %s can't be read: %w", s.meta.ID, err)
 	}
-	s.keep(man)
-	return man, nil
+	s.keepWithRaw(man, raw)
+	return man, raw, nil
 }
 
-// manifestRaw is the sandbox's manifest and its compact JSON encoding, both kept in memory once produced (keep).
+// manifest is the sandbox's manifest, kept in memory once read (keepWithRaw). Callers must not mutate it; writers
+// clone it and replace s.man only once the new manifest is on disk. Under mu.
+func (s *sandbox) manifest() (Manifest, error) {
+	man, _, err := s.loadManifest()
+	return man, err
+}
+
+// manifestRaw is the sandbox's manifest and its compact JSON encoding, both kept in memory once produced (keepWithRaw).
 // Callers must not mutate either. Under mu.
 func (s *sandbox) manifestRaw() (Manifest, json.RawMessage, error) {
-	man, err := s.manifest()
+	man, raw, err := s.loadManifest()
 	if err != nil {
 		return nil, nil, err
 	}
-	if s.manRaw == nil {
-		raw, err := json.Marshal(man)
+	if raw == nil {
+		raw, err = json.Marshal(man)
 		if err != nil {
 			return nil, nil, err
 		}
 		if s.man != nil {
 			s.manRaw = raw
 		}
-		return man, raw, nil
 	}
-	return man, s.manRaw, nil
+	return man, raw, nil
 }
 
 // dropManifest clears both the decoded manifest and its cached JSON encoding. Under mu.
 func (s *sandbox) dropManifest() {
 	s.man, s.manRaw = nil, nil
-}
-
-// keep keeps the manifest on the disk in memory, unless the sandbox is stopped (see keepWithRaw). Under mu.
-func (s *sandbox) keep(man Manifest) {
-	s.keepWithRaw(man, nil)
 }
 
 // keepWithRaw keeps the manifest on the disk and its compact JSON encoding in memory, unless the sandbox is stopped:
@@ -102,18 +105,154 @@ func writeManifestFile(path string, man Manifest) (json.RawMessage, error) {
 // readManifest reads a manifest. One that isn't there is an error (fs.ErrNotExist), as one that can't be read: whatever has
 // a record had its manifest written before that, and a workspace with no files has one that says so.
 func readManifest(path string) (Manifest, error) {
+	man, _, err := readManifestWithRaw(path)
+	return man, err
+}
+
+// readManifestWithRaw reads a manifest and retains the bytes read from disk when they are guaranteed byte-for-byte
+// identical to json.Marshal(man). Indented files from older hosts, null, zero omitempty fields, extra fields or
+// non-canonical encodings return a nil raw slice so manifestRaw marshals them instead.
+func readManifestWithRaw(path string) (Manifest, json.RawMessage, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if m == nil {
-		m = Manifest{}
+		return Manifest{}, nil, nil
 	}
-	return m, nil
+	if isCanonicalManifest(raw, m) {
+		return m, json.RawMessage(raw), nil
+	}
+	return m, nil, nil
+}
+
+// isCanonicalManifest reports whether raw (already unmarshalled into man) is guaranteed byte-for-byte identical to
+// json.Marshal(man): sorted keys, Entry's exact field order with zero omitempty fields omitted, no whitespace outside
+// strings, and only unescaped UTF-8 strings that Go's json.Marshal emits verbatim.
+func isCanonicalManifest(raw []byte, man Manifest) bool {
+	if len(raw) < 2 || raw[0] != '{' || raw[len(raw)-1] != '}' {
+		return false
+	}
+	if len(raw) == 2 {
+		return len(man) == 0
+	}
+	i, count := 1, 0
+	var prevKey []byte
+	for {
+		keyEnd, ok := scanCanonicalString(raw, i)
+		if !ok {
+			return false
+		}
+		key := raw[i+1 : keyEnd-1]
+		if count > 0 && bytes.Compare(key, prevKey) <= 0 {
+			return false
+		}
+		prevKey = key
+		count++
+		i, ok = consumeLiteral(raw, keyEnd, `:{"kind":`)
+		if !ok {
+			return false
+		}
+		if i, ok = scanCanonicalString(raw, i); !ok {
+			return false
+		}
+		if next, matched := consumeLiteral(raw, i, `,"sha":`); matched {
+			end, ok := scanCanonicalString(raw, next)
+			if !ok || end == next+2 {
+				return false
+			}
+			i = end
+		}
+		if next, matched := consumeLiteral(raw, i, `,"size":`); matched {
+			end, ok := scanCanonicalInt(raw, next, true)
+			if !ok {
+				return false
+			}
+			i = end
+		}
+		if next, matched := consumeLiteral(raw, i, `,"mode":`); matched {
+			end, ok := scanCanonicalInt(raw, next, false)
+			if !ok {
+				return false
+			}
+			i = end
+		}
+		if next, matched := consumeLiteral(raw, i, `,"target":`); matched {
+			end, ok := scanCanonicalString(raw, next)
+			if !ok || end == next+2 {
+				return false
+			}
+			i = end
+		}
+		if i >= len(raw) || raw[i] != '}' {
+			return false
+		}
+		i++
+		if i == len(raw)-1 {
+			return count == len(man)
+		}
+		if i >= len(raw) || raw[i] != ',' {
+			return false
+		}
+		i++
+	}
+}
+
+// scanCanonicalString scans a JSON string literal starting at raw[i] that Go's json.Marshal would emit byte-for-byte
+// without escapes (no backslashes, control characters, HTML-escaped <, >, &, invalid UTF-8, or U+2028/U+2029).
+func scanCanonicalString(raw []byte, i int) (int, bool) {
+	if i >= len(raw) || raw[i] != '"' {
+		return 0, false
+	}
+	for j := i + 1; j < len(raw); {
+		b := raw[j]
+		if b == '"' {
+			return j + 1, true
+		}
+		if b < 0x20 || b == '\\' || b == '<' || b == '>' || b == '&' {
+			return 0, false
+		}
+		if b < utf8.RuneSelf {
+			j++
+			continue
+		}
+		r, size := utf8.DecodeRune(raw[j:])
+		if (r == utf8.RuneError && size == 1) || r == '\u2028' || r == '\u2029' {
+			return 0, false
+		}
+		j += size
+	}
+	return 0, false
+}
+
+// scanCanonicalInt scans a non-zero decimal integer at raw[i] (negative allowed only for signed fields).
+func scanCanonicalInt(raw []byte, i int, allowNeg bool) (int, bool) {
+	if i >= len(raw) {
+		return 0, false
+	}
+	if allowNeg && raw[i] == '-' {
+		i++
+		if i >= len(raw) {
+			return 0, false
+		}
+	}
+	if raw[i] < '1' || raw[i] > '9' {
+		return 0, false
+	}
+	for i++; i < len(raw) && raw[i] >= '0' && raw[i] <= '9'; i++ {
+	}
+	return i, true
+}
+
+func consumeLiteral(raw []byte, i int, lit string) (int, bool) {
+	if len(raw)-i < len(lit) || string(raw[i:i+len(lit)]) != lit {
+		return 0, false
+	}
+	return i + len(lit), true
 }
 
 // readManifestOf is a sandbox's manifest to read, with its account, and while an upgrade holds it still its names by

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -549,5 +550,123 @@ func TestEncodedManifestCacheInvalidation(t *testing.T) {
 	}
 	if s.man != nil || s.manRaw != nil {
 		t.Fatal("expected WriteFile on a stopped sandbox to retain neither s.man nor s.manRaw")
+	}
+}
+
+// Cold manifest reads retain the disk bytes as s.manRaw when they are byte-for-byte identical to json.Marshal(man),
+// avoiding a re-marshal on the first Exec after a restart or resume, and fall back to json.Marshal for older hosts'
+// indented files or any non-canonical JSON.
+func TestColdManifestRetainsCanonicalBytesOnly(t *testing.T) {
+	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{
+		"a.txt":        "a",
+		"my dir/b.txt": "hello",
+		"café.txt":     "coffee",
+	}, nil, map[string]string{"link": "a.txt"})
+	s := m.sandboxes["iso_1"]
+	manPath := filepath.Join(s.dir, "manifest.json")
+
+	// Write canonical compact JSON as writeManifestFile does, then drop the in-memory cache (simulating restart/resume).
+	man, err := s.manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := writeManifestFile(manPath, man)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.dropManifest()
+
+	// Loading via ReadFile populates both s.man and s.manRaw from the disk bytes; the next Exec reuses the same slice.
+	if _, err := m.ReadFile(context.Background(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/a.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.manRaw) == 0 || string(s.manRaw) != string(canonical) {
+		t.Fatalf("cold ReadFile did not retain canonical bytes:\ngot:  %s\nwant: %s", s.manRaw, canonical)
+	}
+	cachedPtr := &s.manRaw[0]
+	var sentRaw json.RawMessage
+	m.runtimes = map[string]*runtime{"acct": runtimeAt(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Manifest json.RawMessage `json:"manifest"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode /exec body: %v", err)
+		}
+		sentRaw = body.Manifest
+		_ = json.NewEncoder(w).Encode(map[string]any{"exitCode": 0, "changed": []string{}})
+	}))}
+	if _, err := m.Exec(context.Background(), proto.ExecParams{SandboxID: "iso_1", Command: "true"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if &s.manRaw[0] != cachedPtr {
+		t.Fatal("expected Exec after cold ReadFile to reuse retained s.manRaw without re-marshalling")
+	}
+	if string(sentRaw) != string(canonical) {
+		t.Fatalf("Exec sent %s, want %s", sentRaw, canonical)
+	}
+
+	// Empty canonical manifest `{}` is retained too.
+	emptyPath := filepath.Join(t.TempDir(), "empty.json")
+	if err := os.WriteFile(emptyPath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if gotMan, gotRaw, err := readManifestWithRaw(emptyPath); err != nil || len(gotMan) != 0 || string(gotRaw) != "{}" {
+		t.Fatalf("empty manifest: man=%v raw=%q err=%v", gotMan, gotRaw, err)
+	}
+
+	// Non-canonical files (older hosts' indented JSON, null, whitespace, zero omitempty fields, unknown or reordered
+	// fields, unsorted/duplicate keys, null entries, escaped strings) must NOT retain raw bytes, and must marshal
+	// canonically instead.
+	sha := man["a.txt"].SHA
+	indented, err := json.MarshalIndent(man, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonCanonical := map[string]string{
+		"indented":        string(indented),
+		"null":            "null",
+		"trailing_nl":     "{}\n",
+		"spaces":          `{"a": {"kind":"dir"}}`,
+		"zero_mode":       fmt.Sprintf(`{"a.txt":{"kind":"file","sha":"%s","size":1,"mode":0}}`, sha),
+		"zero_size":       fmt.Sprintf(`{"a.txt":{"kind":"file","sha":"%s","size":0}}`, sha),
+		"empty_sha":       `{"a.txt":{"kind":"file","sha":""}}`,
+		"empty_target":    `{"l":{"kind":"symlink","target":""}}`,
+		"extra_field":     `{"a":{"kind":"dir","extra":1}}`,
+		"reordered_field": fmt.Sprintf(`{"a.txt":{"sha":"%s","kind":"file"}}`, sha),
+		"unsorted_keys":   `{"b":{"kind":"dir"},"a":{"kind":"dir"}}`,
+		"duplicate_keys":  `{"a":{"kind":"dir"},"a":{"kind":"file"}}`,
+		"null_entry":      `{"a":null}`,
+		"html_escape":     `{"a\u003cb":{"kind":"dir"}}`,
+	}
+	for name, body := range nonCanonical {
+		t.Run(name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "manifest.json")
+			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			gotMan, gotRaw, err := readManifestWithRaw(p)
+			if err != nil {
+				t.Fatalf("readManifestWithRaw(%s): %v", name, err)
+			}
+			if gotRaw != nil {
+				t.Fatalf("%s: expected nil raw so manifestRaw re-marshals, got %q", name, gotRaw)
+			}
+			// Loading through manifestRaw still produces byte-for-byte json.Marshal(gotMan).
+			want, err := json.Marshal(gotMan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(manPath, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s.dropManifest()
+			_, raw, err := s.manifestRaw()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(raw) != string(want) {
+				t.Fatalf("%s: manifestRaw=%s, want %s", name, raw, want)
+			}
+		})
 	}
 }
