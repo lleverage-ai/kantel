@@ -5,7 +5,14 @@
  */
 import { type SqlDriver, type SqlRow, type SqlValue, sqlNumber } from "@kantel/sql";
 import { accountClosed, accountHolding } from "./closed-accounts.ts";
-import { type Collection, type CursorsStore, hasLabels, matches, matchesAny, UniqueViolation } from "./collection.ts";
+import {
+	type Collection,
+	type CursorsStore,
+	hasLabels,
+	matchAnyFilter,
+	matchFilter,
+	UniqueViolation,
+} from "./collection.ts";
 
 /** Whether `error` is a unique-constraint violation: Postgres's SQLSTATE 23505, or SQLite's (and D1's) message. */
 function isUniqueViolation(error: unknown): boolean {
@@ -295,7 +302,8 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 			);
 			const listed = anyOfFields.flatMap(({ values }) => (long ? [JSON.stringify(values)] : values));
 			const rows = await select([...whereClauses, ...clauses], [...whereParams, ...listed]);
-			return rows.map((row) => parse<T>(row)).filter((record) => matches(record, where, anyOf));
+			const keep = matchFilter(where, anyOf);
+			return rows.map((row) => parse<T>(row)).filter(keep);
 		},
 		async hasAny(where, options) {
 			const { predicate, params, exactInSql } = matchPredicate(where, options);
@@ -304,7 +312,8 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 				return rows.length > 0;
 			}
 			const rows = await driver.query(`SELECT data FROM compute_api_records WHERE ${predicate}`, params);
-			return rows.some((row) => matchesAny(parse<T>(row), where, options));
+			const keep = matchAnyFilter(where, options);
+			return rows.some((row) => keep(parse<T>(row)));
 		},
 		async count(where, options) {
 			const { predicate, params, exactInSql } = matchPredicate(where, options);
@@ -316,8 +325,9 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 				return sqlNumber(row?.count);
 			}
 			const rows = await driver.query(`SELECT data FROM compute_api_records WHERE ${predicate}`, params);
+			const keep = matchAnyFilter(where, options);
 			let total = 0;
-			for (const row of rows) if (matchesAny(parse<T>(row), where, options)) total += 1;
+			for (const row of rows) if (keep(parse<T>(row))) total += 1;
 			return total;
 		},
 		async listNewest(where, options) {
@@ -424,10 +434,11 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 				}
 				if (edgeRow === undefined) return { items: [] };
 				const items: T[] = [];
+				const keepBase = matchFilter(where, options.anyOf);
+				const keepExtra = matchFilter(options.filter);
 				for (const row of matchedRows) {
 					const record = parse<T>(row);
-					const asked = matches(record, where, options.anyOf) && matches(record, options.filter);
-					if (asked && hasLabels(record, options.labels)) items.push(record);
+					if (keepBase(record) && keepExtra(record) && hasLabels(record, options.labels)) items.push(record);
 				}
 				let nextBeforeSeq: number | undefined;
 				if (matchedRows.length === limit) {
@@ -487,6 +498,8 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 			}
 
 			const items: T[] = [];
+			const keepBase = matchFilter(where, options.anyOf);
+			const keepExtra = matchFilter(options.filter);
 			let hitSince = false;
 			for (const row of rows) {
 				const record = parse<T>(row);
@@ -497,7 +510,7 @@ export function sqlCollection<T extends { readonly id: string }>(driver: SqlDriv
 						break;
 					}
 				}
-				if (!matches(record, where, options.anyOf) || !matches(record, options.filter)) continue;
+				if (!keepBase(record) || !keepExtra(record)) continue;
 				if (!hasLabels(record, options.labels)) continue;
 				items.push(record);
 			}

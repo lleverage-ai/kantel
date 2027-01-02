@@ -312,12 +312,18 @@ export function sqlSnapshots(driver: SqlDriver): SnapshotsStore {
 		},
 		async listSnapshotsPage(where, { limit, after, deleting = false }) {
 			const take = Math.max(1, limit);
-			// Narrow by sandboxId alone when given so SQLite chooses the sandbox index rather than scanning the account.
+			// Narrow by sandboxId when given so SQLite and Postgres choose the sandbox createdAt index (no sort); when
+			// `kind` is also set, wrap it in `COALESCE` so it filters before `LIMIT` without tempting the planner onto
+			// the unordered `(sandboxId, kind, state, seq)` index.
 			const clauses: string[] = [];
 			const params: SqlValue[] = [];
 			if (where.sandboxId !== undefined) {
 				clauses.push(snapshotBySandbox);
 				params.push(where.sandboxId);
+				if (where.kind !== undefined) {
+					clauses.push(`COALESCE(${textField(postgres, "kind")}, '') = ?`);
+					params.push(where.kind);
+				}
 			} else if (where.kind !== undefined) {
 				clauses.push(accountIs, snapshotByKind);
 				params.push(where.accountId, where.kind);
