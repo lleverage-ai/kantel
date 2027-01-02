@@ -522,12 +522,7 @@ func sendParts(ctx context.Context, client *api.Client, sandboxID, prefix string
 	}
 	err := eachLimited(indices(len(parts)), transferConcurrency, func(at int) error {
 		offset := parts[at]
-		_, err := client.WriteFile(ctx, sandboxID, api.WriteFileBody{
-			Path:     fmt.Sprintf("%s-%06d", prefix, at),
-			Content:  base64.StdEncoding.EncodeToString(content[offset:min(offset+partSize, len(content))]),
-			Encoding: api.Ptr(api.FileEncodingBase64),
-		})
-		return err
+		return writePart(ctx, client, sandboxID, fmt.Sprintf("%s-%06d", prefix, at), content[offset:min(offset+partSize, len(content))])
 	})
 	return len(parts), err
 }

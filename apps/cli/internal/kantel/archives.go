@@ -112,6 +112,8 @@ func eachChunk(r io.Reader, size, limit int, send func(at int, chunk []byte) err
 			break
 		}
 		if err != nil {
+			// What is under way is waited for here too, as its clean-up is to come after it.
+			wg.Wait()
 			return err
 		}
 	}
@@ -141,10 +143,7 @@ func sendArchive(ctx context.Context, client *api.Client, sandboxID, name string
 				name = upload.p
 			}
 			return eachChunk(io.MultiReader(bytes.NewReader(first[:n]), archive), partSize, transferConcurrency, func(at int, chunk []byte) error {
-				_, err := client.WriteFile(ctx, sandboxID, api.WriteFileBody{
-					Path: fmt.Sprintf("%s-%06d", name, at), Content: base64.StdEncoding.EncodeToString(chunk), Encoding: api.Ptr(api.FileEncodingBase64),
-				})
-				return err
+				return writePart(ctx, client, sandboxID, fmt.Sprintf("%s-%06d", name, at), chunk)
 			})
 		}
 		if err != nil {

@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -526,15 +527,18 @@ func TestASyncCutShortLeavesNoneOfThePatch(t *testing.T) {
 			eq(t, "left", namesIn(t, s.tmp), "")
 		})
 	}
+	// Stopped as its first part goes up, which lands a moment later all the same.
 	t.Run("stopped as its parts go up", func(t *testing.T) {
 		_, local, sandboxDir, _ := repositories(t)
 		edit(t, local)
 		s := &shSandbox{tmp: t.TempDir(), rewrite: noBase64}
 		ctx, stop := context.WithCancel(context.Background())
 		r := s.routesFor("sbx_1")
-		put := r["PUT /v1/sandboxes/sbx_1/files"]
+		put, landed := r["PUT /v1/sandboxes/sbx_1/files"], make(chan struct{})
 		r["PUT /v1/sandboxes/sbx_1/files"] = func(c call) any {
-			defer stop()
+			defer close(landed)
+			stop()
+			time.Sleep(200 * time.Millisecond)
 			return put(c)
 		}
 		f := newFake(t, r)
@@ -542,7 +546,7 @@ func TestASyncCutShortLeavesNoneOfThePatch(t *testing.T) {
 		if _, err := syncGit(ctx, client, "sbx_1", syncOptions{Top: local, To: sandboxDir, DefaultExcludes: true}); !errors.Is(err, context.Canceled) {
 			t.Errorf("err %v", err)
 		}
-		eq(t, "sent", len(s.written), 1)
+		<-landed
 		eq(t, "left", namesIn(t, s.tmp), "")
 	})
 }
@@ -808,6 +812,25 @@ func TestSendingThePatchStopsAfterAFailedPart(t *testing.T) {
 	mu.Lock()
 	eq(t, "none after", started, 6)
 	mu.Unlock()
+}
+
+func TestNoPartStartsOnceStopped(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	var started atomic.Int64
+	all := make(chan struct{})
+	f := newFake(t, routes{"PUT /v1/sandboxes/sbx_1/files": func(call) any {
+		if started.Add(1) == transferConcurrency {
+			stop()
+			close(all)
+		}
+		<-all
+		return map[string]any{"path": "x", "size": 0}
+	}})
+	client := &api.Client{BaseURL: f.server.URL + "/v1", HTTP: f.server.Client()}
+	if _, err := sendParts(ctx, client, "sbx_1", "/tmp/.kantel-sync-x", bytes.Repeat([]byte{1}, partSize*20)); !errors.Is(err, context.Canceled) {
+		t.Errorf("err %v", err)
+	}
+	eq(t, "started", started.Load(), transferConcurrency)
 }
 
 func TestTheSandboxSide(t *testing.T) {
