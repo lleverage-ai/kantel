@@ -68,6 +68,8 @@ export interface Words {
 	readonly waiting: Map<string, Word>;
 	/** The last event of each sandbox on it: an exit an earlier one said, or its hello, is older than that. */
 	readonly events: Map<string, HostEvent>;
+	/** The last word of each sandbox on whether its host has it, until that is taken: an earlier one is older than that. */
+	readonly has: Map<string, Word>;
 }
 
 const wordKey = ({ sandboxId, what }: Pick<Word, "sandboxId" | "what">) => `${what} ${sandboxId}`;
@@ -251,20 +253,25 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 	 * said no more.
 	 */
 	const unsaid = new Map<string, Words>();
-	/** Keeps a word that failed, to be said again: not an exit its host has said more since, whose own may wait there. */
+	/** Keeps a word that failed, to be said again: not one its host has said more since, whose own may wait there. */
 	const keep = (left: Words, word: Word) => {
-		if (word.what === "ended it" && left.events.get(word.sandboxId) !== word.event) return;
+		const { sandboxId, what, event } = word;
+		if (what === "ended it" ? left.events.get(sandboxId) !== event : left.has.get(sandboxId) !== word) return;
 		left.waiting.set(wordKey(word), word);
 	};
 	/** Says each of `words`, leaving those that fail in `left`, to be said again on the host's next heartbeat. */
 	const sayOf = (hostId: string, words: readonly Word[], left: Words, again = false): Promise<void> =>
 		eachOf(words, async (word) => {
-			await word.say(again).catch((error: unknown) => {
+			const { sandboxId, what } = word;
+			if (what === "has it" && !again) left.has.set(sandboxId, word);
+			try {
+				await word.say(again);
+				if (left.has.get(sandboxId) === word) left.has.delete(sandboxId);
+			} catch (error) {
 				keep(left, word);
 				const why = error instanceof Error ? error.message : String(error);
-				const { sandboxId, what } = word;
 				log(`[hosts] couldn't report whether host ${hostId} ${what}, sandbox ${sandboxId}, to be tried again: ${why}`);
-			});
+			}
 		});
 
 	/** Whether `placement` is still the one a word is of, as `says` it, on the connection that was said on (`heldStill`). */
@@ -510,7 +517,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			report(work);
 		},
 		onHello(hostId) {
-			const left: Words = { waiting: new Map(), events: new Map() };
+			const left: Words = { waiting: new Map(), events: new Map(), has: new Map() };
 			unsaid.set(hostId, left);
 			exitsBefore.set(left, [...(exitsReporting.get(hostId) ?? [])]);
 			return left;

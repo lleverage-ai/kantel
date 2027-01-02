@@ -220,6 +220,30 @@ describe("that a host has a sandbox again", () => {
 		expect(await returned()).toBeUndefined();
 	});
 
+	it("never gives way to that it hadn't it, said before and failing after", async () => {
+		const { api, host, connects, says, beats, settled, stopped, now, returned } = await setup();
+		const away = async () => {
+			throw new Error("the store is away");
+		};
+		const late = barrier();
+		vi.spyOn(api.service, "reportGone")
+			.mockImplementationOnce(away)
+			.mockImplementationOnce(() => late.pass().then(away));
+		await connects();
+		host.send({ type: "heartbeat", heartbeat: { capacity: CAPACITY } });
+		await late.entered;
+		const back = vi.spyOn(api.service, "reportBack").mockImplementationOnce(away);
+		await says(stopped);
+		expect(await returned()).toBeDefined();
+		late.open();
+		await settled();
+		back.mockClear();
+		await beats();
+		expect(back).toHaveBeenCalledOnce();
+		expect(await returned()).toBeUndefined();
+		expect((await now()).state).toBe("running");
+	});
+
 	it("is said as an event says it, and no more once it is lost again", async () => {
 		const { connects, says, stopped, now, returned, failing } = await setup();
 		await connects();
