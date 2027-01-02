@@ -61,13 +61,13 @@ export interface SandboxEvent {
 	readonly reason?: string;
 }
 
-/** A command that ran in a sandbox, for its history. */
 /** A command line to run, and the folder to run it in: the sandbox's home folder where it names none. */
 export interface CommandLine {
 	readonly command: string;
 	readonly cwd?: string;
 }
 
+/** A command that ran in a sandbox, for its history. */
 export interface SandboxCommand extends CommandLine {
 	readonly id: string;
 	readonly startedAt: number;
