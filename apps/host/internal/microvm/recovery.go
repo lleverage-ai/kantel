@@ -168,6 +168,10 @@ func (m *Manager) adopt(left leftovers) {
 	// One that isn't taken over, such as one whose start the restart cut short, doesn't run on with nothing to see it.
 	for _, s := range stopped {
 		m.endLeft(left.vms, s.vmDir(), 0, func() {})
+		// Stopping until it has gone, rather than said to be stopped with a VM that may write its disk.
+		s.mu.Lock()
+		_ = m.stoppedOnceGone(s, func() {})
+		s.mu.Unlock()
 	}
 }
 

@@ -57,3 +57,36 @@ func TestAStartEndsTheRuntimesLeftRunning(t *testing.T) {
 		t.Error("its directory stays once it has gone")
 	}
 }
+
+// So is one of this run's that is ended and doesn't go: its directory stays until it has.
+func TestARuntimesDirectoryOutlastsItsVM(t *testing.T) {
+	was := fc.KilledExit
+	fc.KilledExit = 200 * time.Millisecond
+	t.Cleanup(func() { fc.KilledExit = was })
+	r := &runtime{dir: filepath.Join(t.TempDir(), "rt-1"), ending: fc.NewEnding(slog.New(slog.DiscardHandler))}
+	vm := filepath.Join(r.dir, "vm")
+	pid, letGo := fctest.Stuck(t, vm)
+	if err := os.WriteFile(filepath.Join(vm, fc.APISocket), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	machine, err := fc.Attach(vm, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine.Ending, r.machine = r.ending, machine
+	cleaned := make(chan struct{})
+	r.cleanup = []func(){func() { close(cleaned) }}
+	r.close()
+	if _, err := os.Stat(vm); err != nil {
+		t.Errorf("its directory was removed from under it: %v", err)
+	}
+	letGo()
+	select {
+	case <-cleaned:
+	case <-time.After(20 * time.Second):
+		t.Fatal("nothing was cleaned up once it had gone")
+	}
+	if _, err := os.Stat(r.dir); err == nil {
+		t.Error("its directory stays once it has gone")
+	}
+}

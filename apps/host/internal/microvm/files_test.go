@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/lleverage-ai/kantel/apps/host/internal/fc/fctest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
@@ -26,7 +27,7 @@ func TestDeleteMissingFileReturnsNotFound(t *testing.T) {
 	}
 	srv := &http.Server{Handler: (&guest.Server{}).Handler()}
 	t.Cleanup(func() { srv.Close() })
-	go func() { _ = srv.Serve(vsockListener{ln}) }()
+	go func() { _ = srv.Serve(fctest.VsockListener{Listener: ln}) }()
 
 	s := &sandbox{meta: meta{ID: "sbx_f", State: proto.StateRunning}, guest: guest.NewClient(uds)}
 	m := &Manager{sandboxes: map[string]*sandbox{"sbx_f": s}}

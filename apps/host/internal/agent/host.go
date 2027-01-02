@@ -411,13 +411,16 @@ func (h *Host) sandboxEvent(info proto.SandboxInfo) {
 	fn := h.events
 	held := h.held[info.ID] > 0
 	h.mu.Unlock()
-	if held {
-		// Being upgraded: its microVM's create and its isolate's going are told as one, once it is done (upgrade.go).
+	if fn == nil {
+		// Nobody to tell, as while the host is still being made.
 		return
 	}
-	if fn != nil {
-		fn(proto.Event{Kind: "sandbox", Sandbox: &info})
+	if held || info.Tier == microvm.Tier && h.staged(info.ID) {
+		// Being upgraded: its microVM's create and its isolate's going are told as one, once it is done (upgrade.go). Nor is
+		// what becomes of a microVM that one left told, as its VM goes at last.
+		return
 	}
+	fn(proto.Event{Kind: "sandbox", Sandbox: &info})
 }
 
 // List is every sandbox on the host, those still being made among them (starting).

@@ -28,6 +28,7 @@ var endedAtAStart = map[string]struct {
 	"a stopped sandbox":                    {dir: "sandboxes/sbx_a", files: map[string]string{"meta.json": `{"id":"sbx_a","size":"default","state":"stopped"}`}, kept: true},
 	"an unfinished create":                 {dir: "sandboxes/sbx_a", files: map[string]string{"meta.json": `{"id":"sbx_a","size":"default","state":"starting","slot":1}`}, slot: 1},
 	"a create with no record":              {dir: "sandboxes/sbx_a"},
+	"a sandbox being stopped":              {dir: "sandboxes/sbx_a", files: map[string]string{"meta.json": `{"id":"sbx_a","size":"default","state":"stopping"}`}, kept: true},
 	"a template's boot":                    {dir: "templates/default.building", files: map[string]string{buildSlotFile: "1"}, slot: 1},
 	"a template's build":                   {dir: "images/templates/key.builder", files: map[string]string{buildSlotFile: "1"}, slot: 1},
 }
@@ -78,7 +79,14 @@ func TestAStartCountsAVMThatDoesntGo(t *testing.T) {
 			if err != nil || link.Slot == left.slot {
 				t.Errorf("another was given its slot: %+v %v", link, err)
 			}
-			if _, known := m.sandboxes["sbx_a"]; !known && filepath.Base(dir) == "sbx_a" {
+			if s, known := m.sandboxes["sbx_a"]; known {
+				if info, _ := m.Get("sbx_a"); info.State != proto.StateStopping {
+					t.Errorf("said to be %s", info.State)
+				}
+				if err := m.Delete(t.Context(), "sbx_a"); codeOf(err) != proto.ErrUnavailable || !fileExists(s.vmDir()) {
+					t.Errorf("a delete of it: %v", err)
+				}
+			} else if filepath.Base(dir) == "sbx_a" {
 				var refused *proto.Error
 				if _, err := m.Create(t.Context(), proto.CreateParams{SandboxID: "sbx_a", Size: "default"}); !errors.As(err, &refused) || refused.Code != proto.ErrUnavailable {
 					t.Errorf("a create over it: %v", err)
@@ -91,6 +99,14 @@ func TestAStartCountsAVMThatDoesntGo(t *testing.T) {
 			}
 			if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) == left.kept {
 				t.Errorf("its directory afterwards: %v", err)
+			}
+			if _, known := m.sandboxes["sbx_a"]; known {
+				if info, _ := m.Get("sbx_a"); info.State != proto.StateStopped {
+					t.Errorf("said to be %s afterwards", info.State)
+				}
+				if err := m.Delete(t.Context(), "sbx_a"); err != nil || fileExists(dir) {
+					t.Errorf("a delete of it afterwards: %v", err)
+				}
 			}
 			if left.slot != 0 && !netm.Hold(left.slot) {
 				t.Error("its slot isn't free")
