@@ -244,7 +244,12 @@ describe("what a hello says of a sandbox", () => {
 	it("is taken before an event that came as it was, that its machine ended included", async () => {
 		for (const ends of [true, false]) {
 			const taken = barrier();
-			const made = setup({ hostId: "host-a", turns: createReportTurns(), helloTaken: taken.pass() });
+			const made = setup({
+				hostId: "host-a",
+				isLast: () => true,
+				turns: createReportTurns(),
+				helloTaken: taken.pass(),
+			});
 			const event = made.pending.event(made.report("event"));
 			await turn();
 			await made.pending.hello([made.report("hello", { ends })]);
@@ -257,14 +262,14 @@ describe("what a hello says of a sandbox", () => {
 
 	it("is taken after what an earlier connection said, and the hello doesn't wait for that", async () => {
 		const turns = createReportTurns();
-		const earlier = setup({ hostId: "host-a", turns });
+		const earlier = setup({ hostId: "host-a", isLast: () => true, turns });
 		const slow = barrier();
 		const first = earlier.pending.event(earlier.report("earlier", { until: slow.pass() }));
-		const other = setup({ hostId: "host-b", turns });
+		const other = setup({ hostId: "host-b", isLast: () => true, turns });
 		await other.pending.event(other.report("another host's"));
 		expect(other.tried).toEqual(["another host's"]);
 
-		const now = setup({ hostId: "host-a", turns });
+		const now = setup({ hostId: "host-a", isLast: () => true, turns });
 		await now.pending.hello([now.report("hello"), now.report("free", { sandboxId: "sbx-b" })]);
 		expect(now.tried).toEqual(["free"]);
 		slow.open();

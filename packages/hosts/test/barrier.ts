@@ -31,14 +31,15 @@ export function barrier(): Barrier {
 
 /** `store`, with its calls held open where a test says, and known to be done. */
 export function heldStore(store: HostStore) {
-	const held = new Map<keyof HostStore, Barrier>();
+	const held = new Map<keyof HostStore, { readonly at: Barrier; readonly which: (args: unknown[]) => boolean }>();
 	const under = new Set<Promise<unknown>>();
 	const through = new Proxy(store, {
 		get(target, name: keyof HostStore) {
 			const real = target[name] as (...args: unknown[]) => Promise<unknown>;
 			return (...args: unknown[]) => {
-				const at = held.get(name);
-				held.delete(name);
+				const next = held.get(name);
+				const at = next?.which(args) === true ? next.at : undefined;
+				if (at !== undefined) held.delete(name);
 				const made = (at === undefined ? Promise.resolve() : at.pass()).then(() => real.apply(target, args));
 				under.add(made);
 				const over = () => void under.delete(made);
@@ -49,10 +50,13 @@ export function heldStore(store: HostStore) {
 	});
 	return {
 		store: through,
-		/** The next call of `method` waits at the barrier answered, then is made. */
-		hold(method: keyof HostStore): Barrier {
+		/** The next call of `method`, of those `which` picks, waits at the barrier answered, then is made. */
+		hold<M extends keyof HostStore>(
+			method: M,
+			which: (...args: Parameters<HostStore[M]>) => boolean = () => true,
+		): Barrier {
 			const at = barrier();
-			held.set(method, at);
+			held.set(method, { at, which: (args) => which(...(args as Parameters<HostStore[M]>)) });
 			return at;
 		},
 		/** Once nothing is read or written, and nothing was for a few turns after: what was let go has done all it does. */

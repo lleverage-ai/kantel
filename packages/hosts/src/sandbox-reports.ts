@@ -249,6 +249,11 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 	/** What each host connected here has said that is still to be taken. Each hello has its own, from when it comes. */
 	const pendingOn = new Map<string, PendingReports>();
 	const turns = createReportTurns();
+	/** Whether the connection a host is on here now is still its last here, whenever the answer is called. */
+	const lastOn = (hostId: string) => {
+		const link = linkOf(hostId);
+		return () => linkOf(hostId) === link;
+	};
 	const pendingOf = (hostId: string) =>
 		createPendingReports(
 			({ sandboxId }, error, kept) => {
@@ -256,7 +261,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 				const then = kept ? ", to be tried again" : "";
 				log(`[hosts] couldn't report what host ${hostId} said of sandbox ${sandboxId}${then}: ${why}`);
 			},
-			{ hostId, turns, helloTaken: linkOf(hostId)?.taken },
+			{ hostId, isLast: lastOn(hostId), turns, helloTaken: linkOf(hostId)?.taken },
 		);
 
 	/** Whether `placement` is still the one that was said of, as `says` it, on the connection it was said on (`heldStill`). */
@@ -534,10 +539,9 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 		onHello(hostId) {
 			const pending = pendingOf(hostId);
 			pendingOn.set(hostId, pending);
-			const link = linkOf(hostId);
 			return {
 				at: clock.now(),
-				isLast: () => linkOf(hostId) === link,
+				isLast: lastOn(hostId),
 				pending,
 				exitsBefore: [...(exitsReporting.get(hostId) ?? [])],
 			};

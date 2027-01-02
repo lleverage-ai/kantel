@@ -4,6 +4,7 @@ import { createKantelClient } from "@kantel/api/sdk";
 import { createComputeApi, createMemoryStore, hostExitReason, joinTokenSpender } from "@kantel/compute";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
+import { createHostHub, type HostHub, type HostHubOptions } from "../src/hub.ts";
 import { HOST_FEATURES, type HostSandbox } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
@@ -20,11 +21,33 @@ afterEach(async () => {
 	for (const close of closers.splice(0).reverse()) await close();
 });
 
-/** `stamps`: whether the host names each machine it boots (`HOST_FEATURES.exitStamps`). */
-async function setup(stamps = true) {
+/**
+ * `stamps`: whether the host names each machine it boots (`HOST_FEATURES.exitStamps`). `still`: whether all happens in one
+ * millisecond, by Kantel's clock. `ordered`: whether the order its frames came in is known, as it isn't where another gateway
+ * has the host.
+ */
+async function setup(stamps = true, { still = false, ordered = true } = {}) {
+	const began = Date.now();
+	const now = () => (still ? began : Date.now());
 	const placements = createMemoryHostStore();
 	const { store, hold, quiet } = heldStore(placements);
-	const service = createHostsService({ store, publicUrl: "https://kantel.test", log: () => undefined });
+	const service = createHostsService({
+		store,
+		publicUrl: "https://kantel.test",
+		log: () => undefined,
+		clock: { now },
+		...(ordered
+			? {}
+			: {
+					hub(hooks: HostHubOptions) {
+						const hub = createHostHub({ ...hooks, onEvent: (from, event) => hooks.onEvent?.(from, event) });
+						return {
+							...hub,
+							call: (to, method, params, { onAnswer: _, ...how } = {}) => hub.call(to, method, params, how),
+						} satisfies HostHub;
+					},
+				}),
+	});
 	const memory = createMemoryStore();
 	/** What the next write of a sandbox's record waits at, if anything. */
 	const records: { at?: Barrier | undefined } = {};
@@ -49,6 +72,7 @@ async function setup(stamps = true) {
 		authenticatePerson: async (request) => (request.headers.get("authorization") === "Bearer root" ? ROOT : undefined),
 		fetch: async () => new Response(null, { status: 204 }),
 		publicUrl: "https://kantel.test",
+		now,
 	});
 	service.useJoinTokens(joinTokenSpender(api.store));
 	service.useCompute({
@@ -90,6 +114,7 @@ async function setup(stamps = true) {
 	};
 	return {
 		api,
+		placements,
 		root,
 		host,
 		hold,
@@ -251,23 +276,95 @@ describe.each([
 		},
 	);
 
-	it("the answer of a start never undoes that its machine ended since", async () => {
-		const { root, host, hold, create, says, settled, states } = await setup(stamps);
-		const { id } = await create();
-		await root.stopSandbox(id, { wait: true });
-		await settled();
-		// The answer is written before its `running` event, which reads the placement first. Were it not, the end would wait.
-		const answer = hold("updatePlacement");
-		const starting = root.startSandbox(id, { wait: true });
-		await answer.entered;
-		await new Promise((resolve) => setTimeout(resolve, 5));
-		says({ ...(host.sandboxes.get(id) as HostSandbox), state: "stopped", error: WHY });
-		await vi.waitFor(async () => expect((await states(id)).placed).toBe("stopped"));
+	it.each([
+		{ what: "start", by: "in the same millisecond" },
+		{ what: "create", by: "in the same millisecond" },
+		{ what: "start", by: "where the order isn't known" },
+	] as const)("the answer of a $what never undoes an end that came straight after it, $by", async ({ what, by }) => {
+		const ordered = by === "in the same millisecond";
+		const { api, root, host, hold, create, beats, settled, states, placements } = await setup(stamps, {
+			still: ordered,
+			ordered,
+		});
+		const made = what === "start" ? await create() : undefined;
+		if (made !== undefined) {
+			await root.stopSandbox(made.id, { wait: true });
+			await settled();
+		}
+		// In no state that its host says: writing one it has already leaves no time to go by.
+		const was =
+			made === undefined
+				? undefined
+				: await placements.updatePlacement(made.id, (latest) => ({ ...latest, state: "paused" }));
+		// Its `running` event, which writes the same, would be held in its answer's place. What comes of that one is above.
+		host.tells = false;
+		const exits = vi.spyOn(api.service, "reportExit");
+		// Both frames are in the gateway's hands before anything that waits for the first goes on.
+		const send = host.send.bind(host);
+		let ended = "";
+		host.send = (message: object) => {
+			send(message);
+			const { type, result } = message as { readonly type: string; readonly result?: HostSandbox };
+			if (type !== "result" || result?.state !== "running") return;
+			host.send = send;
+			ended = result.id;
+			const sandbox = { ...result, state: "stopped", error: WHY };
+			send({ type: "event", event: { kind: "sandbox", at: 1, sandbox } });
+		};
+		// A boot takes some time, which is all there is to go by where the order isn't known.
+		if (!ordered) host.hold = () => new Promise((resolve) => setTimeout(resolve, 5));
+		// The answer's write is made last of all, where it is made.
+		const answer =
+			was === undefined
+				? hold("replacePlacement")
+				: hold("updatePlacement", (_, change) => change(was)?.state === "running");
+		const doing =
+			made === undefined
+				? root.createSandbox({ type: "microvm", wait: true })
+				: root.startSandbox(made.id, { wait: true });
+		await vi.waitFor(() => expect(exits).toHaveBeenCalled());
 		answer.open();
-		await starting;
+		await doing;
 		await settled();
-		expect((await states(id)).placed).toBe("stopped");
+		// Looked at before a heartbeat, whose retry of the end would write it again.
+		expect((await states(ended)).placed).toBe("stopped");
+		await beats();
+		expect(await states(ended)).toEqual({ placed: "stopped", is: "error" });
 	});
+
+	it.each(["hasn't it", "it ended"])(
+		"that %s, being written as its host connects again, leaves a run booted since alone",
+		async (word) => {
+			const { api, root, host, holdRecord, create, says, settled, states } = await setup(stamps, { still: true });
+			const { id, running, ended } = await create();
+			const welcomes = () => host.sent.filter(({ type }) => type === "welcome").length;
+			let writing: Barrier;
+			if (word === "hasn't it") {
+				writing = holdRecord();
+				host.sandboxes.clear();
+				host.connect();
+			} else {
+				// One that waited its turn, so that it is told as a late one.
+				const slow = barrier();
+				vi.spyOn(api.service, "reportHealth").mockImplementationOnce(() => slow.pass());
+				says(running);
+				await slow.entered;
+				says(ended);
+				writing = holdRecord();
+				slow.open();
+			}
+			// What is written has been found to stand, and its host takes another connection, and boots the sandbox, before it is.
+			await writing.entered;
+			const before = welcomes();
+			host.connect([{ ...running, state: "stopped" } as HostSandbox]);
+			await vi.waitFor(() => expect(welcomes()).toBe(before + 1));
+			await root.stopSandbox(id, { wait: true });
+			expect((await root.startSandbox(id, { wait: true })).state).toBe("running");
+			writing.open();
+			await settled();
+			expect(await states(id)).toEqual({ placed: "running", is: "running" });
+		},
+	);
 
 	it("a slow word that its guest doesn't answer never undoes that it does since", async () => {
 		const { api, create, says, settled, now } = await setup(stamps);

@@ -32,6 +32,7 @@ import { createPlacementRecords, isPlaced, type SandboxAt, type SpokenOn } from 
 import { createPlacing, type Placing } from "./placing.ts";
 import { type HostHello, HostMethods, SANDBOX_MEMORY_KIND } from "./protocol.ts";
 import type { HostReleases } from "./releases.ts";
+import { createSaidSince } from "./said-since.ts";
 import { createSandboxCalls } from "./sandbox-calls.ts";
 import { createSandboxDeletes } from "./sandbox-deletes.ts";
 import { createSandboxReports, type HelloReports, type SandboxReports } from "./sandbox-reports.ts";
@@ -311,6 +312,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	};
 
 	const cluster = options.cluster;
+	const saidSince = createSaidSince();
 	const { linked, linkOf, stillHolds, unlinked } = createHostLinks({ cluster, report });
 	// What hosts say they use (`usage-ticks.ts`).
 	const usageTicks = createUsageTicks({ compute, cluster, clock, log, report });
@@ -365,7 +367,8 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			heartbeats.onHeartbeat(hostId, capacity, receivedAt);
 			holdings.recordHoldings(hostId, receivedAt, rawCapacity);
 		},
-		onEvent(hostId, event) {
+		onEvent(hostId, event, frame) {
+			saidSince.heard(hostId, event.sandbox?.id, frame);
 			reports.onEvent(hostId, event);
 		},
 		async diskLocate(hostId, params) {
@@ -610,7 +613,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	// What an operator changes of a host (`host-changes.ts`).
 	const changes = createHostChanges({ store, hub, hostOf, view, welcomes, clock });
 	// Calls to placed sandboxes, and their deletes (`sandbox-calls.ts`, `sandbox-deletes.ts`).
-	const calls = createSandboxCalls({ store, hub, onHost, records, spokenOn, compute, clock });
+	const calls = createSandboxCalls({ store, hub, onHost, records, spokenOn, compute, clock, saidSince });
 	const deleteSandbox = createSandboxDeletes({ store, hub, onHost, placementOf, copies, reports, log });
 
 	return {

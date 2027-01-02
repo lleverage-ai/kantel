@@ -41,11 +41,12 @@ interface SaidLate {
 }
 
 /**
- * Whether what a host said of a machine may be of the run begun at `startedAt`. Begun after it was said, it still may: a
- * run begins once Kantel publishes its boot, which its machine may have ended by. But a host says that a machine runs
- * before it answers the boot, so once a later machine's run is published, the host has said something since.
+ * Whether what a host said of a machine may be of the run begun at `startedAt`. Begun after it was said, or in the same
+ * millisecond, it still may: a run begins once Kantel publishes its boot, which its machine may have ended by. But a host
+ * says that a machine runs before it answers the boot, so once a later machine's run is published, the host has said
+ * something since.
  */
-const mayBeOf = ({ at, isNewest }: SaidLate, startedAt: number): boolean => startedAt <= at || isNewest?.() === true;
+const mayBeOf = ({ at, isNewest }: SaidLate, startedAt: number): boolean => startedAt < at || isNewest?.() === true;
 
 export interface HostReportsOptions {
 	readonly store: ComputeStore;

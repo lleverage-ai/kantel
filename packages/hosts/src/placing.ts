@@ -192,7 +192,8 @@ export function createPlacing(options: PlacingOptions): Placing {
 	 * newer admission, a move, or a removal owed this host (`cleanup`) is left to that. Deleted meanwhile (a delete took
 	 * its placement before its host made it, leaving none, or only another host's copy to remove, `isLeftover`), the
 	 * copy it made is recorded fenced on its host (`fenceOrphan`), so its fence deletes it, now or when the host is back,
-	 * on any gateway (LLE-19700). Where its host has said hello since it answered (`on`), what it said then stands, the
+	 * on any gateway (LLE-19700). Where its host has said more of it in an event by then, such as that its machine ended,
+	 * that stands. Where its host has said hello since it answered (`on`), what it said then stands, the
 	 * answer's outcome unknown (`answerLost`) if that was that it has none.
 	 */
 	const settleAdmitted = async (...made: Parameters<typeof recordAdmitted>): Promise<PlacementRecord> => {
@@ -215,16 +216,19 @@ export function createPlacing(options: PlacingOptions): Placing {
 		replacing: boolean,
 		on: SaidOn | undefined,
 	): Promise<PlacementRecord> => {
+		// Any other state is what its host has said since in an event, such as that its machine ended. A hello that had none
+		// of it (`lost`) may have come while it was being made, and is ordered by its connection (`on`).
+		const from = [admitted.state, sandbox.state, "lost"];
 		const name = host?.name ?? admitted.hostId;
 		if (!replacing) {
 			// As `settle` writes it, over its own admission only, in one statement.
 			const settled = { ...asReported(admitted, sandbox, host, clock.now()), updatedAt: clock.now() };
-			if (await store.replacePlacement(settled, on)) return settled;
+			if (await store.replacePlacement(settled, on, from)) return settled;
 		} else {
 			const written = await store.updatePlacement(
 				admitted.sandboxId,
 				(latest) =>
-					samePlacement(latest, admitted) && latest.fenced === undefined
+					samePlacement(latest, admitted) && latest.fenced === undefined && from.includes(latest.state)
 						? { ...asReported(latest, sandbox, host, clock.now()), updatedAt: clock.now() }
 						: undefined,
 				on,

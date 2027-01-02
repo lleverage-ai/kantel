@@ -63,7 +63,8 @@ export interface PendingReports {
 	/** Takes those that failed again. None is taken twice at once. */
 	retry(): Promise<void>;
 	/**
-	 * Whether the host has said nothing of the sandbox since `report`, which is still being taken. Until then no later
+	 * Whether the host has said nothing of the sandbox since `report`, which is still being taken, nor connected again
+	 * since. It is the only way to ask, and waits for nothing, so it can be asked as a record is written. Until then no later
 	 * machine of it runs, as far as Kantel knows: a host says that it runs one before it answers the call that asked for it.
 	 */
 	isNewest(report: HostReport): boolean;
@@ -72,6 +73,8 @@ export interface PendingReports {
 export interface PendingReportsOptions {
 	/** Whose reports these are, which its next connection's are taken after. */
 	readonly hostId: string;
+	/** Whether the connection is still the host's last here: one since says everything again. */
+	readonly isLast: () => boolean;
 	/** The turns of all hosts' reports here. */
 	readonly turns: ReportTurns;
 	/** Settles once the connection's hello is taken or refused. Its events wait for that, and its hello's reports don't. */
@@ -81,7 +84,11 @@ export interface PendingReportsOptions {
 /** `onFailure` is told of each try that fails, and whether it is to be tried again. */
 export function createPendingReports(
 	onFailure: (report: HostReport, error: unknown, kept: boolean) => void,
-	{ hostId, turns, helloTaken }: PendingReportsOptions = { hostId: "", turns: createReportTurns() },
+	{ hostId, isLast, turns, helloTaken }: PendingReportsOptions = {
+		hostId: "",
+		isLast: () => true,
+		turns: createReportTurns(),
+	},
 ): PendingReports {
 	/** Each sandbox's newest report, from when it comes until it is taken or given up on. */
 	const newest = new Map<string, HostReport>();
@@ -95,7 +102,7 @@ export function createPendingReports(
 	const connection = turns.connection();
 
 	const keyOf = ({ sandboxId, admission }: HostReport) => `${hostId} ${sandboxId} ${admission ?? ""}`;
-	const isNewest = (report: HostReport) => newest.get(keyOf(report)) === report;
+	const isNewest = (report: HostReport) => isLast() && newest.get(keyOf(report)) === report;
 	const isReplaced = (report: HostReport) =>
 		report.ends === true ? newestEnd.get(keyOf(report)) !== report : !isNewest(report);
 	const forget = (report: HostReport) => {
