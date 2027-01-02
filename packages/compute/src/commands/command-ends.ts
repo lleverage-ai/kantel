@@ -160,7 +160,8 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 		let sandbox: StoredSandbox | undefined;
 		try {
 			sandbox = await store.sandboxes.get(command.sandboxId);
-			const gone = await endedWithMemory(command, sandbox);
+			// A success is a real end, whatever has become of the memory it ran in since.
+			const gone = certain ? undefined : await endedWithMemory(command, sandbox);
 			if (gone !== undefined) return { gone };
 		} catch {
 			return "unknown";

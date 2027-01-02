@@ -36,7 +36,12 @@ export interface CommandKills {
 	sendPendingKills(sandbox: StoredSandbox, placement: Placement): Promise<void>;
 	killCommandsOf(
 		sandboxId: string,
-		how?: { readonly listed?: readonly CommandHead[]; readonly note?: string; readonly reconcile?: boolean },
+		how?: {
+			readonly listed?: readonly CommandHead[];
+			readonly note?: string;
+			readonly reconcile?: boolean;
+			readonly ranIn?: StoredSandbox;
+		},
 	): Promise<void>;
 	killDroppedOf(sandbox: StoredSandbox): Promise<void>;
 }
@@ -189,14 +194,21 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 	 * - `note`: why, added to each killed command's stderr.
 	 * - `reconcile`: false where the backend can't be asked how the commands ended, because the sandbox's memory is gone
 	 *   and any machine it has now doesn't know them.
+	 * - `ranIn`: their sandbox as it was while they ran, where its record says already that their memory went. The backend
+	 *   is asked about them all the same, and one that had succeeded before then keeps that end.
 	 */
 	async function killCommandsOf(
 		sandboxId: string,
-		how: { readonly listed?: readonly CommandHead[]; readonly note?: string; readonly reconcile?: boolean } = {},
+		how: {
+			readonly listed?: readonly CommandHead[];
+			readonly note?: string;
+			readonly reconcile?: boolean;
+			readonly ranIn?: StoredSandbox;
+		} = {},
 	): Promise<void> {
 		const { note } = how;
 		const listed = how.listed ?? (await store.unendedCommands(sandboxId));
-		const reconciled = how.reconcile === false ? listed : await reconciledCommands(listed);
+		const reconciled = how.reconcile === false ? listed : await reconciledCommands(listed, { sandbox: how.ranIn });
 		for (const command of reconciled) {
 			if (command.state !== "running") {
 				if (command.killPending === true) await letGoOfKill(command);

@@ -148,10 +148,11 @@ export type StoredSandbox = Omit<
 	 */
 	readonly envRevision?: number;
 	/**
-	 * The last time a boot let go of the memory its commands ran in, so they were ended though it runs again (a start or
-	 * a restart on the latest base from paused, a move that restarted it): `generation` counts these (absent: 0), and
-	 * `why` is what each command killed so says (`StoredCommand.memoryGeneration`). Written as its new machine is
-	 * published (`boot`), once the host has booted it fresh.
+	 * The last time the memory its commands ran in went, so they were ended though it may run again: a boot let it go (a
+	 * start or a restart on the latest base from paused, a move that restarted it), or its machine ended on its host.
+	 * `generation` counts these (absent: 0), and `why` is what each command killed so says
+	 * (`StoredCommand.memoryGeneration`). Written as its new machine is published (`boot`), once the host has booted it
+	 * fresh, or with the `error` its machine's end puts it in (`reportExit`, `reportGone`).
 	 */
 	readonly memoryDropped?: { readonly at: number; readonly generation: number; readonly why: string };
 	/**

@@ -6,6 +6,7 @@
 import { KantelError } from "@kantel/contracts";
 import type { SandboxBackend } from "../backend.ts";
 import { unresponsiveReason } from "../boots.ts";
+import { ranInGoneMemory } from "../commands/command-ends.ts";
 import type { Commands } from "../commands/commands.ts";
 import type { DiskHolders } from "../disks/disk-holders.ts";
 import { BACK_ON_HOST_REASON, inErrorFor, mayChangeCause } from "../error-causes.ts";
@@ -34,13 +35,17 @@ export function hostExitReason(reported: string | undefined): string {
 	return `${why}. Start it again to boot it from its disk, which is kept`;
 }
 
+/** What the commands that ran on a machine that ended, for `reason` (its sandbox's from then on), are killed saying. */
+const endedSaying = (reason: string | undefined): string =>
+	`kantel: killed: the sandbox's machine ended, and its processes with it${reason === undefined ? "" : `: ${reason}`}\n`;
+
 export interface HostReportsOptions {
 	readonly store: ComputeStore;
 	readonly backend: Pick<SandboxBackend, "scheduler">;
 	readonly now: () => number;
 	readonly live: Pick<LiveFeed, "publish">;
 	readonly work: Pick<GatewayWork, "closed" | "keepGoing" | "pending" | "track">;
-	readonly records: Pick<SandboxRecords, "transition" | "withState">;
+	readonly records: Pick<SandboxRecords, "droppedMemory" | "transition" | "withState">;
 	readonly wakes: Pick<Wakes, "wake">;
 	readonly commands: Pick<Commands, "killCommandsOf">;
 	readonly stops: Pick<Stops, "finishOwedDelete">;
@@ -67,7 +72,7 @@ export type HostReports = Pick<
 export function createHostReports(options: HostReportsOptions): HostReports {
 	const { store, backend, now, live, diskHolders, templates, saying, tellRunnersOfHost } = options;
 	const { closed, keepGoing, pending, track } = options.work;
-	const { transition, withState } = options.records;
+	const { droppedMemory, transition, withState } = options.records;
 	const { wake } = options.wakes;
 	const { killCommandsOf } = options.commands;
 	const { finishOwedDelete } = options.stops;
@@ -192,6 +197,10 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 	/**
 	 * Puts a sandbox `running` on `hostId` in `error`, saying `why`, where `itsMachine` says its run's is the one that ended.
 	 * With a cause, it is why one in `error` already is from now on too: no event, as its state is as it was.
+	 *
+	 * Its commands' processes went with the machine's memory, and the same write says so (`memoryDropped`): they are ended
+	 * straight after, or by the next read or sweep should this gateway go first. One started on a later machine is of a
+	 * later memory, so none of those ever ends it.
 	 */
 	async function ended(
 		hostId: string,
@@ -201,16 +210,14 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		/** Whether what is reported stands yet, asked last. */
 		still: () => Promise<boolean> = async () => true,
 	): Promise<void> {
-		// The machine's commands, read while it is still `running`: once it is `error` a start may boot another, whose
-		// commands are its own.
-		const commands = await store.unendedCommands(sandboxId);
 		if (!(await still())) return;
+		const killedSaying = endedSaying(why.reason);
 		const result = await transition(
 			sandboxId,
 			why.errorCause === undefined ? "running" : ["running", "error"],
 			(current) =>
 				current.state === "running"
-					? withState(current, "error", { ...why, ...portsAfter("exit") })
+					? withState(current, "error", { ...why, ...portsAfter("exit"), ...droppedMemory(current, killedSaying) })
 					: { ...current, ...why },
 			(current) =>
 				current.hostId === hostId &&
@@ -226,10 +233,14 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 			throw cause;
 		});
 		if (result === undefined || !("moved" in result) || result.was.state !== "running") return;
+		const { moved, was } = result;
 		// In the background: each is asked of its host first, which may take a while, and the report (a host's hello) needn't
 		// wait for that.
 		keepGoing(
-			track([sandboxId], () => killCommandsOf(sandboxId, { listed: commands })),
+			track([sandboxId], async () => {
+				const listed = (await store.unendedCommands(sandboxId)).filter((command) => ranInGoneMemory(command, moved));
+				await killCommandsOf(sandboxId, { listed, note: killedSaying, ranIn: was });
+			}),
 			"kill-commands",
 		);
 	}
