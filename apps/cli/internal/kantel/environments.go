@@ -40,6 +40,7 @@ func environments() cli.Section {
 		envGrantRmCommand(),
 		egressCommand(),
 		egressPolicyCommand(),
+		egressSetCommand(),
 		egressListCommand("allow"),
 		egressListCommand("deny"),
 		grantCommand(),

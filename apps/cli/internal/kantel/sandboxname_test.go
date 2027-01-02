@@ -191,8 +191,34 @@ func TestSuggestsTheCommandAWordIsTriedFor(t *testing.T) {
 	contains(t, "shell", r.Stderr, "Did you mean kantel ssh?")
 	contains(t, "pause", run(t, []string{"pause", "sbx_1"}, opts{}).Stderr, "Did you mean kantel stop --pause?")
 	contains(t, "unpause", run(t, []string{"unpause", "sbx_1"}, opts{}).Stderr, "Did you mean kantel resume?")
-	r = run(t, []string{"exec", "sbx_1", "ls", "-la"}, opts{})
-	contains(t, "its own flag", r.Stderr, "A flag of the command's own goes after --.\nUsage: kantel exec <sandbox> [flags] -- <command…>\n")
+}
+
+// A command given without its -- is answered with the line to paste, unless where the command starts can't be told.
+func TestSaysTheLineWithTheCommandAfterDashes(t *testing.T) {
+	own := "A flag of the command's own goes after --, and exec's before it"
+	for _, c := range []struct {
+		typed []string
+		says  string
+	}{
+		{[]string{"exec", "web", "ls", "-la"}, own + ": kantel exec web -- ls -la\nUsage: kantel exec <sandbox> [flags] -- <command…>\n"},
+		{[]string{"exec", "--account", "work", "web", "-d", "grep", "two words", "-rn", "it's"},
+			own + `: kantel exec --account work web -d -- grep 'two words' -rn 'it'\''s'` + "\n"},
+		{[]string{"exec", "web", "perl", "-e", "x=1"}, "Run it as: kantel exec web -- perl -e x=1\n"},
+		// The rest after -- alone would have run --fix.
+		{[]string{"exec", "web", "npm", "run", "lint", "--", "--fix"}, "Run it as: kantel exec web -- npm run lint -- --fix\n"},
+		{[]string{"ssh", "web", "uname"}, "Run it as: kantel ssh web -- uname\n"},
+		{[]string{"exec", "web", "--tiemout", "5", "ls"}, "Did you mean --timeout?\n" + own + ".\n"},
+	} {
+		line := strings.Join(c.typed, " ")
+		r := run(t, c.typed, opts{})
+		contains(t, line, r.Stderr, c.says)
+		eq(t, line+": calls", len(r.Calls), 0)
+	}
+	// Flags exec knows are still its own after the command.
+	r := run(t, []string{"exec", "sbx_1", "make", "test", "--timeout", "5m"}, opts{routes: routes{
+		"POST /v1/sandboxes/sbx_1/commands": func(call) any { return command(nil) }}})
+	contains(t, "trailing --timeout", string(r.Calls[0].Raw), `"command":"make test"`)
+	contains(t, "trailing --timeout", string(r.Calls[0].Raw), `"timeoutMs":300000`)
 }
 
 func TestStopsAndDeletesSeveral(t *testing.T) {

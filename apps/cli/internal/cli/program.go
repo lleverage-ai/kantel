@@ -147,6 +147,8 @@ type Context struct {
 	Style, ErrStyle Styler
 	// Values holds what a program keeps for one run, such as its settings and client.
 	Values map[string]any
+	// argv is what the command was given, as it was typed.
+	argv []string
 	// began is whether the command's Run started, so Program.After runs.
 	began bool
 }
@@ -183,6 +185,30 @@ func (c *Context) Bool(name string) bool { return c.Parsed.Bool(name) }
 
 // List is a repeatable flag's values.
 func (c *Context) List(name string) []string { return c.Parsed.List(name) }
+
+// AfterDashes is what was typed with a -- before the command it is to run, for one whose arguments but the last name what
+// it runs in: kantel exec web -- ls -la. It is "" where there is no telling where that command starts: none was given
+// before any --, or what comes before it has a mistake of its own, such as a mistyped flag, whose value would be taken for it.
+func (c *Context) AfterDashes() string {
+	first := 0
+	for _, a := range c.Command.Args {
+		if !a.Variadic {
+			first++
+		}
+	}
+	if first >= len(c.Parsed.ArgAt) {
+		return ""
+	}
+	at := c.Parsed.ArgAt[first]
+	if _, err := Parse(c.argv[:at], c.Program.flagsOf(c.Command)); err != nil {
+		return ""
+	}
+	words := append([]string{c.Program.Name}, strings.Fields(c.Command.Name)...)
+	for _, word := range slices.Concat(c.argv[:at], []string{"--"}, c.argv[at:]) {
+		words = append(words, ShellQuote(word))
+	}
+	return strings.Join(words, " ")
+}
 
 // Out writes a line to stdout.
 func (c *Context) Out(text string) { fmt.Fprintln(c.IO.Stdout, text) }
@@ -528,15 +554,23 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 	return code, err
 }
 
+// flagsOf are the flags cmd takes.
+func (p *Program) flagsOf(cmd *Command) []Flag { return slices.Concat(p.GlobalFlags, cmd.Flags) }
+
 func (p *Program) execute(c *Context, cmd *Command, argv []string) (int, error) {
-	c.Command = cmd
-	parsed, err := Parse(argv, append(append([]Flag{}, p.GlobalFlags...), cmd.Flags...))
+	c.Command, c.argv = cmd, argv
+	parsed, err := Parse(argv, p.flagsOf(cmd))
 	c.Parsed = parsed
 	if err != nil {
 		c.Rest = parsed.Rest
 		var mistake *Error
 		if cmd.Rest != "" && errors.As(err, &mistake) && strings.HasPrefix(mistake.Message, "unknown flag") {
-			mistake.Hint = "A flag of the " + strings.TrimSuffix(cmd.Rest, "…") + "'s own goes after --."
+			mistake.Hint = "A flag of the " + strings.TrimSuffix(cmd.Rest, "…") + "'s own goes after --, and " + cmd.Name + "'s before it"
+			if line := c.AfterDashes(); line != "" {
+				mistake.Hint += ": " + line
+			} else {
+				mistake.Hint += "."
+			}
 		}
 		return 0, err
 	}
@@ -563,7 +597,7 @@ func (p *Program) execute(c *Context, cmd *Command, argv []string) (int, error) 
 	variadic := len(cmd.Args) > 0 && cmd.Args[len(cmd.Args)-1].Variadic
 	if !variadic && len(args) > len(cmd.Args) {
 		if cmd.Rest != "" {
-			return 0, Usage("put the " + cmd.Rest + " after --")
+			return 0, UsageHint("put the "+cmd.Rest+" after --", "Run it as: "+c.AfterDashes())
 		}
 		return 0, Usage(fmt.Sprintf(`%s takes no "%s"`, cmd.Name, args[len(cmd.Args)]))
 	}

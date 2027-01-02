@@ -181,6 +181,9 @@ func runExec(c *cli.Context) error {
 func runGiven(c *cli.Context) error {
 	words := c.Args[1:]
 	if c.Parsed.HasRest {
+		if len(words) > 0 && c.Parsed.LetterAt["env"] <= 1 {
+			return cli.UsageHint("part of the command is before the --: put all of it after", "Run it as: "+c.AfterDashes())
+		}
 		words = c.Rest
 	}
 	if len(words) == 0 {
@@ -188,7 +191,8 @@ func runGiven(c *cli.Context) error {
 	}
 	// perl -e 'x=1' has a flag of perl's own, which would otherwise be taken from it without a word, whatever a later -- is.
 	if c.Parsed.LetterAt["env"] > 1 {
-		return cli.Usage("-e after the command may be the command's own: put the command after --, and exec's flags before it")
+		return cli.UsageHint("-e after the command may be the command's own: put the command after --, and exec's flags before it",
+			"Run it as: "+c.AfterDashes())
 	}
 	seconds, err := Time(c, "timeout", 0, cli.Seconds)
 	if err != nil {

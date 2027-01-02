@@ -1,7 +1,9 @@
 package kantel
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strconv"
 
@@ -67,7 +69,8 @@ func sizeOf(c *cli.Context) (*api.SandboxSizeName, error) {
 
 var memoryGB = regexp.MustCompile(`^\d+(\.\d+)?$`)
 
-// shapeOf is the machine asked for: --size, or --vcpus and --memory, and --disk. Each is nil where it isn't given.
+// shapeOf is the machine asked for: --size, or --vcpus and --memory, and --disk. Each is nil where it isn't given: one of
+// --vcpus and --memory given alone is for wholeShape to make a machine of.
 func shapeOf(c *cli.Context) (*api.SandboxSizeName, *api.SandboxShapeInput, error) {
 	vcpus, err := Whole(c, "vcpus", 1)
 	if err != nil {
@@ -81,10 +84,7 @@ func shapeOf(c *cli.Context) (*api.SandboxSizeName, *api.SandboxShapeInput, erro
 		}
 		memoryMb = api.Ptr(mbOf(gb))
 	}
-	if (vcpus == nil) != (memoryMb == nil) {
-		return nil, nil, cli.Usage("give --vcpus and --memory together")
-	}
-	if _, ok := c.Str("size"); ok && vcpus != nil {
+	if _, ok := c.Str("size"); ok && (vcpus != nil || memoryMb != nil) {
 		return nil, nil, cli.Usage("give --size or --vcpus and --memory, not both")
 	}
 	size, err := sizeOf(c)
@@ -92,10 +92,51 @@ func shapeOf(c *cli.Context) (*api.SandboxSizeName, *api.SandboxShapeInput, erro
 		return nil, nil, err
 	}
 	disk, err := Whole(c, "disk", 1)
-	if err != nil || (disk == nil && vcpus == nil) {
+	if err != nil || (disk == nil && vcpus == nil && memoryMb == nil) {
 		return size, nil, err
 	}
 	return size, &api.SandboxShapeInput{VCPUs: vcpus, MemoryMb: memoryMb, DiskGb: disk}, nil
+}
+
+// halfShape is whether shape has one of vCPUs and memory and not the other, which Kantel refuses.
+func halfShape(shape *api.SandboxShapeInput) bool {
+	return shape != nil && (shape.VCPUs == nil) != (shape.MemoryMb == nil)
+}
+
+// wholeShape gives a shape with only one of vCPUs and memory the other: that of the default machine on the hosts asked
+// about, or the nearest to it that goes with the one given, as the console's New sandbox does. It is Kantel that knows
+// both, and is asked only then.
+func wholeShape(ctx context.Context, client *api.Client, hosts *api.GetSandboxShapesQuery, shape *api.SandboxShapeInput) error {
+	if !halfShape(shape) {
+		return nil
+	}
+	shapes, err := client.GetSandboxShapes(ctx, hosts)
+	var refused *api.Error
+	if errors.As(err, &refused) && (refused.Status == 403 || refused.Status == 404) {
+		return cli.Fail("couldn't read the default machine, for the one of --vcpus and --memory left out (" + err.Error() + "): give both")
+	}
+	if err != nil {
+		return err
+	}
+	m := shapes.Microvm
+	if m == nil {
+		return cli.Fail("no host this sandbox may use offers microVMs now, and --vcpus and --memory are a microVM's")
+	}
+	if shape.VCPUs == nil {
+		least, most := roundUp(*shape.MemoryMb, m.MemoryMbPerVCPU.Max), *shape.MemoryMb/max(m.MemoryMbPerVCPU.Min, 1)
+		shape.VCPUs = api.Ptr(max(1, least, min(m.VCPUs.Default, most)))
+		return nil
+	}
+	step := max(m.MemoryMb.Step, 1)
+	least, most := roundUp(*shape.VCPUs*m.MemoryMbPerVCPU.Min, step)*step, *shape.VCPUs*m.MemoryMbPerVCPU.Max/step*step
+	shape.MemoryMb = api.Ptr(max(least, min(m.MemoryMb.Default, most)))
+	return nil
+}
+
+// roundUp is how many of each n comes to, the last of them maybe not whole.
+func roundUp(n, each int64) int64 {
+	each = max(each, 1)
+	return (n + each - 1) / each
 }
 
 // mbOf is GB in MB, to the nearest one.

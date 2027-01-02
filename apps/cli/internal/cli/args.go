@@ -41,6 +41,8 @@ type Parsed struct {
 	Rest     []string
 	HasRest  bool
 	Explicit map[string]bool
+	// ArgAt is where in argv each of Args is.
+	ArgAt []int
 	// LetterAt is how many arguments came before the one-letter flag last given for a flag that takes a value.
 	LetterAt map[string]int
 }
@@ -199,7 +201,7 @@ func Parse(argv []string, specs []Flag) (*Parsed, error) {
 			i++
 			continue
 		}
-		p.Args = append(p.Args, token)
+		p.Args, p.ArgAt = append(p.Args, token), append(p.ArgAt, i)
 	}
 	return p, mistake
 }
