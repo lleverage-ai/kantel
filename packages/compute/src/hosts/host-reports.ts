@@ -196,7 +196,7 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 		// This run's machine: both stamps are that host's clock, and a machine's stamps only move on, so one before the
 		// run's machine started is an earlier machine's (a delayed event, or one from before a reconnect). A run whose
 		// machine was stamped is on a host that stamps every exit, so a report without one is stale too; only a run booted
-		// by a host that names no machine (one from before it did) takes an unstamped report: told late, only one it can be of.
+		// by a host that names no machine (one from before it did) takes an unstamped report, and only one it can be of.
 		const found = await ended(
 			hostId,
 			sandboxId,

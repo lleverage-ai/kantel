@@ -46,8 +46,6 @@ export interface HelloReports {
 	isLast(): boolean;
 	/** What its connection has said that is still to be taken: its own, and its events' from then on. */
 	readonly pending: PendingReports;
-	/** The exits its host's earlier connections said here that are still being taken. */
-	readonly exitsBefore: readonly Promise<void>[];
 }
 
 /** What is taken of a sandbox as its host says it. */
@@ -159,11 +157,6 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 		report,
 	} = options;
 
-	/**
-	 * Each host's events here whose exit is being told of whatever run its sandbox has (`onEvent`). Its next hello waits
-	 * for them, as no later run can begin until that is taken.
-	 */
-	const exitsReporting = new Map<string, Set<Promise<void>>>();
 	/**
 	 * Hosts' events still being applied to their placement, by sandbox. A delete is answered here once they are, so none is
 	 * left to be taken for word on what is placed there next; and one whose answer was lost judges from the placement then
@@ -315,28 +308,27 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 	};
 
 	/**
-	 * Tells the compute plane that a sandbox's machine ended on its host, as that said at `at`. Told `late`, it is only of
-	 * a run begun by then, or published since with nothing said after it (`isNewest`), and while it is ended there.
+	 * Tells the compute plane that a sandbox's machine ended on its host, as that said at `at`: only of a run begun by then,
+	 * or published since with nothing said after it (`isNewest`), and while it is ended there. Every end is told so, however
+	 * soon, as the sandbox may be started again before it is written, on this connection of its host or the next.
 	 */
 	const tellExit = async (
 		placement: PlacementRecord,
 		said: SaidOfSandbox,
 		{
 			at,
-			late,
 			isNewest,
 			heldStill,
 		}: {
 			readonly at: number;
-			readonly late: boolean;
 			readonly isNewest: () => boolean;
 			readonly heldStill: () => Promise<boolean>;
 		},
 	): Promise<void> => {
 		if (said.exit === undefined) return;
 		const still = standing(placement, heldStill, ({ state }) => state === said.state);
-		const before = late ? { at, isNewest, still } : undefined;
-		await compute.link?.reportExit?.(placement.hostId, placement.sandboxId, said.exit, said.healthAt, before);
+		const when = { at, isNewest, still };
+		await compute.link?.reportExit?.(placement.hostId, placement.sandboxId, said.exit, said.healthAt, when);
 	};
 
 	/** Tells the compute plane whether a running sandbox's guest agent answers. */
@@ -350,7 +342,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 
 	return {
 		ask,
-		async reconcile(hostId, sandboxes, facts, reported, heldStill, { at, isLast, pending, exitsBefore }) {
+		async reconcile(hostId, sandboxes, facts, reported, heldStill, { at, isLast, pending }) {
 			// Reconcile: what the host holds is the truth about state; a placement the host no longer has is lost.
 			const held = new Map(sandboxes.map((sandbox) => [sandbox.id, sandbox]));
 			const bases: { sandboxId: string; base: string; baseAt?: number }[] = [];
@@ -416,13 +408,13 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 					sandboxId,
 					admission: said.admission,
 					ends: said.exit !== undefined,
-					async take(late) {
+					async take() {
 						if (!isLast()) return;
 						if (back) await tellBack(placement, on, heldStill);
 						// One whose machine ended while the host was away, or that the host's restart ended (`the host restarted
 						// while it ran`), is caught up: the compute plane may still have it running.
 						const isNewest = () => pending.isNewest(hostReport);
-						await tellExit(placement, said, { at, late, isNewest, heldStill });
+						await tellExit(placement, said, { at, isNewest, heldStill });
 						if (health && isNewest()) await tellHealth(hostId, said);
 					},
 				};
@@ -435,11 +427,8 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			if (bases.length > 0 && compute.link?.recordBases !== undefined) {
 				report(compute.link.recordBases(hostId, { sandboxes: bases }));
 			}
-			// Taken before the host is welcomed, so no call reaches it until they are, after the exits its events here are still
-			// reporting (from its last connection): one landing after a start of its sandbox would put the run that start
-			// booted in error. Each is also fenced to the machine it names (`healthAt`), which a host that predates sending it
-			// doesn't. One that fails is logged, and taken again on the host's heartbeats, and the host connects.
-			await Promise.allSettled(exitsBefore);
+			// Taken before the host is welcomed, so that its sandboxes are as it says by the first call that reaches it. One that
+			// fails is logged, and taken again on the host's heartbeats, and the host connects.
 			await pending.hello(beforeWelcome);
 			report(pending.hello(healthAlone));
 			if (starting.length > 0) startingOn.set(hostId, starting);
@@ -469,10 +458,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			void applying.then(() => {
 				if (eventsApplying.get(said.id) === applying) eventsApplying.delete(said.id);
 			});
-			/** Its exit is being told, and not as a late one: only the next hello's wait keeps it from a later run. */
-			let endsAnyRun = false;
 			const take = async (late: boolean) => {
-				endsAnyRun = said.exit !== undefined && !late;
 				// Said after its hello, so judged after that: of one refused, nothing is taken, as the host says hello again.
 				if ((await link?.taken) === false) return;
 				const placement = await store.getPlacement(said.id);
@@ -514,7 +500,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 				if (said.state === "running" && isNewest()) await tellHealth(hostId, said);
 				// Its machine ended without Kantel asking (its memory guard, an OOM kill, a crash): the compute plane has it
 				// running until told.
-				await tellExit(placement, said, { at, late, isNewest, heldStill });
+				await tellExit(placement, said, { at, isNewest, heldStill });
 			};
 			const hostReport: HostReport = {
 				sandboxId: said.id,
@@ -523,18 +509,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 				once: said.state === "deleted",
 				take,
 			};
-			const work = pending.event(hostReport).finally(() => applied());
-			// Begun already, if at all: one that has to wait for its turn is a late one.
-			if (endsAnyRun) {
-				const reporting = exitsReporting.get(hostId) ?? new Set<Promise<void>>();
-				exitsReporting.set(hostId, reporting);
-				reporting.add(work);
-				void work.finally(() => {
-					reporting.delete(work);
-					if (reporting.size === 0 && exitsReporting.get(hostId) === reporting) exitsReporting.delete(hostId);
-				});
-			}
-			report(work);
+			report(pending.event(hostReport).finally(() => applied()));
 		},
 		onHello(hostId) {
 			const pending = pendingOf(hostId);
@@ -543,7 +518,6 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 				at: clock.now(),
 				isLast: lastOn(hostId),
 				pending,
-				exitsBefore: [...(exitsReporting.get(hostId) ?? [])],
 			};
 		},
 		onHeartbeat(hostId) {

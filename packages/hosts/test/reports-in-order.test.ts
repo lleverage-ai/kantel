@@ -109,6 +109,10 @@ async function setup(stamps = true, { still = false, ordered = true } = {}) {
 	await settled();
 	const create = async () => {
 		const { id } = await root.createSandbox({ type: "microvm", wait: true });
+		// What the host says next is of a later millisecond than its run's start, as any machine's end is, however fast this
+		// goes: of the same one, an end that isn't its newest word is taken for an earlier run's.
+		const made = now();
+		if (!still) await vi.waitFor(() => expect(now()).toBeGreaterThan(made), { interval: 1 });
 		const running = host.sandboxes.get(id) as HostSandbox;
 		return { id, running, ended: { ...running, state: "stopped", error: WHY } as HostSandbox };
 	};
@@ -332,7 +336,7 @@ describe.each([
 		expect(await states(ended)).toEqual({ placed: "stopped", is: "error" });
 	});
 
-	it.each(["hasn't it", "it ended"])(
+	it.each(["hasn't it", "it ended, told at once", "it ended, told late", "it ended, told in its hello"])(
 		"that %s, being written as its host connects again, leaves a run booted since alone",
 		async (word) => {
 			const { api, root, host, holdRecord, create, says, settled, states } = await setup(stamps, { still: true });
@@ -343,8 +347,14 @@ describe.each([
 				writing = holdRecord();
 				host.sandboxes.clear();
 				host.connect();
+			} else if (word === "it ended, told in its hello") {
+				writing = holdRecord();
+				host.connect([ended]);
+			} else if (word === "it ended, told at once") {
+				writing = holdRecord();
+				says(ended);
 			} else {
-				// One that waited its turn, so that it is told as a late one.
+				// One that waited its turn.
 				const slow = barrier();
 				vi.spyOn(api.service, "reportHealth").mockImplementationOnce(() => slow.pass());
 				says(running);
@@ -365,6 +375,20 @@ describe.each([
 			expect(await states(id)).toEqual({ placed: "running", is: "running" });
 		},
 	);
+
+	it("that it ended, being written as it is started again on the same connection, leaves the new run alone", async () => {
+		const { root, host, holdRecord, create, says, settled, states } = await setup(stamps, { still: true });
+		const { id, ended } = await create();
+		const writing = holdRecord();
+		says(ended);
+		await writing.entered;
+		host.sandboxes.set(id, ended);
+		await root.stopSandbox(id, { wait: true });
+		expect((await root.startSandbox(id, { wait: true })).state).toBe("running");
+		writing.open();
+		await settled();
+		expect(await states(id)).toEqual({ placed: "running", is: "running" });
+	});
 
 	it("a slow word that its guest doesn't answer never undoes that it does since", async () => {
 		const { api, create, says, settled, now } = await setup(stamps);

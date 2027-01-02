@@ -334,7 +334,7 @@ export interface ComputeService {
 	 * told again once that is done. `healthAt` is the host's last health stamp for the machine that ended (its clock,
 	 * from that machine's start on): one earlier than the stamp the sandbox's run was booted with (`machineAt`, the same
 	 * host's clock) is an earlier machine's exit, reported late, and dropped, as is one without a stamp for a run that
-	 * has one. `said`, where it is told late: when the host said so (this clock), whether it has said nothing of
+	 * has one. `said`, by whoever can say: when the host said so (this clock), whether it has said nothing of
 	 * the sandbox since (`isNewest`), and whether that stands yet, asked last. A run with no stamp takes it only if begun by
 	 * then, or while the host has said nothing since: it says that a machine runs before its boot can be published.
 	 */
