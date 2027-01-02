@@ -926,6 +926,22 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
+		name: "an upload cancelled on its way says it may be there until its folder has been read again",
+		story: "compute--sandbox-page--files",
+		run: async (page) => {
+			const chooser = page.waitForEvent("filechooser");
+			await page.getByRole("button", { name: "Upload", exact: true }).click();
+			await (await chooser).setFiles([{ name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("1") }]);
+			await page.locator("[data-upload=sending]").waitFor();
+			await page.getByRole("button", { name: "Cancel one.txt" }).press("Enter");
+			await page
+				.getByText("It may have arrived before it was cancelled: look in /home/user.", { exact: true })
+				.waitFor();
+			await page.locator("[data-upload]").waitFor({ state: "detached" });
+			is("the file", await page.locator('[data-entry="home/user/one.txt"]').count(), 0);
+		},
+	},
+	{
 		name: "a snapshot's files, which don't change, have no Refresh",
 		story: "compute--sandbox-page--stopped-files",
 		run: async (page) => {

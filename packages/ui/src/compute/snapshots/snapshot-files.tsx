@@ -138,6 +138,8 @@ export interface SnapshotFilesProps {
 	readonly onUpload?: ((folder: string, files: readonly Dropped[]) => void) | undefined;
 	/** Moves on as the folder may have changed, to read it again: for `onUpload`'s files. */
 	readonly changed?: number | undefined;
+	/** A folder was read, in a read begun when `changed` was `at`. */
+	readonly onRead?: ((folder: string, at: number) => void) | undefined;
 	/** Opens a folder, or a file in the preview, or closes it. */
 	readonly onNavigate: (at: FilesAt) => void;
 	/** The address of a place in the browser, so its folders and files are links. */
@@ -217,6 +219,7 @@ export function SnapshotFiles({
 	live = false,
 	onUpload,
 	changed,
+	onRead,
 	onNavigate,
 	href,
 }: SnapshotFilesProps) {
@@ -237,7 +240,10 @@ export function SnapshotFiles({
 			? { path }
 			: { path, file: asked.file };
 	const read = useFolder(() => {
-		const first = source.list(snapshotId, path);
+		const first = source.list(snapshotId, path).then((page) => {
+			if (changed !== undefined) onRead?.(path, changed);
+			return page;
+		});
 		if (!readingStart) return first;
 		// What this read was of, as it was asked: its refusal is about this start and nothing shown since.
 		const of: MissingStart = { source, snapshotId, start: path };

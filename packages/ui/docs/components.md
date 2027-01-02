@@ -664,11 +664,13 @@ What is on its way into a sandbox from its Files tab (`src/compute/sandboxes/fil
 file with how far it has got, Cancel, and what went wrong. Upload and dropping files on the folder (`DropFiles`,
 `src/compute/sandboxes/drop-files.tsx`) add to it. They go one after another (`src/compute/sandboxes/uploads.ts`) for as
 long as the sandbox's page is open, whichever tab shows. One whose name is taken asks before it replaces anything, and
-holds up none of the others. A folder, and a file too big for the sandbox's host to take here, give the CLI's command.
+holds up none of the others. One cancelled on its way may have arrived first, and says so until its folder has been read
+again. A folder, and a file too big for the sandbox's host to take here, give the CLI's command.
 
 **Don't use it for** a file a form sends with the rest of it: `FileField`.
 
-**States:** in, there already, failed, too big, a folder, on its way, waiting, finishing, a long name and a phone.
+**States:** in, there already, failed, too big, a folder, on its way, waiting, finishing, cancelled, a long name and a
+phone.
 
 **Cost:** nothing until a file is given. Then one small read to see whether its name is taken, and the file itself.
 

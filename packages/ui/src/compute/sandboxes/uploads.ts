@@ -13,6 +13,11 @@ export type UploadState =
 	| { readonly is: "asks" }
 	| { readonly is: "done" }
 	| { readonly is: "failed"; readonly why: string }
+	/**
+	 * Let go of once it was on its way, so it may be there all the same: until its folder has been read since (`wasRead`).
+	 * `replacing`: in place of a file that was there.
+	 */
+	| { readonly is: "cancelled"; readonly replacing: boolean }
 	/** It can't go from here, and can by the CLI. */
 	| { readonly is: "by-cli"; readonly why: string };
 
@@ -43,8 +48,12 @@ export interface Uploads {
 	readonly replace: (key: number) => void;
 	/** Sends one that failed again, asking again before it replaces anything. */
 	readonly retry: (key: number) => void;
-	/** Lets go of one, whatever has become of it, and takes it off the list. */
+	/** Lets go of one, whatever has become of it, and takes it off the list, or has it say that it may be there. */
 	readonly remove: (key: number) => void;
+	/** Moves on each time a folder may have another file in it than it had. */
+	readonly changes: () => number;
+	/** `folder` was read, in a read begun when `changes` was `at`: what was cancelled before then shows there, or not. */
+	readonly wasRead: (folder: string, at: number) => void;
 	/** Lets go of them all. */
 	readonly stop: () => void;
 }
@@ -61,15 +70,23 @@ const uploadFailure = (error: unknown): string => {
 	return `${said} It may be there all the same: look before you try again.`;
 };
 
+/**
+ * How long after a cancel its folder is read for what came of it: what its sandbox was already putting there is there by
+ * then, and whoever cancelled has read that it may be.
+ */
+export const CANCEL_SETTLES_MS = 2_000;
+
 /** Whether one goes on by itself. */
 export const underWay = ({ state }: Upload): boolean => state.is === "waiting" || state.is === "sending";
 
-/** `settled`: a folder may have another file in it than it had. */
-export function createUploads(send: SendFile, settled: (folder: string) => void): Uploads {
+export function createUploads(send: SendFile): Uploads {
 	let list: readonly Upload[] = [];
 	let next = 1;
-	/** Each one's file, and whether what is there is to be replaced. */
+	let changes = 0;
+	/** The file of each that may still be sent, and whether what is there is to be replaced. */
 	const files = new Map<number, { readonly file: File; replace: boolean }>();
+	/** For each that was cancelled, the wait before its folder is read for it, then the `changes` that read is from. */
+	const cancelled = new Map<number, { readonly wait: ReturnType<typeof setTimeout>; from?: number }>();
 	let sending: { readonly key: number; readonly letGo: AbortController } | undefined;
 	const listeners = new Set<() => void>();
 	const set = (to: readonly Upload[]) => {
@@ -78,6 +95,18 @@ export function createUploads(send: SendFile, settled: (folder: string) => void)
 	};
 	const become = (key: number, state: UploadState) =>
 		set(list.map((upload) => (upload.key === key ? { ...upload, state } : upload)));
+	const forget = (gone: ReadonlySet<number>) => {
+		for (const key of gone) {
+			files.delete(key);
+			clearTimeout(cancelled.get(key)?.wait);
+			cancelled.delete(key);
+		}
+		set(list.filter(({ key }) => !gone.has(key)));
+	};
+	const changed = () => {
+		changes += 1;
+		for (const listener of listeners) listener();
+	};
 
 	const go = async () => {
 		if (sending !== undefined) return;
@@ -106,9 +135,16 @@ export function createUploads(send: SendFile, settled: (folder: string) => void)
 						: { is: "failed", why: uploadFailure(error) };
 		}
 		sending = undefined;
-		// One let go of has left the list already, and may have arrived all the same.
+		// A file that won't be sent again isn't kept: the browser may hold all of it.
+		if (end.is === "done" || end.is === "by-cli") files.delete(key);
 		if (!letGo.signal.aborted) become(key, end);
-		if (end.is === "done" || end.is === "failed") settled(folder);
+		// Cancelled as its sandbox answered: that it is there, or was left for what is, is known after all.
+		else if (cancelled.has(key) && end.is === "done") {
+			clearTimeout(cancelled.get(key)?.wait);
+			cancelled.delete(key);
+			become(key, end);
+		} else if (cancelled.has(key) && end.is !== "failed") forget(new Set([key]));
+		if (end.is === "done" || end.is === "failed") changed();
 		void go();
 	};
 	const again = (key: number, was: UploadState["is"], replace?: true) => {
@@ -140,13 +176,27 @@ export function createUploads(send: SendFile, settled: (folder: string) => void)
 		replace: (key) => again(key, "asks", true),
 		retry: (key) => again(key, "failed"),
 		remove: (key) => {
+			if (sending?.key !== key || sending.letGo.signal.aborted) return forget(new Set([key]));
+			const wait = setTimeout(() => {
+				const held = cancelled.get(key);
+				if (held === undefined) return;
+				held.from = changes + 1;
+				changed();
+			}, CANCEL_SETTLES_MS);
+			cancelled.set(key, { wait });
+			become(key, { is: "cancelled", replacing: files.get(key)?.replace === true });
 			files.delete(key);
-			set(list.filter((upload) => upload.key !== key));
-			if (sending?.key === key) sending.letGo.abort();
+			sending.letGo.abort();
+		},
+		changes: () => changes,
+		wasRead: (folder, at) => {
+			const told = list.filter(
+				(upload) => upload.folder === folder && (cancelled.get(upload.key)?.from ?? at + 1) <= at,
+			);
+			if (told.length > 0) forget(new Set(told.map(({ key }) => key)));
 		},
 		stop: () => {
-			files.clear();
-			set([]);
+			forget(new Set(list.map(({ key }) => key)));
 			sending?.letGo.abort();
 		},
 	};
