@@ -62,6 +62,11 @@ function behaves(open: () => Promise<HostStore>) {
 		}
 		expect(await store.replacePlacement(placement("s1", "host_a", 1), on("con_2"))).toBe(true);
 		expect(await state()).toBe("running");
+		// One that changes nothing is answered as it is, by the same rule.
+		const read = await store.getPlacement("s1");
+		expect(await store.updatePlacement("s1", (latest) => latest, on("con_2"))).toEqual(read);
+		expect(await store.updatePlacement("s1", (latest) => latest)).toEqual(read);
+		expect(await store.updatePlacement("s1", (latest) => latest, on("con_1"))).toBeUndefined();
 		// Two at once both land, as they do with none.
 		await Promise.all([
 			store.updatePlacement("s1", (latest) => ({ ...latest, size: "large" }), on("con_2")),

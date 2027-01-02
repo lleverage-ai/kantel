@@ -179,8 +179,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 		) {
 			return "unsure";
 		}
-		let same: PlacementRecord | undefined;
-		const written = await store.updatePlacement(
+		const recorded = await store.updatePlacement(
 			sandboxId,
 			(latest) => {
 				const current =
@@ -188,14 +187,11 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 					latest.updatedAt === placement.updatedAt &&
 					latest.state === placement.state &&
 					latest.fenced === undefined;
-				const next = current ? asReported(latest, sandbox ?? { state: "lost" }, host, askedAt) : undefined;
-				same = next === latest ? latest : undefined;
-				return next === latest ? undefined : next;
+				return current ? asReported(latest, sandbox ?? { state: "lost" }, host, askedAt) : undefined;
 			},
 			// An answer that came on a later connection than the one it was on as it was asked: that one's hello says more.
 			host === undefined ? undefined : { hostId, connection: host.connection },
 		);
-		const recorded = written ?? same;
 		if (recorded === undefined) return "unsure";
 		return sandbox === undefined ? "none" : { sandbox, placement: recorded };
 	};
@@ -380,10 +376,8 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 				// the event came: the earlier one's delete would still be waiting for it (`eventsApplied`).
 				if (!madeFor(placement, sandbox)) return;
 				if (typeof sandbox.admission !== "string" && !(await heldStill())) return;
-				// Whatever it is of, what the host has said since in a hello is newer: here, and in each write (`on`).
-				const host = await store.getHost(hostId);
+				// Whatever it is of, what the host has said since in a hello is newer.
 				const on: SaidOn = { hostId, connection: link?.connection };
-				if (host?.connection !== on.connection) return;
 				const base = (sandbox as { base?: unknown }).base;
 				if (typeof base === "string" && base !== "" && sandbox.state !== "deleted") {
 					await compute.link?.recordBases?.(hostId, {
@@ -402,7 +396,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 					await forgetPlacement(sandbox.id, said, on);
 					return;
 				}
-				if (!(await applyReport(placement, tier, sandbox, host, on))) return;
+				if (!(await applyReport(placement, tier, sandbox, await store.getHost(hostId), on))) return;
 				applied();
 				// A running sandbox's guest health, which a host with `guestHealth` sends an event for each time it changes.
 				if (sandbox.state === "running") {

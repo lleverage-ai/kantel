@@ -13,7 +13,7 @@ import {
 import { HOST_FEATURES, HostMethods, type HostSandbox } from "../src/protocol.ts";
 import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
-import { createMemoryHostStore } from "../src/store.ts";
+import { createMemoryHostStore, type PlacementRecord } from "../src/store.ts";
 import { createTunnelTickets } from "../src/tunnel.ts";
 import { heldStore, turn } from "./barrier.ts";
 import { FakeHost } from "./fake-host.ts";
@@ -30,9 +30,11 @@ async function setup(names = true) {
 	const { store: through, hold, quiet } = heldStore(store);
 	const service = createHostsService({ store: through, publicUrl: "https://kantel.test", log: () => undefined });
 	const gone: string[] = [];
+	const health: string[] = [];
 	service.useCompute({
 		secrets: async () => undefined,
 		recordEgress: async () => undefined,
+		reportHealth: async (_host, sandboxId, said) => void health.push(`${sandboxId} ${said}`),
 		reportGone: async (_host, sandboxId, { still }) => {
 			if (await still()) gone.push(sandboxId);
 		},
@@ -63,6 +65,7 @@ async function setup(names = true) {
 		hold,
 		quiet,
 		gone,
+		health,
 		connects,
 		says,
 		running,
@@ -194,6 +197,38 @@ describe.each([
 		write.open();
 		await expect(making).rejects.toThrow("replaced while it was being made");
 		expect(await store.getPlacement("sbx-next")).toMatchObject({ state: "lost", fenced: 1 });
+	});
+
+	it("that changes nothing of its placement is taken no more than one that does", async () => {
+		const { service, store, host, hold, quiet, health, connects, says, running, state } = await setup(names);
+		// An event, of how its guest is.
+		const unresponsive = { ...running, health: "unresponsive" };
+		says(unresponsive);
+		await quiet();
+		expect(health).toEqual([`${ID} unresponsive`]);
+		const event = hold("updatePlacement");
+		says(unresponsive);
+		await event.entered;
+		await connects(running);
+		event.open();
+		await quiet();
+		expect(health).toHaveLength(1);
+
+		// An answer that it has none, of one it had said so of, as its next hello names it.
+		await connects();
+		const lost = (await store.getPlacement(ID)) as PlacementRecord;
+		expect(await service.sandboxes.ask(lost)).toBe("none");
+		const answer = hold("updatePlacement");
+		const asking = service.sandboxes.ask(lost);
+		await answer.entered;
+		const reading = hold("placementsOn");
+		host.connect([running]);
+		await reading.entered;
+		answer.open();
+		expect(await asking).toBe("unsure");
+		reading.open();
+		await quiet();
+		expect(await state()).toBe("running");
 	});
 
 	it("in an event that comes as its hello is still being taken is newer than the hello's", async () => {

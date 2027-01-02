@@ -336,7 +336,8 @@ export interface HostStore {
 	 * Changes a placement as it is now, atomically, as `updateHost` does a host: `change` is given the stored record and
 	 * answers the next (undefined leaves it), and a write that raced another is redone on the newer record. A host's
 	 * report goes through it, so one read before an upgrade's handover never writes back the placement it read. With `on`,
-	 * only while that is still its host's last connection (`SaidOn`). Resolves what was written, or undefined.
+	 * only while that is still its host's last connection (`SaidOn`). Resolves what was written, or undefined. A `change`
+	 * that answers the record it was given writes nothing, and that is resolved, as long as `on` holds.
 	 */
 	updatePlacement(
 		sandboxId: string,
@@ -946,8 +947,10 @@ export function createSqlHostStore(driver: SqlDriver): HostStore {
 				const [row] = await driver.query("SELECT data FROM compute_placements WHERE sandbox_id = ?", [sandboxId]);
 				if (row === undefined) return undefined;
 				const read = String(row.data);
-				const next = change(JSON.parse(read) as PlacementRecord);
+				const current = JSON.parse(read) as PlacementRecord;
+				const next = change(current);
 				if (next === undefined) return undefined;
+				if (next === current) return (await isLast(on)) ? current : undefined;
 				// Its host and when it was written kept in their columns too (a late copy's fence has its own, `fenceOrphan`).
 				const won = await driver.query(
 					`${first.sql}UPDATE compute_placements SET host_id = ?, created_at = ?, data = ? WHERE sandbox_id = ? AND data = ?${and.sql} RETURNING sandbox_id`,

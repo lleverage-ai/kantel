@@ -64,7 +64,8 @@ export interface PlacementRecords {
 	placementOf(sandboxId: string): Promise<PlacementRecord>;
 	/**
 	 * Applies a host's report of a sandbox, said `on` that connection, to `read`, its placement as read for it, as that is
-	 * now: false where it may change nothing any more.
+	 * now: false where it may change nothing any more. With `heeded` false, its caller doesn't go by that, and the
+	 * connection isn't read for a report the placement says already.
 	 */
 	applyReport(
 		read: PlacementRecord,
@@ -72,6 +73,7 @@ export interface PlacementRecords {
 		reported: { readonly state: string; readonly size?: unknown; readonly admission?: unknown },
 		host: HostRecord | undefined,
 		on: SaidOn,
+		heeded?: boolean,
 	): Promise<boolean>;
 	/**
 	 * Writes what a sandbox's placement `becomes`, with what its host answered of it, judged on the placement as it is in
@@ -114,24 +116,20 @@ export function createPlacementRecords(options: PlacementRecordsOptions): Placem
 		reported: { readonly state: string; readonly size?: unknown; readonly admission?: unknown },
 		host: HostRecord | undefined,
 		on: SaidOn,
+		heeded = true,
 	): Promise<boolean> => {
-		/** Whether the placement, as last read, says it already. */
-		let said = false;
-		const written = await store.updatePlacement(
+		// One that says it already is answered as it is, by the same check of the connection.
+		const taken = await store.updatePlacement(
 			read.sandboxId,
 			(latest) => {
-				const ours =
-					samePlacement(latest, read) &&
-					madeFor(latest, reported) &&
-					latest.tier === tier &&
-					latest.fenced === undefined;
-				const next = ours ? asReported(latest, reported, host, clock.now()) : undefined;
-				said = next === latest;
-				return said ? undefined : next;
+				if (!samePlacement(latest, read) || !madeFor(latest, reported)) return undefined;
+				if (latest.tier !== tier || latest.fenced !== undefined) return undefined;
+				const next = asReported(latest, reported, host, clock.now());
+				return next === latest && !heeded ? undefined : next;
 			},
 			on,
 		);
-		return written !== undefined || said;
+		return taken !== undefined;
 	};
 
 	const settle: PlacementRecords["settle"] = (sandboxId, becomes, sandbox, host) =>
