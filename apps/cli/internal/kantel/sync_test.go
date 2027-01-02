@@ -189,6 +189,13 @@ func (s *shSandbox) client(t *testing.T) *api.Client {
 	return &api.Client{BaseURL: f.server.URL + "/v1", HTTP: f.server.Client(), RetryDelays: []time.Duration{}}
 }
 
+// buildPatch is the patch from base to the working tree at top, as a sync makes it.
+func buildPatch(top, base string, o patchOptions) (*localPatch, error) {
+	local := startStaging(context.Background(), top)
+	defer local.end()
+	return local.patchFrom(base, o)
+}
+
 func syncInto(t *testing.T, s *shSandbox, o syncOptions) (*synced, error) {
 	return syncGit(context.Background(), s.client(t), "sbx_1", o)
 }
@@ -1067,4 +1074,111 @@ func TestSyncProbesCheckoutAndSnapshotLabelConcurrently(t *testing.T) {
 	}
 	eq(t, "base source with file", got2.BaseSource, baseFromFile)
 	eq(t, "a.ts after file base", read(t, filepath.Join(co, "a.ts")), "3\n")
+}
+
+// filtered has git put every .slow file at local through a command as it is staged, which is how a test knows that it is.
+func filtered(t *testing.T, local, command string) {
+	t.Helper()
+	write(t, filepath.Join(local, ".gitattributes"), "*.slow filter=slow\n")
+	gitIn(t, local, "config", "filter.slow.clean", command)
+	gitIn(t, local, "config", "filter.slow.required", "true")
+	write(t, filepath.Join(local, "a.slow"), "slow\n")
+}
+
+// The sandbox answers only once the working tree is being staged, which a sync that waited for its answer never would.
+func TestSyncStagesWhileItAsks(t *testing.T) {
+	_, local, sandboxDir, _ := repositories(t)
+	begun := filepath.Join(t.TempDir(), "begun")
+	filtered(t, local, "touch "+begun+"; cat")
+	s := &shSandbox{}
+	r := s.routesFor("sbx_1")
+	get := r["GET /v1/sandboxes/sbx_1"]
+	r["GET /v1/sandboxes/sbx_1"] = func(c call) any {
+		for range 500 {
+			if _, err := os.Stat(begun); err == nil {
+				return get(c)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return kantelError(409, "conflict", "nothing was staged as the sandbox was asked for")
+	}
+	f := newFake(t, r)
+	client := &api.Client{BaseURL: f.server.URL + "/v1", HTTP: f.server.Client(), RetryDelays: []time.Duration{}}
+	done, err := syncGit(context.Background(), client, "sbx_1", syncOptions{Top: local, To: sandboxDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "both trees", workingTree(t, sandboxDir), done.Tree)
+}
+
+// However a sync ends while its tree is still being staged, it ends then, says what the sandbox said, and leaves nothing of
+// the working tree in the temporary directory.
+func TestASyncThatEndsAsItStagesLeavesNothing(t *testing.T) {
+	_, local, sandboxDir, _ := repositories(t)
+	for _, c := range []struct {
+		name, filter string
+		typ          string
+		options      syncOptions
+		answers      map[string]func(call) any
+		stops        bool
+		want         string
+	}{
+		{name: "an isolate", filter: "sleep 30", typ: "isolate", want: "sbx_1 is an isolate"},
+		{name: "no such sandbox", filter: "sleep 30", want: "gone", answers: map[string]func(call) any{
+			"GET /v1/sandboxes/sbx_1": func(call) any { return kantelError(404, "not_found", "gone") }}},
+		{name: "no checkout there", filter: "sleep 30", options: syncOptions{To: sandboxDir + "-none"}, want: "-none isn't in sbx_1"},
+		{name: "a base it hasn't got", filter: "sleep 30", options: syncOptions{Base: strings.Repeat("0", 40)}, want: "isn't in your repository"},
+		{name: "the label not read", filter: "sleep 30", want: "broken", answers: map[string]func(call) any{
+			"GET /v1/snapshots/snap_1": func(call) any { return kantelError(400, "invalid", "broken") }}},
+		{name: "stopped", filter: "sleep 30", stops: true, want: "context canceled"},
+		// What the sandbox said comes before what went wrong here, as it did when that was only then begun.
+		{name: "staging fails, for an isolate", filter: "exit 1", typ: "isolate", want: "sbx_1 is an isolate"},
+		{name: "staging fails", filter: "exit 1", want: "git add failed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			temporary := t.TempDir()
+			t.Setenv("TMPDIR", temporary)
+			filtered(t, local, c.filter)
+			r := (&shSandbox{typ: c.typ}).routesFor("sbx_1")
+			for route, answer := range c.answers {
+				r[route] = answer
+			}
+			f := newFake(t, r)
+			client := &api.Client{BaseURL: f.server.URL + "/v1", HTTP: f.server.Client(), RetryDelays: []time.Duration{}}
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			if c.stops {
+				time.AfterFunc(300*time.Millisecond, stop)
+			}
+			o := c.options
+			o.Top = local
+			if o.To == "" {
+				o.To = sandboxDir
+			}
+			started := time.Now()
+			_, err := syncGit(ctx, client, "sbx_1", o)
+			wantError(t, err, regexp.QuoteMeta(c.want))
+			if took := time.Since(started); took > 10*time.Second {
+				t.Errorf("it took %s", took)
+			}
+			eq(t, "what is left", namesIn(t, temporary), "")
+		})
+	}
+}
+
+// A repository whose index is gone is staged over the base's, which is only known once the sandbox has answered.
+func TestSyncOfARepositoryWithNoIndex(t *testing.T) {
+	_, local, sandboxDir, _ := repositories(t)
+	edit(t, local)
+	want := workingTree(t, local)
+	if err := os.Remove(filepath.Join(local, ".git", "index")); err != nil {
+		t.Fatal(err)
+	}
+	done, err := syncInto(t, &shSandbox{}, syncOptions{Top: local, To: sandboxDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, "the tree", done.Tree, want)
+	eq(t, "the sandbox's", workingTree(t, sandboxDir), want)
+	missing(t, filepath.Join(local, ".git", "index"))
 }

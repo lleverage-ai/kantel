@@ -7,8 +7,8 @@ sidebar:
     variant: caution
 ---
 
-:::caution[Experimental and off by default]
-A deployment serves account hosts only with `KANTEL_ACCOUNT_HOSTS=experimental`. Otherwise their routes answer `not_supported`. The commands and the API may still change.
+:::caution[Experimental]
+Hosts of your own are on at app.kantel.dev. A Kantel you run yourself serves them only with `KANTEL_ACCOUNT_HOSTS=experimental`, and otherwise their routes answer `not_supported`. The commands and the API may still change.
 :::
 
 Bring your own machines. You add a Linux machine to your personal account or an organisation you administer. From then on, that account's new sandboxes run on it, and no other account's sandboxes ever do. The machine runs `kantel-host` (see [Hosts](/hosts/)), which dials out to Kantel over a WebSocket and keeps that connection open. It needs no inbound port, so it can sit behind NAT, at home, or on a private network such as a Tailscale tailnet, as long as it can reach Kantel over HTTPS.
@@ -43,7 +43,7 @@ To look first, put `--check` after `--` to only run the machine's checks, which 
 | an online host of its own | its own hosts, by the usual [placement](/hosts/#where-sandboxes-go) (labels, capacity) |
 | no online host of its own (none added, all drained, or all offline) | the deployment's shared hosts, those the super-admin joined, if it has any and the account may use them |
 
-To choose the host yourself, pick it under Host in the console's New sandbox, or `kantel create --on <host>` with its name or ID; a sandbox's page and `kantel info` say which of your hosts it is on, and `kantel list --on <host>` lists what runs on one. Another account's hosts never qualify. A sandbox stays on the host it started on, and so do its snapshots: starting, resuming, recovering or forking it uses that host even after the account adds another (a drained host still takes back what it holds). When its host can't be used, the call fails with `unavailable` rather than moving the sandbox elsewhere on an empty disk. That includes switching account hosts off: a host's sandboxes wait for it to come back. A sandbox made from a host's snapshot whose create failed keeps that snapshot, and starting it again makes it from that snapshot. While account hosts are off, revoking one of these hosts is refused (`unavailable`), because their credentials are kept by that part of the deployment. Sandboxes on a host are stopped at their auto-stop time even if they're only being used over SSH.
+To choose the host yourself, pick it under Host in the console's New sandbox, or `kantel new --on <host>` with its name or ID; a sandbox's page and `kantel info` say which of your hosts it is on, and `kantel list --on <host>` lists what runs on one. Another account's hosts never qualify. A sandbox stays on the host it started on, and so do its snapshots: starting, resuming, recovering or forking it uses that host even after the account adds another (a drained host still takes back what it holds). When its host can't be used, the call fails with `unavailable` rather than moving the sandbox elsewhere on an empty disk. That includes switching account hosts off: a host's sandboxes wait for it to come back. A sandbox made from a host's snapshot whose create failed keeps that snapshot, and starting it again makes it from that snapshot. While account hosts are off, revoking one of these hosts is refused (`unavailable`), because their credentials are kept by that part of the deployment. Sandboxes on a host are stopped at their auto-stop time even if they're only being used over SSH.
 
 ## Look after your hosts
 
@@ -57,7 +57,7 @@ kantel hosts rm builder-1 --yes  # revoke its credential and close its connectio
 
 Deleting a sandbox on one of your hosts deletes it there. While its host is offline, the delete fails with `unavailable`, since its disk may still be on the host. Kantel remembers the delete and finishes it once the host is back, or once the host [counts as lost](/sandboxes/lifecycle/#when-its-host-is-lost), and never makes the sandbox again elsewhere. If you remove the host first, deleting the sandbox writes it off. A sandbox whose delete failed after its host had already deleted it (the host's connection dropped before it answered, say) is left in `error`; deleting it again asks its host once more and finishes, so the host can then move to another pool.
 
-Asking for a host in another account gives `not_found`, so nobody can learn whether a host exists. Once a host is removed, `kantel-host` stops and doesn't retry, and Kantel can't delete anything more there: what the host held stays on the machine's disk until you wipe it with `sudo kantel-host uninstall --purge --yes`. Deleting your account removes its hosts, after deleting its snapshots, template caches and sticky disks from them. A host that is offline has a day to come back for that. After it, the host is removed anyway, and what it held stays on the machine's disk for you to wipe. `kantel host <id> <port>` (singular) is a different command: it gives a sandbox's port a URL.
+Asking for a host in another account gives `not_found`, so nobody can learn whether a host exists. Once a host is removed, `kantel-host` stops and doesn't retry, and Kantel can't delete anything more there: what the host held stays on the machine's disk until you wipe it with `sudo kantel-host uninstall --purge --yes`. Deleting your account removes its hosts, after deleting its snapshots, template caches and sticky disks from them. A host that is offline has a day to come back for that. After it, the host is removed anyway, and what it held stays on the machine's disk for you to wipe.
 
 ## Pools
 

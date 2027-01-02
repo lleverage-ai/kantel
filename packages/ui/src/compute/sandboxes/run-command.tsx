@@ -2,16 +2,24 @@
 // What it prints is its row's, in the list under it, so this keeps only what is being typed. Each runs in a shell of
 // its own, so a `cd` in one says nothing of the next, and the folder is a field. There is no terminal here, and nothing
 // to type into one as it runs. Up in an empty field goes back through the last ones, each with the folder it ran in.
+//
+// A line gets here by being typed, by Up, or by a row's Edit and run. The last two are one path (`CommandRuns.fill`),
+// so both say so where the line may not be all there was to that command, and both give back what was here before.
 
 import { type KeyboardEvent, type RefObject, useRef, useSyncExternalStore } from "react";
 import { Button } from "../../primitives/button.tsx";
 import { TextAreaField, TextField } from "../../primitives/controls.tsx";
 import { PlayIcon } from "../../primitives/lucide.tsx";
 import type { CommandLine } from "../compute-model.ts";
-import { type CommandRuns, folderOf } from "./command-runs.ts";
+import { type CommandRuns, type Doubt, folderOf, type RecordedLine, type TypedRun } from "./command-runs.ts";
 
 /** As tall as a pasted script may make it, in rows, before it scrolls. */
 const MOST_ROWS = 8;
+
+const DOUBTS: Readonly<Record<Doubt, string>> = {
+	"may have started": "It may have started already. To run it again, dismiss the notice below first.",
+	"may differ": "It may have run with variables, input or a time limit. Look it over, then press Run.",
+};
 
 export function RunCommand({
 	runs,
@@ -25,7 +33,7 @@ export function RunCommand({
 	narrow,
 }: {
 	/** Keeps what is typed, so that it outlasts this box, and empties it once the command has started. */
-	runs: Pick<CommandRuns, "typed" | "type" | "putBack" | "subscribe">;
+	runs: Pick<CommandRuns, "typed" | "type" | "fill" | "putBack" | "doubt" | "subscribe">;
 	/** The command's own field, for the list around this to give focus to. */
 	field: RefObject<HTMLTextAreaElement | null>;
 	/** Starts a command, and is done once it has started or hasn't. The list under the box says why it hasn't. */
@@ -39,18 +47,24 @@ export function RunCommand({
 	/** The sandbox's home folder, where a command runs unless told otherwise. */
 	home: string;
 	/** The last commands run in it, newest first. */
-	recent: readonly CommandLine[];
+	recent: readonly RecordedLine[];
 	/** A phone. */
 	narrow: boolean;
 }) {
 	// Read here and not in the list around it: a key pressed then draws this box again, and not every row under it.
-	const { command: draft, folder, filled } = useSyncExternalStore(runs.subscribe, runs.typed, runs.typed);
+	const typed = useSyncExternalStore(runs.subscribe, runs.typed, runs.typed);
+	const { command: draft, folder, from } = typed;
+	const readDoubt = () => runs.doubt(home);
+	const doubt = useSyncExternalStore(runs.subscribe, readDoubt, readDoubt);
 	const onDraft = (command: string) => runs.type({ command });
 	const onFolder = (to: string | undefined) => runs.type({ folder: to });
 	const form = useRef<HTMLFormElement>(null);
-	/** What Up has gone back through, as it was when it began, and the folder there was. None once anything is typed. */
-	const recalled = useRef<{ lines: readonly CommandLine[]; at: number; folder: string | undefined }>(undefined);
-	const ready = available && draft.trim() !== "" && !busy;
+	/** What Up goes back through, as it was when it began, and how far back it is: only while the box has `shown`. */
+	const recalled = useRef<{ lines: readonly RecordedLine[]; at: number; shown: TypedRun }>(undefined);
+	/** The field was emptied by a key that is still down. */
+	const emptying = useRef(false);
+	const startable = available && draft.trim() !== "" && doubt !== "may have started";
+	const ready = startable && !busy;
 	const settleFolder = () => {
 		const settled = folderOf(folder ?? home, home);
 		onFolder(settled === home ? undefined : settled);
@@ -65,25 +79,21 @@ export function RunCommand({
 	};
 	/** Goes `by` one back, or forward again; past the newest is the empty field it began in. Whether there was any to. */
 	const recall = (by: 1 | -1): boolean => {
-		const from =
-			draft !== ""
-				? filled === undefined
-					? recalled.current
-					: undefined
-				: by === 1
-					? { lines: recent, at: -1, folder }
-					: undefined;
-		if (from === undefined || from.lines.length === 0) return false;
-		const at = Math.min(from.at + by, from.lines.length - 1);
-		const line = from.lines[at];
-		recalled.current = line === undefined ? undefined : { ...from, at };
-		runs.type({
-			command: line?.command ?? "",
-			folder: line === undefined ? from.folder : line.cwd === home ? undefined : line.cwd,
-		});
+		const began = recalled.current?.shown === typed ? recalled.current : undefined;
+		const { lines, at: was } = began ?? { lines: recent, at: -1 };
+		if (lines.length === 0 || (began === undefined && (draft !== "" || by === -1))) return false;
+		const at = Math.min(was + by, lines.length - 1);
+		const line = lines[at];
+		if (line === undefined) runs.putBack();
+		else runs.fill(line, home);
+		recalled.current = line === undefined ? undefined : { lines, at, shown: runs.typed() };
 		return true;
 	};
 	const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+		// What was typed before is back as the line that replaced it is deleted. The key held down to delete that line
+		// doesn't go on to delete this too.
+		if (!event.repeat) emptying.current = false;
+		else if (emptying.current && (event.key === "Backspace" || event.key === "Delete")) return event.preventDefault();
 		if (event.nativeEvent.isComposing || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
 		if (event.key === "Enter") {
 			event.preventDefault();
@@ -98,6 +108,8 @@ export function RunCommand({
 		if (leaves && !busy && recall(event.key === "ArrowUp" ? 1 : -1)) event.preventDefault();
 	};
 	if (!available && draft === "" && !busy) return null;
+	// A folder is often typed before the command: with none typed yet, it is a draft all the same.
+	const hadTyped = from !== undefined && (from.replaced.command.trim() !== "" || from.replaced.folder !== undefined);
 	return (
 		<form
 			ref={form}
@@ -124,10 +136,7 @@ export function RunCommand({
 					autoCorrect="off"
 					spellCheck={false}
 					enterKeyHint="next"
-					onChange={(event) => {
-						recalled.current = undefined;
-						onFolder(event.currentTarget.value);
-					}}
+					onChange={(event) => onFolder(event.currentTarget.value)}
 					onBlur={settleFolder}
 					onKeyDown={(event) => {
 						if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
@@ -142,25 +151,25 @@ export function RunCommand({
 					label="Run a command"
 					hideLabel
 					hint={
-						!available ? (
-							"It can be run once the sandbox can be reached and runs."
-						) : filled !== undefined ? (
-							<span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-								It may have run with variables, input or a time limit. Look it over, then press Run.
-								{filled.replaced === undefined ? null : (
-									<Button
-										size="xs"
-										onClick={() => {
-											runs.putBack();
-											field.current?.focus();
-										}}
-									>
-										Put back what I typed
-									</Button>
-								)}
-							</span>
-						) : starting ? (
-							"It starts once the sandbox is up, and runs on if you leave."
+						!available
+							? "It can be run once the sandbox can be reached and runs."
+							: doubt !== undefined
+								? DOUBTS[doubt]
+								: starting
+									? "It starts once the sandbox is up, and runs on if you leave."
+									: undefined
+					}
+					hintAction={
+						available && hadTyped ? (
+							<Button
+								size="xs"
+								onClick={() => {
+									runs.putBack();
+									field.current?.focus();
+								}}
+							>
+								Put back what I typed
+							</Button>
 						) : undefined
 					}
 					className="min-w-0 flex-1"
@@ -175,15 +184,19 @@ export function RunCommand({
 					spellCheck={false}
 					enterKeyHint="go"
 					onChange={(event) => {
-						recalled.current = undefined;
+						emptying.current = event.currentTarget.value === "";
 						onDraft(event.currentTarget.value);
 					}}
 					onKeyDown={onKeyDown}
 				/>
-				<Button type="submit" icon={<PlayIcon size="sm" />} busy={busy} disabled={!available || draft.trim() === ""}>
+				<Button type="submit" icon={<PlayIcon size="sm" />} busy={busy} disabled={!startable}>
 					Run
 				</Button>
 			</div>
+			{/* Up changes the field it is pressed in, whose description isn't read out again as it changes. */}
+			<span role="status" className="kt-sr-only">
+				{available && doubt !== undefined ? DOUBTS[doubt] : null}
+			</span>
 		</form>
 	);
 }

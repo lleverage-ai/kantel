@@ -21,7 +21,7 @@ func newCommand() *cli.Command {
 		Summary: "Create a sandbox and wait until it runs",
 		Meant:   newMeant,
 		Flags: []cli.Flag{
-			{Name: "type", Type: cli.String, Value: "<isolate|microvm>", Choices: []string{"isolate", "microvm"},
+			{Name: "type", Type: cli.String, Value: "<isolate|microvm>", Choices: []string{"isolate", "microvm"}, Tried: []string{"kind", "tier"},
 				Description: "microvm (default where a host offers one): a full Linux with Docker and SSH; isolate: starts in milliseconds"},
 			sizeFlag,
 			{Name: "disk", Type: cli.String, Value: "<GB>", Description: "A microVM's disk in GB, whatever its size (default: its size's); within the hosts' limits"},

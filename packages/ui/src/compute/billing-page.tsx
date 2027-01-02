@@ -1,4 +1,4 @@
-// The Billing page (compute console, experimental; hosted Kantel only): the account's plan and this period's use of
+// The Billing page (compute console, hosted Kantel only): the account's plan and this period's use of
 // it (sandbox time against what the price includes, sandboxes running at once, saved snapshots and the daily spend),
 // every plan side by side to switch between, and what each sandbox size costs an hour. It is a demo of the hosted
 // service: switching plans takes no payment and no card is stored. Every call goes through the `BillingSource` the

@@ -1,4 +1,4 @@
-// The account switcher (compute console, experimental): at the top of the console's sidebar, the account whose
+// The account switcher (compute console): at the top of the console's sidebar, the account whose
 // sandboxes the console shows, and a menu of the others to switch to. The personal account comes first, then the
 // organisations with the viewer's role in each, the current one ticked, then making or joining an organisation. What its
 // last two rows open are the host's to open (console-account-dialogs.tsx), so a page can open them too. On a phone it

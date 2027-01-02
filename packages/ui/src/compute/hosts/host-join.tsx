@@ -20,7 +20,7 @@ import { messageOf } from "../parts.tsx";
 /** How often the wait reads the hosts again, and the longest between two reads while they keep failing. */
 const POLL_MS = 3000;
 const FAILING_POLL_MS = 60_000;
-/** How long the wait is before it says what to run on the host: an install fetches its images before it joins. */
+/** How long the wait is before it says what to run on the host. An install may still be downloading by then. */
 const SLOW_MS = 120_000;
 /** The least time from one command to the next made in its place, however wrong this machine's clock is. */
 const AGAIN_MS = 60_000;
@@ -154,7 +154,7 @@ export function HostJoinCommand({
 		);
 	const requirements = (
 		<p className="m-0 text-sm text-muted">
-			Linux on x86_64 or arm64 with /dev/kvm, as root, with outbound HTTPS.{" "}
+			Linux on x86_64 or arm64 with /dev/kvm, as root, with outbound HTTPS. The installer downloads about 1 GB first.{" "}
 			{made.join === undefined
 				? "The token works once."
 				: `The token works once and ${expiresText(made.join.expiresAt, now).toLowerCase()}.`}
@@ -163,11 +163,11 @@ export function HostJoinCommand({
 	const slow =
 		waiting && made.join !== undefined && age >= slowMs ? (
 			<p className="m-0 text-sm text-muted" role="status">
-				Nothing yet? On the host, run{" "}
+				If the installer has finished, run{" "}
 				<code className="rounded-xs bg-active px-1 font-mono text-code whitespace-nowrap text-fg">
 					sudo kantel-host doctor
-				</code>
-				.
+				</code>{" "}
+				on the host.
 			</p>
 		) : null;
 	// Out of sight rather than gone while Kantel's machine is chosen: what was typed stays, and an address being saved is

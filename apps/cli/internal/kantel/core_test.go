@@ -411,6 +411,8 @@ func TestHelpFitsTheTerminal(t *testing.T) {
 // The help opens with what people use every day and the groups; --all has every command.
 func TestHelpOpensShort(t *testing.T) {
 	short := run(t, nil, opts{}).Stdout
+	// What someone new does, in the order they have to: a sandbox needs a host to run on.
+	matches(t, "the first steps", short, `(?s)Everyday commands:\n  login .*\n  hosts add .*\n  new `)
 	eq(t, "help is the same", run(t, []string{"help"}, opts{}).Stdout, short)
 	if n := strings.Count(short, "\n"); n > 50 {
 		t.Errorf("the help is %d lines", n)
