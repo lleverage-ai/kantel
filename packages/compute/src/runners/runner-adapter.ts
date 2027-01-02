@@ -155,7 +155,7 @@ export function createRunnerAdapter(options: RunnerAdapterOptions): RunnerAdapte
 					const [current] = await reconciledCommands([command]);
 					if (current?.state !== "running") return false;
 					// Following a command that still runs is a use of its sandbox, as `getCommand`'s is.
-					noteActivity(sandbox.id);
+					noteActivity(sandbox.id, sandbox);
 					return true;
 				} catch (error) {
 					if (error instanceof KantelError && error.code === "not_found") return false;

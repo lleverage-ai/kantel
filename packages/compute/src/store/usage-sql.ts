@@ -118,8 +118,36 @@ export function sqlUsage(driver: SqlDriver): UsageStore {
 			}
 			return { sandboxes: foundSandboxes, samples: foundSamples };
 		},
-		async listHostSandboxesForUsage(hostId) {
-			const rows = await driver.query(listHostSandboxesForUsageSql, [hostId]);
+		async listHostSandboxesForUsage(hostId, sandboxIds) {
+			let rows: readonly { readonly [column: string]: unknown }[];
+			if (sandboxIds === undefined) {
+				rows = await driver.query(listHostSandboxesForUsageSql, [hostId]);
+			} else {
+				const distinct = [...new Set(sandboxIds)];
+				if (distinct.length === 0) return [];
+				const useJson = distinct.length > SQL_IN_CHUNK;
+				const idClause = useJson
+					? inJson(postgres)
+					: distinct.length === 1
+						? "= ?"
+						: `IN (${distinct.map(() => "?").join(", ")})`;
+				const idParams: SqlValue[] = useJson ? [JSON.stringify(distinct)] : distinct;
+				// Postgres seeks the primary key `(kind, id)` inside a materialised CTE so each reported sandbox's JSON
+				// is read and parsed once regardless of how many stopped or paused sandboxes sit on the host. SQLite
+				// keeps the `(kind, hostId, state, id, oomKills)` covering index predicate so multi-ID ticks stay covered.
+				const sql = postgres
+					? `WITH matched AS MATERIALIZED (
+							SELECT id, compute_api_jsonb(data) AS doc
+							FROM compute_api_records
+							WHERE kind = 'sandboxes' AND id ${idClause}
+						)
+						SELECT id, (doc -> 'oomKills')::text AS oom_kills
+						FROM matched
+						WHERE (doc ->> 'hostId') = ?
+							AND (doc ->> 'state') IN (${placedStateList})`
+					: `${listHostSandboxesForUsageSql} AND id ${idClause}`;
+				rows = await driver.query(sql, postgres ? [...idParams, hostId] : [hostId, ...idParams]);
+			}
 			return rows.map((row): HostSandboxUsageInfo => {
 				const raw = row.oom_kills;
 				let oomKills: StoredSandbox["oomKills"];

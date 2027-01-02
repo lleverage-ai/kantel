@@ -2274,6 +2274,17 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 		expect(captured[0]!.sql).toContain("strpos(data, '\"oomKills\"')");
 
 		captured.splice(0);
+		await tracedStore.listHostSandboxesForUsage("host_1", ["sbx_1", "sbx_2"]);
+		await expectIndexed("listHostSandboxesForUsage(ids)", captured[0]!, "compute_api_records_pkey");
+
+		captured.splice(0);
+		await tracedStore.listHostSandboxesForUsage(
+			"host_1",
+			Array.from({ length: 100 }, (_, i) => `sbx_${i}`),
+		);
+		await expectIndexed("listHostSandboxesForUsage(>80 ids via inJson)", captured[0]!, "compute_api_records_pkey");
+
+		captured.splice(0);
 		await tracedStore.countActiveSandboxes("acc_1");
 		await expectIndexed("countActiveSandboxes", captured[0]!, "compute_api_records_sandboxes_by_account_");
 
@@ -2460,6 +2471,11 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 				captured.splice(0);
 				const usageRows = await tracedStore.listHostSandboxesForUsage("host_0");
 				expect(usageRows.find((r) => r.id === "sbx_0")).toEqual({ id: "sbx_0", oomKills: { count: 2, at: 1500 } });
+				expect(await explain(captured[0]!)).toContain("USING COVERING INDEX compute_api_records_sandboxes_host_usage");
+
+				captured.splice(0);
+				const scopedUsageRows = await tracedStore.listHostSandboxesForUsage("host_0", ["sbx_0", "sbx_3"]);
+				expect(scopedUsageRows).toEqual([{ id: "sbx_0", oomKills: { count: 2, at: 1500 } }, { id: "sbx_3" }]);
 				expect(await explain(captured[0]!)).toContain("USING COVERING INDEX compute_api_records_sandboxes_host_usage");
 
 				captured.splice(0);

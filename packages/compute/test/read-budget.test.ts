@@ -2998,4 +2998,196 @@ describe("hot route statement and row read budgets", { timeout: 60_000 }, () => 
 			expect(counter.stats()).toEqual({ statements: 1, rowsRead: 6, bytesRead: 0 });
 		},
 	);
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"scopes usage tick lookups to reported sandbox IDs instead of scanning stopped and error sandboxes ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const counter = countingDriver(database.driver);
+			const store = createSqlComputeStore(counter.driver);
+			let clock = NOW;
+			const api = createComputeApi({
+				backend: { ...createStubBackend(), usageReports: undefined },
+				store,
+				now: () => clock,
+				authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: false }),
+			});
+			cleanups.push(() => api.close());
+			const client = createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token: "tok",
+				fetch: async (input, init) =>
+					(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+			});
+
+			const boxA = await client.createSandbox({ autoStopMinutes: null, wait: true });
+			const boxB = await client.createSandbox({ autoStopMinutes: null, wait: true });
+			const proto = (await store.sandboxes.get(boxA.id)) as StoredSandbox;
+
+			for (let i = 0; i < 60; i += 1) {
+				await store.sandboxes.put({
+					...proto,
+					id: `sbx_stopped_${i}`,
+					state: i % 2 === 0 ? "stopped" : "paused",
+					hostId: STUB_HOST_ID,
+				});
+			}
+
+			counter.reset();
+			clock += USAGE_INTERVAL_MS;
+			const owned = await api.service.recordUsage(STUB_HOST_ID, {
+				at: clock,
+				intervalMs: USAGE_INTERVAL_MS,
+				host: { cpu: 0.1, memUsedBytes: 1024, memTotalBytes: 4096, diskUsedBytes: 0, diskTotalBytes: 0 },
+				sandboxes: [
+					{
+						id: boxA.id,
+						kind: "microvm",
+						cpu: 0.2,
+						memUsedBytes: 128 * 1024 * 1024,
+						memLimitBytes: 4096 * 1024 * 1024,
+					},
+					{
+						id: boxB.id,
+						kind: "microvm",
+						cpu: 0.3,
+						memUsedBytes: 128 * 1024 * 1024,
+						memLimitBytes: 4096 * 1024 * 1024,
+					},
+					{
+						id: "sbx_other_host",
+						kind: "microvm",
+						cpu: 0.1,
+						memUsedBytes: 128 * 1024 * 1024,
+						memLimitBytes: 4096 * 1024 * 1024,
+					},
+				],
+			});
+			expect([...(owned ?? [])].sort()).toEqual([boxA.id, boxB.id].sort());
+			expect(counter.stats().statements).toBe(1);
+			expect(counter.stats().rowsRead).toBe(2);
+		},
+	);
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"excludes non-owed error sandboxes from listHostAllocatedSandboxes in SQL ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const counter = countingDriver(database.driver);
+			const store = createSqlComputeStore(counter.driver);
+			const api = createComputeApi({
+				backend: { ...createStubBackend(), usageReports: undefined },
+				store,
+				now: () => NOW,
+				authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: false }),
+			});
+			cleanups.push(() => api.close());
+			const client = createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token: "tok",
+				fetch: async (input, init) =>
+					(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+			});
+
+			const box = await client.createSandbox({ autoStopMinutes: null, wait: true });
+			const proto = (await store.sandboxes.get(box.id)) as StoredSandbox;
+
+			for (let i = 0; i < 60; i += 1) {
+				await store.sandboxes.put({
+					...proto,
+					id: `sbx_err_${i}`,
+					state: "error",
+					hostId: STUB_HOST_ID,
+					...(i === 0 ? { env: { NOTE: 'mentions "deleteOwed" in value' } } : {}),
+				});
+			}
+			for (let i = 0; i < 2; i += 1) {
+				await store.sandboxes.put({
+					...proto,
+					id: `sbx_errowed_${i}`,
+					state: "error",
+					hostId: STUB_HOST_ID,
+					deleteOwed: { previousState: "error", at: NOW },
+				});
+			}
+
+			counter.reset();
+			const allocated = await store.listHostAllocatedSandboxes([STUB_HOST_ID]);
+			expect(allocated).toHaveLength(3);
+			expect(allocated.filter((row) => row.state === "error")).toHaveLength(2);
+			expect(counter.stats().statements).toBe(1);
+			expect(counter.stats().rowsRead).toBe(3);
+
+			counter.reset();
+			const allAllocated = await store.listHostAllocatedSandboxes();
+			expect(allAllocated).toHaveLength(3);
+			expect(counter.stats().rowsRead).toBe(3);
+		},
+	);
+
+	it.each([nodeSqliteDatabase, pgliteDatabase])(
+		"skips noteActivity reads for sandboxes without idleStopMinutes and updates with expected in 1 statement ($name)",
+		async (kind) => {
+			const database = await kind.open();
+			cleanups.push(() => database.close());
+			await migrateComputeStore(database.driver);
+			const counter = countingDriver(database.driver);
+			const store = createSqlComputeStore(counter.driver);
+			let clock = NOW;
+			const api = createComputeApi({
+				backend: { ...createStubBackend(), usageReports: undefined },
+				store,
+				now: () => clock,
+				authenticatePerson: async () => ({ userId: "usr_tom", name: "Tom", superAdmin: false }),
+			});
+			cleanups.push(() => api.close());
+			const client = createKantelClient({
+				baseUrl: "http://compute.test/v1",
+				token: "tok",
+				fetch: async (input, init) =>
+					(await api.fetch(new Request(input, init))) ?? new Response("Not found", { status: 404 }),
+			});
+
+			const defaultBox = await client.createSandbox({ autoStopMinutes: null, wait: true });
+			const idleBox = await client.createSandbox({ autoStopMinutes: null, idleStopMinutes: 10, wait: true });
+
+			// Baseline: a call inside the 15s throttle window triggers no activity query even on the old code.
+			await client.listFiles(defaultBox.id, { path: "/" });
+			await api.service.idle();
+			clock += 1_000;
+			counter.reset();
+			await client.listFiles(defaultBox.id, { path: "/" });
+			await api.service.idle();
+			const baseStatements = counter.stats().statements;
+
+			// Default sandbox (no idleStopMinutes): crossing the 15s window still issues 0 extra activity statements.
+			clock += 20_000;
+			counter.reset();
+			await client.listFiles(defaultBox.id, { path: "/" });
+			await api.service.idle();
+			expect(counter.stats().statements).toBe(baseStatements);
+
+			// Idle-stop sandbox: active use writes lastActiveAt in 1 statement (UPDATE_IF_SAME, no preceding SELECT).
+			clock += 20_000;
+			counter.reset();
+			await client.listFiles(idleBox.id, { path: "/" });
+			await api.service.idle();
+			expect(counter.stats().statements).toBe(baseStatements + 1);
+			expect((await store.sandboxes.get(idleBox.id))?.lastActiveAt).toBe(clock);
+			expect((await store.sandboxes.get(defaultBox.id))?.lastActiveAt).toBe(NOW);
+
+			// A concurrent edit invalidating `expected` still falls back cleanly and preserves the concurrent field.
+			await store.sandboxes.update(idleBox.id, (cur) => ({ ...cur, labels: { env: "prod" } }));
+			clock += 20_000;
+			await client.listFiles(idleBox.id, { path: "/" });
+			await api.service.idle();
+			const afterRace = await store.sandboxes.get(idleBox.id);
+			expect(afterRace?.lastActiveAt).toBe(clock);
+			expect(afterRace?.labels).toEqual({ env: "prod" });
+		},
+	);
 });

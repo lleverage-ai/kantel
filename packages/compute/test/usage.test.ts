@@ -1475,9 +1475,9 @@ describe("numbered usage ticks sent again after a reconnect", () => {
 		const state = { down: false };
 		const store: ComputeStore = {
 			...inner,
-			listHostSandboxesForUsage: async (hostId) => {
+			listHostSandboxesForUsage: async (hostId, sandboxIds) => {
 				if (state.down) throw new Error("store down");
-				return inner.listHostSandboxesForUsage(hostId);
+				return inner.listHostSandboxesForUsage(hostId, sandboxIds);
 			},
 			sandboxes: {
 				...inner.sandboxes,
@@ -2184,9 +2184,9 @@ describe("a host's tick", () => {
 		const reads: { readonly where: Partial<StoredSandbox>; readonly anyOf?: AnyOf<StoredSandbox> }[] = [];
 		const watched: ComputeStore = {
 			...store,
-			listHostSandboxesForUsage: (hostId) => {
+			listHostSandboxesForUsage: (hostId, sandboxIds) => {
 				projected.push(hostId);
-				return store.listHostSandboxesForUsage(hostId);
+				return store.listHostSandboxesForUsage(hostId, sandboxIds);
 			},
 			sandboxes: {
 				...store.sandboxes,

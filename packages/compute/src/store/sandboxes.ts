@@ -654,8 +654,9 @@ export interface SandboxesStore {
 	 */
 	listSandboxesForLossRecovery(): Promise<StoredSandbox[]>;
 	/**
-	 * Sandboxes in `HOST_ALLOCATED_SANDBOX_STATES` on `hostIds` (or any host when omitted), projecting only the fields
-	 * `hostView`'s `allocated` summary needs so large `env`/`templateBoot` payloads are never read.
+	 * Sandboxes in `HOST_ALLOCATED_SANDBOX_STATES` on `hostIds` (or any host when omitted), excluding `error` sandboxes
+	 * without `deleteOwed`, projecting only the fields `hostView`'s `allocated` summary needs so large
+	 * `env`/`templateBoot` payloads are never read.
 	 */
 	listHostAllocatedSandboxes(hostIds?: readonly string[]): Promise<HostAllocatedSandbox[]>;
 	/**
@@ -857,6 +858,7 @@ export function memorySandboxes(
 			const found: HostAllocatedSandbox[] = [];
 			for (const { record } of sandboxes.entries()) {
 				if (!states.has(record.state)) continue;
+				if (record.state === "error" && record.deleteOwed === undefined) continue;
 				if (wantedHosts !== undefined && (record.hostId === undefined || !wantedHosts.has(record.hostId))) continue;
 				found.push({
 					...(record.hostId === undefined ? {} : { hostId: record.hostId }),
