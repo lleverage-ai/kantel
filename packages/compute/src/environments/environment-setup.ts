@@ -26,7 +26,7 @@ import type {
 import { clip, messageOf, randomId } from "../util.ts";
 import type { GatewayWork } from "../work.ts";
 import { cloneCommand, clonePath, fileAad, gitCredentialArgs, repoCredential } from "./environment-forms.ts";
-import { protectedWinners, type Winner } from "./environment-resolution.ts";
+import { environmentIdsOf, protectedWinners, type Winner } from "./environment-resolution.ts";
 import {
 	type AuthorisedRepos,
 	afterPass,
@@ -176,21 +176,32 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 		let recorded = 0;
 		let lastStep: keyof typeof STEPS | undefined;
 		/**
-		 * Whether this pass may go on to a step of a piece: not once a newer set-up, or another's claim, has it. Written down
-		 * where its lease may not outlast the step, and, before clones that follow files or files that follow clones, with
-		 * what has been done: should this gateway go meanwhile, a host from before pieces isn't asked for those files again.
+		 * Whether this pass may go on to a step of a piece, for one of its environments: not once a newer set-up, or
+		 * another's claim, has the piece, nor once the sandbox has lost the environment, which a move's piece outlives. Asked
+		 * of the record before every step, as a lease says only that nobody else is at it. Written down where the lease may
+		 * not outlast the step, and, before clones that follow files or files that follow clones, with what has been done:
+		 * should this gateway go meanwhile, a host from before pieces isn't asked for those files again.
 		 */
-		const begins = async (step: keyof typeof STEPS, { id }: { readonly id: string }): Promise<boolean> => {
+		const begins = async (
+			step: keyof typeof STEPS,
+			{ id }: { readonly id: string },
+			{ environment }: { readonly environment: StoredEnvironment },
+		): Promise<boolean> => {
 			const { needs, lease } = STEPS[step];
+			const mayGoOn = (latest: StoredSandbox) =>
+				isStillAt(latest, id, pass) && environmentIdsOf(latest).includes(environment.id);
 			const turns = step !== lastStep && outcomes.size > recorded;
 			if (turns || leasedUntil - now() < needs) {
 				const until = now() + lease;
 				const written = await patchSandbox(sandboxId, (latest) =>
-					isStillAt(latest, id, pass) ? { ...latest, ...afterPass(latest, pass, outcomes, until) } : undefined,
+					mayGoOn(latest) ? { ...latest, ...afterPass(latest, pass, outcomes, until) } : undefined,
 				);
 				if (written === undefined) return false;
 				leasedUntil = until;
 				recorded = outcomes.size;
+			} else {
+				const latest = await store.sandboxes.get(sandboxId);
+				if (latest === undefined || !mayGoOn(latest)) return false;
 			}
 			lastStep = step;
 			return true;
@@ -222,10 +233,12 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 				return false;
 			}
 		};
-		const writeFiles = async (item: FilesWork | PathsWork): Promise<Outcome> => {
+		/** Undefined once the piece isn't this pass's to go on with: what is left of it is as its record has it. */
+		const writeFiles = async (item: FilesWork | PathsWork): Promise<Outcome | undefined> => {
 			const unwritten: string[] = [];
 			for (const target of files.get(item.id) ?? []) {
-				if (!(await begins("file", item)) || !(await write(target, item.id))) unwritten.push(target.item.path);
+				if (!(await begins("file", item, target))) return undefined;
+				if (!(await write(target, item.id))) unwritten.push(target.item.path);
 			}
 			return unwritten.length === 0 ? "done" : { unwritten };
 		};
@@ -282,7 +295,7 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 			let outcome: Outcome = "done";
 			for (const winner of resolution.repos.values()) {
 				if (winner.environment.id !== item.environmentId) continue;
-				if (!(await begins("clone", item))) return "left";
+				if (!(await begins("clone", item, winner))) return "left";
 				if (!(await givingWay(sandboxId, (cut) => clone(winner, item.id, cut)))) outcome = "left";
 			}
 			return outcome;
@@ -291,9 +304,11 @@ export function createEnvironmentSetup(options: EnvironmentSetupOptions): Enviro
 		for (const item of work) {
 			switch (item.kind) {
 				case "files":
-				case "paths":
-					outcomes.set(item.id, await writeFiles(item));
+				case "paths": {
+					const outcome = await writeFiles(item);
+					if (outcome !== undefined) outcomes.set(item.id, outcome);
 					break;
+				}
 				case "repos":
 					if (claimedRepos(taken, item, by) !== undefined) outcomes.set(item.id, await cloneRepos(item));
 					// A start whose caller may not have them cloned leaves them for one who may. Not what another is at, nor by a
