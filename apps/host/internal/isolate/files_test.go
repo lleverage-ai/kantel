@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -169,5 +170,61 @@ func TestAFrozenIsolateListsAsAnyOther(t *testing.T) {
 		if after := list(); len(after["/workspace/src"]) != 4 {
 			t.Errorf("%s: a file written since isn't listed: %v", state, after["/workspace/src"])
 		}
+	}
+}
+
+// A path is one thing. A write where a directory is, or under a file or a link, is refused and changes nothing, as the
+// isolate's shell refuses a file over a directory; else the file there, or what is under it, is out of every listing.
+func TestAWriteThatWouldMakeAPathTwoThingsIsRefused(t *testing.T) {
+	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"f": "f", "d/x": "x"}, nil, map[string]string{"l": "d"})
+	s := m.sandboxes["iso_1"]
+	write := func(path string) error {
+		return m.WriteFile(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: path}, []byte("new"))
+	}
+	before, err := s.manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, says := range map[string]string{
+		"/workspace/d":     "/workspace/d is a directory",
+		"/workspace/f/y":   "/workspace/f is a file",
+		"/workspace/f/y/z": "/workspace/f is a file",
+		"/workspace/l/y":   "/workspace/l is a link",
+	} {
+		if err := write(path); codeOf(err) != proto.ErrConflict || !strings.Contains(err.Error(), says) {
+			t.Errorf("%s: %v, want %q", path, err, says)
+		}
+	}
+	after, err := readManifest(filepath.Join(s.dir, "manifest.json"))
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Errorf("a refused write changed the files: %v, from %v (%v)", after, before, err)
+	}
+	for _, path := range []string{"/workspace/f", "/workspace/d/x", "/workspace/d/new/y", "/workspace/l"} {
+		if err := write(path); err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+}
+
+// What an older host let be written under a file is left by that file's delete, and goes by its own.
+func TestDeletingAFileLeavesWhatIsUnderIt(t *testing.T) {
+	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"a/b": "b", "c": "c"}, nil, nil)
+	s := m.sandboxes["iso_1"]
+	man, err := s.manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	man["a"] = man["c"]
+	if err := writeJSONFile(filepath.Join(s.dir, "manifest.json"), man); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DeleteFile(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/a"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := m.ReadFile(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/a/b"}); err != nil || string(got.Data) != "b" {
+		t.Fatalf("a/b reads %q (%v)", got.Data, err)
+	}
+	if _, err := m.ReadFile(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/a"}); codeOf(err) != proto.ErrNotFound {
+		t.Fatalf("a is still there: %v", err)
 	}
 }
