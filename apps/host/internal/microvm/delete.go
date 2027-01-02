@@ -42,6 +42,8 @@ func (m *Manager) deleteSandbox(id string, keepSnapshots bool) error {
 		return err
 	}
 	if s.machine != nil {
+		// The memory it was last started from isn't its disk's any more, should it stay, stopped.
+		s.meta.Memory = false
 		if err := m.endMachine(s); err != nil {
 			return err
 		}

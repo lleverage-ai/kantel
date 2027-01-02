@@ -232,3 +232,59 @@ func TestAFailedStartsVMKeepsWhatItHas(t *testing.T) {
 	}
 	slotIsFree(t, netm)
 }
+
+// A sandbox paused and started again that a delete leaves has only its disk: the memory of that pause is older than it.
+func TestADeleteCutShortLeavesNoMemoryToGoBackTo(t *testing.T) {
+	m, _, _, letGo := stuckHost(t)
+	s, err := m.get("sbx_new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As a pause and a start leave it: the memory's files there, and noted.
+	writeFiles(t, s.vmDir(), map[string]string{"state": "old", "mem": "old"})
+	s.mu.Lock()
+	s.meta.Memory = true
+	s.mu.Unlock()
+	if err := m.Delete(t.Context(), "sbx_new"); codeOf(err) != proto.ErrUnavailable {
+		t.Fatalf("answered %v", err)
+	}
+	meta := filepath.Join(s.dir, "meta.json")
+	if rec := recordIn(t, meta); rec.State != proto.StateStopping || rec.Memory {
+		t.Errorf("recorded as %s, memory %v", rec.State, rec.Memory)
+	}
+	letGo()
+	waitFor(t, "its end", func() bool { return !m.ending.Has(s.vmDir()) })
+	if rec := recordIn(t, meta); rec.State != proto.StateStopped || rec.Memory {
+		t.Errorf("once it has gone, recorded as %s, memory %v", rec.State, rec.Memory)
+	}
+	snap, err := m.SaveSnapshot(t.Context(), proto.SnapshotParams{SandboxID: "sbx_new", SnapshotID: "snap_save"})
+	if err != nil || snap.Memory {
+		t.Errorf("a snapshot of it: %+v %v", snap, err)
+	}
+}
+
+// A command that runs through a pause whose VM is slow to go is answered by what came of the pause, once that is known: that
+// it carries on in the memory where that was kept, and the error its call broke with where it wasn't.
+func TestACommandWaitsToBeToldWhatCameOfASlowPause(t *testing.T) {
+	for _, keeps := range []bool{true, false} {
+		m, _, _, letGo := stuckHost(t)
+		s, err := m.get("sbx_new")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFiles(t, s.vmDir(), map[string]string{fctest.Silent: "/exec"})
+		answered := make(chan error, 1)
+		go func() {
+			_, err := m.Exec(t.Context(), proto.ExecParams{SandboxID: "sbx_new", Command: "make", CommandID: "cmd_1"}, nil)
+			answered <- err
+		}()
+		waitFor(t, "the command", func() bool { return fileExists(filepath.Join(s.vmDir(), fctest.Held)) })
+		if _, err := m.Stop(t.Context(), proto.StopParams{SandboxID: "sbx_new", Memory: &keeps}); codeOf(err) != proto.ErrUnavailable {
+			t.Fatalf("the stop was answered %v", err)
+		}
+		letGo()
+		if err := <-answered; err == nil || (codeOf(err) == proto.ErrSuspended) != keeps {
+			t.Errorf("with its memory kept (%v) the command was answered %v", keeps, err)
+		}
+	}
+}

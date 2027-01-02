@@ -52,6 +52,26 @@ func TestAStartEndsAVMWhosePIDIsntNoted(t *testing.T) {
 	}
 }
 
+// A paused sandbox whose start the host's end cut short has run since: it isn't started again from the memory from before
+// that, which its disk may have gone past. One with no VM left there keeps it.
+func TestAStartCutShortLeavesNoMemoryToGoBackTo(t *testing.T) {
+	for _, ran := range []bool{true, false} {
+		root := t.TempDir()
+		dir := filepath.Join(root, "sandboxes", "sbx_a")
+		writeFiles(t, dir, map[string]string{"meta.json": `{"id":"sbx_a","size":"default","state":"stopped","memory":true}`, "vm/mem": "mem", "vm/state": "state"})
+		if ran {
+			fctest.Left(t, filepath.Join(dir, "vm"))
+		}
+		m := startOver(t, root, dryNetwork(t))
+		if info, err := m.Get("sbx_a"); err != nil || info.State != proto.StateStopped || info.Memory == ran {
+			t.Errorf("with a VM left there (%v): %+v %v", ran, info, err)
+		}
+		if rec := recordIn(t, filepath.Join(dir, "meta.json")); rec.Memory == ran {
+			t.Errorf("with a VM left there (%v) its record has memory: %v", ran, rec.Memory)
+		}
+	}
+}
+
 // One that was killed and hasn't gone keeps what it has: its memory is counted, its slot is given to no other, and its
 // directory stays, with nothing made in it, until it has gone. Then all of it is free, with no restart.
 func TestAStartCountsAVMThatDoesntGo(t *testing.T) {

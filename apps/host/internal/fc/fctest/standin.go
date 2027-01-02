@@ -32,8 +32,12 @@ const Identity = "identity"
 // Asked is where the stand-in guest writes the commands it is asked to run, in its VM's directory.
 const Asked = "asked"
 
-// Silent is a file in the stand-in's VM's directory naming the one path its guest never answers, asked from then on.
-const Silent = "silent"
+// Silent is a file in the stand-in's VM's directory naming the one path its guest never answers, asked from then on, and Held
+// one it makes there once it has been asked that.
+const (
+	Silent = "silent"
+	Held   = "held"
+)
 
 func init() {
 	if pid := os.Getenv(holds); pid != "" {
@@ -64,6 +68,7 @@ func init() {
 				panic(http.Serve(VsockListener{guest}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if silent, _ := os.ReadFile(Silent); string(silent) == r.URL.Path {
 						_, _ = io.Copy(io.Discard, r.Body)
+						_ = os.WriteFile(Held, nil, 0o600)
 						<-r.Context().Done()
 						return
 					}
