@@ -22,6 +22,8 @@ async function download() {
 	};
 	let sent = 0;
 	let freed = false;
+	/** What the file's next byte waits for. */
+	const source = { slow: undefined as Promise<void> | undefined };
 	const backend: SandboxBackend = {
 		...createStubBackend(),
 		fileStreams: {
@@ -31,7 +33,10 @@ async function download() {
 				size: 1_000,
 				body: new ReadableStream<Uint8Array>(
 					{
-						pull: (controller) => controller.enqueue(new Uint8Array([sent++ % 256])),
+						async pull(controller) {
+							await source.slow;
+							if (!freed) controller.enqueue(new Uint8Array([sent++ % 256]));
+						},
 						cancel: () => {
 							freed = true;
 						},
@@ -53,6 +58,7 @@ async function download() {
 	asked.times = 0;
 	return {
 		asked,
+		source,
 		revoke: () => store.apiKeys.update(key.id, (latest) => ({ ...latest, revokedAt: clock.at })),
 		letGo: () => freed,
 		/** Takes the next byte `ms` later, and lets what it asked be answered. */
@@ -72,8 +78,23 @@ describe("a download under way", () => {
 		await revoke();
 		// Asked beside this one, which waits for no answer.
 		expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
-		await expect(take(0)).rejects.toThrow("unknown or has expired");
+		// With nobody taking more, either.
 		expect(letGo()).toBe(true);
+		await expect(take(0)).rejects.toThrow("unknown or has expired");
+	});
+
+	it("ends at a refusal that comes while the file is being read, with nothing of it sent after", async () => {
+		const { take, revoke, letGo, source } = await download();
+		expect(await take(0)).toBe(1);
+		await revoke();
+		let arrive = () => {};
+		source.slow = new Promise((resolve) => {
+			arrive = resolve;
+		});
+		await expect(take(DOWNLOAD_ASK_MS)).rejects.toThrow("unknown or has expired");
+		expect(letGo()).toBe(true);
+		arrive();
+		await expect(take(0)).rejects.toThrow("unknown or has expired");
 	});
 
 	it("asks no more often than every few seconds, however many bytes are taken", async () => {
@@ -102,6 +123,20 @@ describe("a download under way", () => {
 		asked.answer = new Promise(() => undefined);
 		expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
 		expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
-		await expect(take(DOWNLOAD_UNTOLD_MS)).rejects.toThrow("couldn't be checked");
+		const times = DOWNLOAD_UNTOLD_MS / DOWNLOAD_ASK_MS;
+		for (let more = 2; more < times; more++) expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
+		await expect(take(DOWNLOAD_ASK_MS)).rejects.toThrow("couldn't be checked");
+	});
+
+	it("takes up its minute where it was after a pause of its reader's, the database back meanwhile", async () => {
+		const { take, asked } = await download();
+		asked.failing = true;
+		for (let times = 0; times < 5; times++) expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
+		asked.failing = false;
+		expect(await take(DOWNLOAD_UNTOLD_MS)).toBe(1);
+		asked.failing = true;
+		const nearly = DOWNLOAD_UNTOLD_MS / DOWNLOAD_ASK_MS;
+		for (let times = 0; times < nearly; times++) expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
+		await expect(take(DOWNLOAD_ASK_MS)).rejects.toThrow("couldn't be checked");
 	});
 });

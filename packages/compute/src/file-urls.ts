@@ -56,8 +56,9 @@ export const DOWNLOAD_ASK_MS = 5_000;
 export const DOWNLOAD_UNTOLD_MS = 60_000;
 
 /**
- * `body`, which fails once `may` refuses it (a `KantelError`). That is asked every `DOWNLOAD_ASK_MS` beside the bytes,
- * which wait for no answer, and only as they are taken: nothing is sent to a reader that has stopped.
+ * `body`, which fails as soon as `may` refuses it (a `KantelError`), whatever is being read or waited for then. That is
+ * asked every `DOWNLOAD_ASK_MS` beside the bytes, which wait for no answer, and only as they are taken: nothing is sent to
+ * a reader that has stopped.
  */
 function whileAllowed(
 	body: ReadableStream<Uint8Array>,
@@ -67,42 +68,55 @@ function whileAllowed(
 	const reader = body.getReader();
 	let askedAt = now();
 	let asking = false;
-	/** When the first question since the last yes was asked, while there is one. */
+	/** When the first question since the last yes was asked, while there is one: later by each pause of its reader's since. */
 	let untoldSince: number | undefined;
-	let refused: unknown;
-	const ask = () => {
+	/** When the last bytes were handed on. */
+	let sentAt = askedAt;
+	let ended = false;
+	const fail = (controller: ReadableStreamDefaultController, why: KantelError) => {
+		if (ended) return;
+		ended = true;
+		controller.error(why);
+		void reader.cancel(why).catch(() => undefined);
+	};
+	const ask = async (controller: ReadableStreamDefaultController) => {
 		asking = true;
 		askedAt = now();
 		untoldSince ??= askedAt;
-		may()
-			.then(
-				() => {
-					untoldSince = undefined;
-				},
-				(error: unknown) => {
-					if (error instanceof KantelError) refused = error;
-				},
-			)
-			.finally(() => {
-				asking = false;
-			});
+		try {
+			await may();
+			untoldSince = undefined;
+		} catch (error) {
+			if (error instanceof KantelError) fail(controller, error);
+		} finally {
+			asking = false;
+		}
 	};
 	return new ReadableStream<Uint8Array>(
 		{
 			async pull(controller) {
+				const paused = now() - sentAt;
+				// Nothing was asked while its reader took nothing, so none of that counts as not being told.
+				if (untoldSince !== undefined && paused > DOWNLOAD_ASK_MS) untoldSince += paused;
 				if (untoldSince !== undefined && now() - untoldSince >= DOWNLOAD_UNTOLD_MS) {
-					refused ??= new KantelError("unavailable", "Access to this file couldn't be checked: download it again");
+					return fail(
+						controller,
+						new KantelError("unavailable", "Access to this file couldn't be checked: download it again"),
+					);
 				}
-				if (refused !== undefined) {
-					await reader.cancel(refused).catch(() => undefined);
-					throw refused;
-				}
-				if (!asking && now() - askedAt >= DOWNLOAD_ASK_MS) ask();
+				if (!asking && now() - askedAt >= DOWNLOAD_ASK_MS) void ask(controller);
 				const { done, value } = await reader.read();
-				if (done) controller.close();
-				else controller.enqueue(value);
+				// Refused meanwhile: what came since isn't sent, nor is the end of it taken for the file's.
+				if (ended) return;
+				ended = done;
+				if (done) return controller.close();
+				controller.enqueue(value);
+				sentAt = now();
 			},
-			cancel: (reason) => reader.cancel(reason),
+			cancel(reason) {
+				ended = true;
+				return reader.cancel(reason);
+			},
 		},
 		{ highWaterMark: 0 },
 	);
