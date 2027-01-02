@@ -400,5 +400,17 @@ describe("New sandbox's shapes, as the hosts make them", () => {
 		// The rest is folded, with what it is set to: nothing has to be chosen.
 		expect(defaults).toContain('aria-expanded="false"');
 		expect(defaults).toContain("Stops after 1 hour, 20 GB disk");
+		// While closed, the dialog stays mounted without computing its view or emitting dialog markup.
+		const closed = renderToStaticMarkup(
+			createElement(NewSandboxDialog, {
+				open: false,
+				account: { id: "acct", kind: "personal", name: "Ada", role: "owner", members: 1 },
+				hosting: "self-hosted",
+				now: 0,
+				onClose: () => {},
+				onCreate: () => {},
+			}),
+		);
+		expect(closed).toBe("");
 	});
 });
