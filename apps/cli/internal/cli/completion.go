@@ -238,7 +238,7 @@ func CompletionCommand(p *Program, what string) *Command {
 		Args:    []Arg{{Name: "shell", Choices: Shells}},
 		Meant: func(c *Context) []Guess {
 			if shell := filepath.Base(c.IO.Env.Get("SHELL")); len(c.Args) == 0 && slices.Contains(Shells, shell) {
-				return []Guess{{Line: c.Line("completion", shell)}}
+				return c.turned("completion "+shell, Line{})
 			}
 			return nil
 		},

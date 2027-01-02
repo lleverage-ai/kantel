@@ -113,6 +113,8 @@ func unreachableHint(e *api.UnreachableError) string {
 // code rather than prose; else `<program>: <code>: <message>` (Kantel's errors) or `<program>: <message>`, and the
 // hint and the usage line after it.
 func FailureText(program string, f Failure, asJSON bool, usage string, s Styler) string {
+	// Here, as every failure comes by, whoever worded it and whatever of what was typed it repeats.
+	f.Message, f.Hint, f.Reason = withoutKeys(f.Message), withoutKeys(f.Hint), withoutKeys(f.Reason)
 	if asJSON {
 		line := Marshal(map[string]Failure{"error": f}, "")
 		return string(line) + "\n"

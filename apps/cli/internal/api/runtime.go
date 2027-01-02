@@ -521,6 +521,9 @@ func kantelAnswered(answer []byte) bool {
 	return json.Unmarshal(answer, &body) == nil && body.Error != nil && body.Error.Code != nil
 }
 
+// ErrorOf is Kantel's refusal as its answer has it: its error's code, message, details and reason, or the nearest code to
+// the status where the answer is no JSON of Kantel's, such as a proxy's page. It is for a call Do doesn't make, as to a
+// signed URL; Do answers it already.
 func ErrorOf(status int, answer []byte) *Error {
 	var body struct {
 		Error *struct {

@@ -245,7 +245,8 @@ func PortArg(c *cli.Context, i int) (int64, error) {
 	return n, nil
 }
 
-// Pairs is key=value flags as a record; nil when there are none.
+// Pairs is key=value flags as a record; nil when there are none. What isn't one may still be a secret, such as a header typed
+// as curl takes it, and isn't repeated.
 func Pairs(values []string, what string) (map[string]string, error) {
 	if len(values) == 0 {
 		return nil, nil
@@ -254,7 +255,7 @@ func Pairs(values []string, what string) (map[string]string, error) {
 	for _, item := range values {
 		k, v, ok := strings.Cut(item, "=")
 		if !ok || k == "" {
-			return nil, cli.Usage(fmt.Sprintf(`%s takes key=value, not "%s"`, what, item))
+			return nil, cli.Usage(what + " takes key=value: one that was given has no key before a =")
 		}
 		record[k] = v
 	}

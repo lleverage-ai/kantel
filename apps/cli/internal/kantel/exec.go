@@ -157,13 +157,15 @@ func checkExec(c *cli.Context) error {
 	before := len(c.Args) > 1
 	switch {
 	case before && c.Parsed.HasRest && c.Parsed.LetterAt["env"] <= 1:
-		return cli.RunAs("part of the command is before the --: put all of it after", "Run it as", c.AfterDashes())
+		line, _ := c.AfterDashes()
+		return c.RunAs("part of the command is before the --: put all of it after", "Run it as", line)
 	case !before && len(c.Rest) == 0:
 		return cli.Usage("give the command: kantel exec <sandbox> -- <command…>")
 	// perl -e 'x=1' has a flag of perl's own, which would otherwise be taken from it without a word, whatever a later -- is.
 	case c.Parsed.LetterAt["env"] > 1:
-		return cli.RunAs("-e after the command may be the command's own: put the command after --, and exec's flags before it",
-			"Run it as", c.AfterDashes())
+		line, _ := c.AfterDashes()
+		return c.RunAs("-e after the command may be the command's own: put the command after --, and exec's flags before it",
+			"Run it as", line)
 	}
 	return nil
 }

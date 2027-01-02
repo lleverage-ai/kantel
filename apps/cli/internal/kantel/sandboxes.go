@@ -25,7 +25,7 @@ var (
 	imageFlag = cli.Flag{Name: "image", Type: cli.String, Value: "<image>", Hidden: true,
 		Description: "The image microVMs are on; no other is taken"}
 	noWaitFlag = cli.Flag{Name: "no-wait", Type: cli.Bool, Tried: []string{"d", "detach"}, Description: "Answer at once rather than once it runs"}
-	cursorFlag = cli.Flag{Name: "cursor", Type: cli.String, Value: "<cursor>", Description: "The next page, from a list's More"}
+	cursorFlag = cli.Flag{Name: "cursor", Type: cli.String, Value: "<cursor>", Own: true, Description: "The next page, from a list's More"}
 	idleStop   = cli.Flag{Name: "idle-stop", Type: cli.String, Value: "<time|never>",
 		Description: "Also stop once it goes this long unused, " + cli.TimeUnits + ": no command, SSH, desktop, browser or port traffic"}
 )

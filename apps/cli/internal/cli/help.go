@@ -419,7 +419,7 @@ func HelpCommand(p *Program) *Command {
 			case r.kind == "moved" && !c.JSON:
 				c.Out(p.movedText(r))
 			default:
-				return p.noCommand(strings.Join(c.Args, " "), p.guessCommand(c, c.Args), p.helpHint())
+				return p.noCommand(c.Args, p.guessCommand(c, c.Args), p.helpHint())
 			}
 			return nil
 		},
