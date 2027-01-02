@@ -11,6 +11,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -96,6 +97,12 @@ func start(t testing.TB, dir string, stuck bool, files ...*os.File) (int, func()
 	})
 	if err != nil {
 		t.Skip("no process to hold at its exit:", err)
+	}
+	// Its arguments can be read only some milliseconds after its start is known: until then it is no VM's to who looks.
+	for deadline := time.Now().Add(20 * time.Second); Gone(cmd.Process.Pid); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the process never had its arguments")
+		}
 	}
 	return cmd.Process.Pid, letGo
 }
