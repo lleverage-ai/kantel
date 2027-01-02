@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CommandLine, SandboxCommand } from "../compute-model.ts";
 import {
 	createCommandRuns,
@@ -53,8 +53,10 @@ describe("a run whose answer was lost", () => {
 	it("isn't sent again once Kantel may have forgotten its key", async () => {
 		const { ran, start } = gateway(noAnswer);
 		const first = await unansweredAt(start, 5);
-		const late = await startRun(start, line, first, 5 + TRIED_AGAIN_FOR_MS + 1);
-		expect(late).toMatchObject({ refused: expect.stringContaining("Check the list before you run it again") });
+		const late = await unansweredAt(start, 5 + TRIED_AGAIN_FOR_MS + 1, first);
+		expect(late).toMatchObject({ key: first.key, unknowable: true });
+		// Nor once the clock of this machine has been put back.
+		expect(await unansweredAt(start, 6, late)).toMatchObject({ unknowable: true });
 		expect(ran.size).toBe(1);
 	});
 
@@ -64,14 +66,17 @@ describe("a run whose answer was lost", () => {
 		expect(await unansweredAt(start, 1, first)).toMatchObject({ key: first.key, why: "Said so." });
 	});
 
-	it("stays so while the first try is still at work, and is let go once Kantel can't say", async () => {
+	it("stays so while the first try is still at work, and once Kantel can't say", async () => {
 		const { start } = gateway(
 			noAnswer,
 			answered(409, { idempotencyKey: "in_progress" }),
 			answered(409, { idempotencyKey: "held" }),
 		);
 		const second = await unansweredAt(start, 1, await unansweredAt(start));
-		expect(await startRun(start, line, second, 2)).toEqual({ refused: "Said so." });
+		expect(await unansweredAt(start, 2, second)).toMatchObject({ key: second.key, unknowable: true });
+		// The first answer to reach the page may say so too: the browser, or a proxy, tried the call again itself.
+		const { start: anew } = gateway(answered(409, { idempotencyKey: "held" }));
+		expect(await unansweredAt(anew)).toMatchObject({ unknowable: true });
 	});
 
 	it("says what Kantel did, and not what the browser did", async () => {
@@ -149,35 +154,128 @@ describe("what someone typed and sent", () => {
 		expect(runs.canRepeat(commandOf(line, 8), home)).toBe(true);
 	});
 
+	it.each(["too old to ask about", "held by Kantel"])(
+		"sends no line whose earlier run is %s, from anywhere, until that is dismissed",
+		async (why) => {
+			vi.useFakeTimers({ now: 0 });
+			try {
+				const { runs, sent } = held();
+				const go = async (pressed: string, how: SandboxCommand | Error) => {
+					const before = sent.length;
+					const ended = runs.start(line, pressed, home);
+					if (sent.length > before) sent.at(-1)?.answer(how);
+					await ended;
+				};
+				runs.type({ command: line.command, folder: line.cwd });
+				await go(RUN_BOX, commandOf(line, 3));
+				runs.type({ command: line.command, folder: line.cwd });
+				await go(RUN_BOX, noAnswer);
+				if (why === "held by Kantel") await go(RUN_BOX, answered(409, { idempotencyKey: "held" }));
+				else vi.setSystemTime(TRIED_AGAIN_FOR_MS + 1);
+				const { length } = sent;
+				// The Run box, Try again, and Run again on a row of the same line that was started from here.
+				for (const pressed of [RUN_BOX, sent[1]?.key ?? "", "cmd_3"]) await go(pressed, commandOf(line, 4));
+				expect(sent).toHaveLength(length);
+				expect(runs.state().unanswered).toMatchObject([{ key: sent[1]?.key }]);
+				expect(runs.typed().command).toBe(line.command);
+				expect(runs.doubt(home)).toBe("may have started");
+				expect(runs.canRepeat(commandOf(line, 3), home)).toBe(false);
+				// Another line, or the same one in another folder, is another run.
+				runs.type({ folder: "/srv" });
+				expect(runs.doubt(home)).toBeUndefined();
+				runs.type({ folder: line.cwd });
+				runs.letGo(sent[1]?.key ?? "");
+				expect(runs.doubt(home)).toBeUndefined();
+				await go(RUN_BOX, commandOf(line, 5));
+				expect(sent).toHaveLength(length + 1);
+				expect(sent.at(-1)?.key).not.toBe(sent[1]?.key);
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
+
+	it("doubts a line put in the box from the list while that may have had more to it, edited or not", async () => {
+		const { runs, sent } = held();
+		const mine = runs.start(line, RUN_BOX, home);
+		sent[0]?.answer(commandOf(line, 1));
+		await mine;
+		runs.fill(commandOf(line, 1), home);
+		expect(runs.doubt(home)).toBeUndefined();
+		runs.fill(commandOf(line, 2), home);
+		expect(runs.doubt(home)).toBe("may differ");
+		runs.type({ command: "make deploy --dry-run" });
+		expect(runs.doubt(home)).toBe("may differ");
+		runs.type({ command: "" });
+		runs.type({ command: "make deploy", folder: line.cwd });
+		expect(runs.doubt(home)).toBeUndefined();
+
+		// An unanswered run of the same line is only asked about. Dismissed, the line is one to doubt again.
+		const lost = runs.start(line, RUN_BOX, home);
+		sent[1]?.answer(noAnswer);
+		await lost;
+		runs.fill(commandOf(line, 2), home);
+		expect(runs.doubt(home)).toBeUndefined();
+		runs.letGo(sent[1]?.key ?? "");
+		expect(runs.doubt(home)).toBe("may differ");
+	});
+
 	it.each([
 		{ command: "make dep", folder: "/srv" },
 		{ command: "", folder: "/srv" },
 		{ command: "make dep", folder: undefined },
-	])(
-		"has $command in $folder back from a box filled from the list, once asked for or once that has run",
-		async (draft) => {
-			const { runs, sent } = held();
-			runs.type(draft);
-			runs.fill(line, home);
-			runs.fill({ command: "ls", cwd: home }, home);
-			expect(runs.typed()).toMatchObject({ command: "ls", folder: undefined });
-			runs.putBack();
-			expect(runs.typed()).toMatchObject(draft);
-			runs.fill(line, home);
-			runs.type({ command: "make deploy --dry-run" });
-			const edited = { command: "make deploy --dry-run", cwd: line.cwd ?? home };
-			const ran = runs.start(edited, RUN_BOX, home);
-			sent[0]?.answer(commandOf(edited));
-			await ran;
-			expect(runs.typed()).toMatchObject(draft);
-			// An emptied box is the person's own again, and one that had nothing has nothing to put back.
-			runs.fill(line, home);
-			runs.type({ command: "", folder: undefined });
-			expect(runs.typed().filled).toBeUndefined();
-			runs.fill(line, home);
-			expect(runs.typed().filled).toEqual({ replaced: undefined });
-		},
-	);
+		{ command: "", folder: undefined },
+	])("has $command in $folder back from a box filled from the list, however that line goes", async (draft) => {
+		const { runs, sent } = held();
+		const theirs = commandOf(line, 7);
+		const isBack = () => {
+			const { command, folder } = runs.typed();
+			expect({ command, folder }).toEqual(draft);
+		};
+		runs.type(draft);
+		runs.fill(theirs, home);
+		runs.fill(commandOf({ command: "ls", cwd: home }, 8), home);
+		expect(runs.typed()).toMatchObject({ command: "ls", folder: undefined });
+		runs.putBack();
+		isBack();
+		runs.fill(theirs, home);
+		runs.type({ command: "" });
+		isBack();
+		runs.fill(theirs, home);
+		runs.type({ command: "make deploy --dry-run", folder: "/tmp" });
+		runs.type({ command: "" });
+		isBack();
+		runs.fill(theirs, home);
+		runs.type({ command: "make deploy --dry-run" });
+		const edited = { command: "make deploy --dry-run", cwd: line.cwd ?? home };
+		const ran = runs.start(edited, RUN_BOX, home);
+		sent[0]?.answer(commandOf(edited));
+		await ran;
+		isBack();
+	});
+
+	it("keeps an edited line from the list as it keeps what was typed, and each goes back to the one before", () => {
+		const { runs } = held();
+		runs.type({ command: "make dep" });
+		runs.fill(commandOf(line, 1), home);
+		runs.type({ command: "make deploy --dry-run" });
+		runs.fill(commandOf({ command: "ls" }, 2), home);
+		runs.type({ command: "" });
+		expect(runs.typed()).toMatchObject({ command: "make deploy --dry-run", folder: line.cwd });
+		expect(runs.doubt(home)).toBe("may differ");
+		runs.type({ command: "" });
+		expect(runs.typed()).toEqual({ command: "make dep", folder: undefined });
+	});
+
+	it("doesn't give back the line that has just started", async () => {
+		const { runs, sent } = held();
+		runs.type({ command: line.command, folder: "app" });
+		runs.fill(commandOf(line, 1), home);
+		const ran = runs.start(line, RUN_BOX, home);
+		sent[0]?.answer(commandOf(line, 2));
+		await ran;
+		expect(runs.typed()).toEqual({ command: "", folder: "app" });
+	});
 
 	it("is kept for each sandbox of a source, and goes with the source", () => {
 		const source = {};
@@ -196,9 +294,9 @@ it("goes back through the last commands, newest first, each once for each folder
 		commandOf({ command: "ls" }, 3),
 	];
 	expect(recentLines(ran)).toEqual([
-		{ command: "npm test", cwd: "/a" },
-		{ command: "ls" },
-		{ command: "npm test", cwd: "/b" },
+		{ id: "cmd_4", command: "npm test", cwd: "/a" },
+		{ id: "cmd_3", command: "ls" },
+		{ id: "cmd_2", command: "npm test", cwd: "/b" },
 	]);
 });
 

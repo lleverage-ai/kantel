@@ -64,8 +64,11 @@ func short(commit string) string {
 }
 
 // gitOut is git's stdout, or a failure with its stderr.
-func gitOut(cwd string, args []string, env []string, input *string) ([]byte, error) {
-	run, err := runGit(cwd, args, env, input)
+func gitOut(ctx context.Context, cwd string, args []string, env []string, input *string) ([]byte, error) {
+	run, err := runGitUntil(ctx, cwd, args, env, input)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, cli.Fail("couldn't run git (" + err.Error() + "): kantel sync needs git on your PATH")
 	}
@@ -189,7 +192,7 @@ func alternate(p string) string {
 	return p
 }
 
-// patchOptions say what buildPatch leaves out.
+// patchOptions say what a patch leaves out.
 type patchOptions struct {
 	DefaultExcludes bool
 	// Keep are absolute directories whose files stay at the base's version whatever the excludes.
@@ -198,20 +201,33 @@ type patchOptions struct {
 	Contexts []string
 }
 
-// buildPatch is the patch from base to the working tree at top: tracked changes (deletions and mode changes included)
-// and the new files .gitignore doesn't leave out, staged in a copy of the index so yours stays as it is. With
-// DefaultExcludes, the files push leaves out stay at the base's version: credentials, and untracked agents' sign-ins,
-// .npmrc and .env files, classified under Contexts as push does. Files in Keep stay at the base's version whatever the
-// excludes. A repository of its own inside the tree isn't sent.
-func buildPatch(top, base string, o patchOptions) (*localPatch, error) {
+// stagedTree is the working tree at top as git has it: tracked changes (deletions and mode changes included) and the new
+// files .gitignore doesn't leave out, staged in a copy of the index so yours stays as it is. A repository of its own
+// inside the tree isn't in it. All of it is in a directory of its own, which discard takes away.
+type stagedTree struct {
+	top, scratch string
+	git          func(input *string, args ...string) ([]byte, error)
+	// tree is its ID, or "" until it is staged: a repository with no index yet is staged over the base's.
+	tree  string
+	fresh []string
+	left  map[string]skipped
+}
+
+// stageTree stages the working tree at top as far as it can without knowing the base. Ending ctx ends the git under way.
+func stageTree(ctx context.Context, top string) (staged *stagedTree, err error) {
 	scratch, err := os.MkdirTemp("", "kantel-sync-")
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(scratch)
+	s := &stagedTree{top: top, scratch: scratch, left: map[string]skipped{}}
+	defer func() {
+		if err != nil {
+			s.discard()
+		}
+	}()
 	index := filepath.Join(scratch, "index")
 	gitPath := func(name string) (string, error) {
-		out, err := gitOut(top, []string{"rev-parse", "--git-path", name}, nil, nil)
+		out, err := gitOut(ctx, top, []string{"rev-parse", "--git-path", name}, nil, nil)
 		if err != nil {
 			return "", err
 		}
@@ -238,53 +254,72 @@ func buildPatch(top, base string, o patchOptions) (*localPatch, error) {
 		"GIT_LITERAL_PATHSPECS=1",
 		"GIT_OPTIONAL_LOCKS=0",
 	}
-	git := func(input *string, args ...string) ([]byte, error) { return gitOut(top, args, env, input) }
-	if info, err := os.Stat(own); err != nil {
-		if _, err := git(nil, "read-tree", base); err != nil { // A repository with no index yet.
-			return nil, err
-		}
-	} else {
-		// A copy keeps the index's file stats, so add -u reads only the files that changed. It keeps the index's time
-		// too, or a file changed in the second the index was written, at the same size, would look unchanged: git tells
-		// those "racily clean" entries by comparing them with the index file's own time.
-		if err := copyFile(own, index); err != nil {
-			return nil, err
-		}
-		if err := os.Chtimes(index, info.ModTime(), info.ModTime()); err != nil {
-			return nil, err
-		}
-	}
-	if _, err := git(nil, "add", "-u"); err != nil {
-		return nil, err
-	}
-	left := map[string]skipped{}
-	var fresh []string
-	out, err := git(nil, "ls-files", "-z", "--others", "--exclude-standard")
+	s.git = func(input *string, args ...string) ([]byte, error) { return gitOut(ctx, top, args, env, input) }
+	info, err := os.Stat(own)
 	if err != nil {
+		return s, nil // A repository with no index yet.
+	}
+	// A copy keeps the index's file stats, so add -u reads only the files that changed. It keeps the index's time
+	// too, or a file changed in the second the index was written, at the same size, would look unchanged: git tells
+	// those "racily clean" entries by comparing them with the index file's own time.
+	if err := copyFile(own, index); err != nil {
 		return nil, err
+	}
+	if err := os.Chtimes(index, info.ModTime(), info.ModTime()); err != nil {
+		return nil, err
+	}
+	return s, s.stage()
+}
+
+// discard takes away what it was staged in.
+func (s *stagedTree) discard() { _ = os.RemoveAll(s.scratch) }
+
+// stage puts the working tree into the index it has, and names the tree that makes.
+func (s *stagedTree) stage() error {
+	if _, err := s.git(nil, "add", "-u"); err != nil {
+		return err
+	}
+	out, err := s.git(nil, "ls-files", "-z", "--others", "--exclude-standard")
+	if err != nil {
+		return err
 	}
 	for _, p := range nul(out) {
 		// A repository inside the tree is listed as its directory: git would add it as a link to a commit.
 		if strings.HasSuffix(p, "/") {
-			left[p] = skipped{Path: strings.TrimSuffix(p, "/"), Why: "a git repository of its own"}
+			s.left[p] = skipped{Path: strings.TrimSuffix(p, "/"), Why: "a git repository of its own"}
 		} else {
-			fresh = append(fresh, p)
+			s.fresh = append(s.fresh, p)
 		}
 	}
-	if len(fresh) > 0 {
-		input := strings.Join(fresh, "\x00") + "\x00"
-		if _, err := git(&input, "add", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+	if len(s.fresh) > 0 {
+		input := strings.Join(s.fresh, "\x00") + "\x00"
+		if _, err := s.git(&input, "add", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+			return err
+		}
+	}
+	s.tree, err = s.writeTree()
+	return err
+}
+
+func (s *stagedTree) writeTree() (string, error) {
+	out, err := s.git(nil, "write-tree")
+	return strings.TrimSpace(string(out)), err
+}
+
+// patchFrom is the patch from base to the tree. With DefaultExcludes, the files push leaves out stay at the base's version:
+// credentials, and untracked agents' sign-ins, .npmrc and .env files, classified under Contexts as push does. Files in Keep
+// stay at the base's version whatever the excludes.
+func (s *stagedTree) patchFrom(base string, o patchOptions) (*localPatch, error) {
+	top, git, left := s.top, s.git, s.left
+	if s.tree == "" {
+		if _, err := git(nil, "read-tree", base); err != nil {
+			return nil, err
+		}
+		if err := s.stage(); err != nil {
 			return nil, err
 		}
 	}
-	writeTree := func() (string, error) {
-		out, err := git(nil, "write-tree")
-		return strings.TrimSpace(string(out)), err
-	}
-	tree, err := writeTree()
-	if err != nil {
-		return nil, err
-	}
+	tree, fresh := s.tree, s.fresh
 	changedIn := func(to string) ([]string, error) {
 		out, err := git(nil, "diff-tree", "-r", "--no-renames", "-z", "--name-only", base, to)
 		return nul(out), err
@@ -345,7 +380,7 @@ func buildPatch(top, base string, o patchOptions) (*localPatch, error) {
 		if _, err := git(&input, "reset", "-q", base, "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
 			return nil, err
 		}
-		if tree, err = writeTree(); err != nil {
+		if tree, err = s.writeTree(); err != nil {
 			return nil, err
 		}
 		if changed, err = changedIn(tree); err != nil {
@@ -361,6 +396,42 @@ func buildPatch(top, base string, o patchOptions) (*localPatch, error) {
 		}
 	}
 	return &localPatch{Base: base, Tree: tree, Patch: patch, Files: len(changed), Skipped: sortSkipped(left)}, nil
+}
+
+// staging is a stageTree under way beside the calls that say what its base is.
+type staging struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	tree   *stagedTree
+	err    error
+}
+
+func startStaging(ctx context.Context, top string) *staging {
+	ctx, cancel := context.WithCancel(ctx)
+	s := &staging{cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(s.done)
+		s.tree, s.err = stageTree(ctx, top)
+	}()
+	return s
+}
+
+// patchFrom waits for the tree to be staged, and is its patch from base.
+func (s *staging) patchFrom(base string, o patchOptions) (*localPatch, error) {
+	<-s.done
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.tree.patchFrom(base, o)
+}
+
+// end ends what is under way, and takes away what was staged once nothing writes there.
+func (s *staging) end() {
+	s.cancel()
+	<-s.done
+	if s.tree != nil {
+		s.tree.discard()
+	}
 }
 
 func copyFile(from, to string) error {
@@ -550,8 +621,8 @@ type synced struct {
 	SentBytes  int       `json:"sentBytes"`
 	Skipped    []skipped `json:"skipped"`
 	Timings    struct {
-		// ProbeMs is looking at the sandbox and its snapshot; PatchMs making the patch here; ApplyMs the reset,
-		// clean, apply and tree check in the sandbox.
+		// ProbeMs is looking at the sandbox and its snapshot, while the working tree is staged here; PatchMs what making
+		// the patch took after that; ApplyMs the reset, clean, apply and tree check in the sandbox.
 		ProbeMs  int64 `json:"probeMs"`
 		PatchMs  int64 `json:"patchMs"`
 		UploadMs int64 `json:"uploadMs"`
@@ -579,6 +650,10 @@ type syncOptions struct {
 func syncGit(ctx context.Context, client *api.Client, sandboxID string, o syncOptions) (*synced, error) {
 	started := time.Now()
 	ms := func(d time.Duration) int64 { return int64(math.Round(float64(d) / float64(time.Millisecond))) }
+	// Meanwhile the working tree is staged here, which takes a large repository longer than either call and needs no answer
+	// of theirs. What they answer is still looked at first, so a sandbox that can't be synced to is what is said.
+	local := startStaging(ctx, o.Top)
+	defer local.end()
 	// Check the sandbox before probing its checkout: running a command in an isolate with autoUpgrade could upgrade it
 	// before sync refuses.
 	sandbox, err := client.GetSandbox(ctx, sandboxID)
@@ -638,18 +713,19 @@ func syncGit(ctx context.Context, client *api.Client, sandboxID string, o syncOp
 	if err != nil {
 		return nil, err
 	}
-	local, err := buildPatch(o.Top, base, patchOptions{DefaultExcludes: o.DefaultExcludes, Keep: o.Keep, Contexts: o.Contexts})
+	patch, err := local.patchFrom(base, patchOptions{DefaultExcludes: o.DefaultExcludes, Keep: o.Keep, Contexts: o.Contexts})
 	if err != nil {
 		return nil, err
 	}
+	local.end()
 	patched := time.Now()
 	prefix := "/tmp/.kantel-sync-" + randomID()
 	parts := prefix + "-*"
 	var gz []byte
-	if len(local.Patch) > 0 {
+	if len(patch.Patch) > 0 {
 		var b bytes.Buffer
 		w, _ := gzip.NewWriterLevel(&b, 6)
-		_, _ = w.Write(local.Patch)
+		_, _ = w.Write(patch.Patch)
 		_ = w.Close()
 		gz = b.Bytes()
 	}
@@ -671,7 +747,7 @@ func syncGit(ctx context.Context, client *api.Client, sandboxID string, o syncOp
 			return remoteResult{}, err
 		}
 		// Cancelling the request wouldn't stop the command: once begun it is waited for.
-		return remoteRun(context.WithoutCancel(ctx), client, sandboxID, applyScript(co.Top, base, local.Tree, globbed, inline), stdin, applyTimeoutMs)
+		return remoteRun(context.WithoutCancel(ctx), client, sandboxID, applyScript(co.Top, base, patch.Tree, globbed, inline), stdin, applyTimeoutMs)
 	}()
 	if err != nil {
 		if len(gz) > 0 && !inline {
@@ -703,7 +779,7 @@ func syncGit(ctx context.Context, client *api.Client, sandboxID string, o syncOp
 		if m := regexp.MustCompile(`tree=([0-9a-f]+)`).FindStringSubmatch(result.Stdout); m != nil {
 			theirs = m[1]
 		}
-		return nil, cli.Fail(fmt.Sprintf("after the patch %s has tree %s, not this working tree's %s%s", where, short(theirs), short(local.Tree), why))
+		return nil, cli.Fail(fmt.Sprintf("after the patch %s has tree %s, not this working tree's %s%s", where, short(theirs), short(patch.Tree), why))
 	case exitWorktree:
 		return nil, cli.Fail(fmt.Sprintf("after the patch the files in %s don't match its index%s", where, why))
 	default:
@@ -713,8 +789,8 @@ func syncGit(ctx context.Context, client *api.Client, sandboxID string, o syncOp
 		return nil, cli.Fail(fmt.Sprintf("a command in %s failed%s", sandboxID, why))
 	}
 	s := &synced{
-		SandboxID: sandboxID, Path: co.Top, Base: base, BaseSource: chosen.Source, Tree: local.Tree, Files: local.Files,
-		PatchBytes: len(local.Patch), SentBytes: len(gz), Skipped: local.Skipped,
+		SandboxID: sandboxID, Path: co.Top, Base: base, BaseSource: chosen.Source, Tree: patch.Tree, Files: patch.Files,
+		PatchBytes: len(patch.Patch), SentBytes: len(gz), Skipped: patch.Skipped,
 	}
 	s.Timings.ProbeMs = ms(probed.Sub(started))
 	s.Timings.PatchMs = ms(patched.Sub(probed))

@@ -235,6 +235,7 @@ export function TextField({
 export function TextAreaField({
 	label,
 	hint,
+	hintAction,
 	error,
 	layout,
 	hideLabel,
@@ -245,11 +246,16 @@ export function TextAreaField({
 	rows = 4,
 	compact = false,
 	...rest
-}: ComponentProps<"textarea"> & Omit<FieldProps, "width"> & { compact?: boolean }) {
+}: ComponentProps<"textarea"> &
+	Omit<FieldProps, "width"> & {
+		compact?: boolean;
+		/** A button beside the hint, such as one that undoes what the hint is about. */
+		hintAction?: ReactNode;
+	}) {
 	const generatedId = useId();
 	const id = suppliedId ?? generatedId;
 	return (
-		<FormField id={id} label={label} htmlFor={id} {...{ hint, error, layout, hideLabel, extra, className }}>
+		<FormField id={id} label={label} htmlFor={id} {...{ hint, hintAction, error, layout, hideLabel, extra, className }}>
 			<textarea
 				id={id}
 				rows={rows}

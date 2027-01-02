@@ -1,4 +1,4 @@
-// The device sign-in page (compute console, experimental): where a person approves `kantel login` from a terminal.
+// The device sign-in page (compute console): where a person approves `kantel login` from a terminal.
 // The command line shows a code and opens `/device?code=…`; the page shows what is asking to sign in and what it will
 // get, and Approve makes it, which the terminal collects on its next poll. A sign-in that asks for a personal token
 // gets one acting as the person in all their accounts, or only the one the account switcher has open; any member may

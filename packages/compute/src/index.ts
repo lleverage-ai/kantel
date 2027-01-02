@@ -41,7 +41,8 @@ export {
 export { createGatewayApi, type DeploymentSettings, type GatewaySettings } from "./gateway-api.ts";
 export * from "./git-signing.ts";
 export { EVACUATION_LEASE_MS } from "./hosts/evacuations.ts";
-export { DEFAULT_HOST_JOIN_COMMAND, HOST_NOT_REVOCABLE, publicOrigin } from "./hosts/host-admin.ts";
+export { DEFAULT_HOST_JOIN_COMMAND, publicOrigin } from "./hosts/host-joining.ts";
+export { HOST_NOT_REVOCABLE } from "./hosts/host-revocation.ts";
 export {
 	HOST_LOST_AFTER_SETTING,
 	HOST_LOST_REASON,
