@@ -129,11 +129,9 @@ func (m *Manager) snapshotsOf(sandboxID string) []snapshotMeta {
 	entries, _ := os.ReadDir(filepath.Join(m.cfg.Root, "snapshots"))
 	var out []snapshotMeta
 	for _, e := range entries {
-		if !ownEntry(e) {
-			continue
-		}
 		snap, err := m.readSnapshot(e.Name())
-		if err == nil && (sandboxID == "" || snap.SandboxID == sandboxID) {
+		// Under its own name alone: a link to it by another is the same one again.
+		if err == nil && snap.ID == e.Name() && (sandboxID == "" || snap.SandboxID == sandboxID) {
 			out = append(out, snap)
 		}
 	}

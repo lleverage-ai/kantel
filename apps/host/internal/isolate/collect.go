@@ -201,11 +201,18 @@ func (m *Manager) manifestsByAccount() (map[string][]string, error) {
 			return nil, err
 		}
 		for _, d := range dirs {
-			if !d.IsDir() {
-				continue
-			}
 			began := time.Now()
 			dir := filepath.Join(m.cfg.Root, kind, d.Name())
+			// One an operator keeps elsewhere, with a link here by its ID, names files as any other does, and where that leads
+			// nowhere (a disk that isn't mounted) what it names isn't known.
+			if !isDir(dir) {
+				if d.Type()&fs.ModeSymlink != 0 && validID(d.Name()) {
+					if _, err := os.Stat(dir); err != nil {
+						return nil, err
+					}
+				}
+				continue
+			}
 			account := unknownAccount
 			var record struct {
 				Owner *string `json:"owner"`

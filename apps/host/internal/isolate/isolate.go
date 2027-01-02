@@ -170,10 +170,10 @@ func New(cfg Config) (*Manager, error) {
 		return nil, err
 	}
 	for _, e := range sbs {
-		if !ownEntry(e) {
+		dir := filepath.Join(root, "sandboxes", e.Name())
+		if !isDir(dir) {
 			continue
 		}
-		dir := filepath.Join(root, "sandboxes", e.Name())
 		rec, err := readRecord(dir)
 		if err != nil {
 			m.log.Warn("a record that can't be read; leaving its directory for an operator", "dir", dir, "error", err)
@@ -201,9 +201,16 @@ func (m *Manager) making() (string, error) {
 }
 
 // ownEntry is whether e is a directory the host made: a symlink, a non-directory, or a name no valid ID has isn't the
-// host's to load, list or remove (matching microvm's startup ownership check).
+// host's to remove (matching microvm's startup ownership check). A sandbox or snapshot an operator keeps elsewhere, with a
+// link here by its ID, is the host's all the same to load, list and keep the files of.
 func ownEntry(e os.DirEntry) bool {
 	return e.IsDir() && validID(e.Name())
+}
+
+// isDir is whether path is a directory, or a link to one.
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 // removeUnrecorded deletes the sandboxes and snapshots with no record, before any is made: an earlier run ended as it
