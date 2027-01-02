@@ -174,6 +174,47 @@ func TestAFrozenIsolateListsAsAnyOther(t *testing.T) {
 	}
 }
 
+// A write only where nothing is leaves a file or a link that is there, saying so, and refuses a directory as any write
+// does. Of several at once one is made: whether one is there is decided as the manifest changes.
+func TestAWriteOnlyWhereNothingIs(t *testing.T) {
+	m, _ := upgradeManager(t, proto.StateRunning, map[string]string{"f": "theirs", "d/x": "x"}, nil, map[string]string{"l": "nowhere"})
+	s := m.sandboxes["iso_1"]
+	write := func(path string) error {
+		return m.WriteFile(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: path, IfAbsent: true}, []byte("ours"))
+	}
+	before, err := s.manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		"/workspace/f": proto.ErrExists, "/workspace/l": proto.ErrExists,
+		"/workspace/d": proto.ErrConflict, "/workspace/f/y": proto.ErrConflict,
+	} {
+		if err := write(path); codeOf(err) != want {
+			t.Errorf("%s: %v, want %s", path, err, want)
+		}
+	}
+	if after, err := readManifest(filepath.Join(s.dir, "manifest.json")); err != nil || !reflect.DeepEqual(before, after) {
+		t.Errorf("what was there changed: %v, %v", after, err)
+	}
+	errs := make(chan error, 8)
+	for range cap(errs) {
+		go func() { errs <- write("/workspace/new") }()
+	}
+	made := 0
+	for range cap(errs) {
+		switch err := <-errs; {
+		case err == nil:
+			made++
+		case codeOf(err) != proto.ErrExists:
+			t.Error(err)
+		}
+	}
+	if made != 1 {
+		t.Errorf("%d were made", made)
+	}
+}
+
 // A path is one thing. A write where a directory is, or under a file or a link, is refused and changes nothing, as the
 // isolate's shell refuses a file over a directory; else the file there, or what is under it, is out of every listing.
 func TestAWriteThatWouldMakeAPathTwoThingsIsRefused(t *testing.T) {

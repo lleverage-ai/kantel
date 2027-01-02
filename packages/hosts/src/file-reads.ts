@@ -1,5 +1,5 @@
 /** A sandbox's file as a stream, over a file stream of its host's (`sandbox.files.open`). */
-import type { FileStream } from "@kantel/compute";
+import { type FileStream, fileThere } from "@kantel/compute";
 import { type ErrorCode, KantelError } from "@kantel/contracts";
 import { HOST_DISCONNECTED } from "./hub-connections.ts";
 import type { FileStreamHandle, PortSink } from "./hub-streams.ts";
@@ -34,6 +34,7 @@ export function fileStreamEnd(reason: string): { readonly size: number } | Kante
 	const ok = /^ok (\d+)$/.exec(reason);
 	if (ok?.[1] !== undefined) return { size: Number(ok[1]) };
 	const failed = /^error ([^:\s]+): ?([\s\S]*)$/.exec(reason);
+	if (failed?.[1] === "exists") return fileThere(failed[2] || "There is already a file there");
 	if (failed?.[1] !== undefined) {
 		const code = ERROR_CODES.has(failed[1]) ? (failed[1] as ErrorCode) : "unavailable";
 		return new KantelError(code, failed[2] || "The sandbox's host couldn't stream the file");

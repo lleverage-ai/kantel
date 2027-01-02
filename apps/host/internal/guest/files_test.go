@@ -93,8 +93,8 @@ func TestReadFileRangesSayWhatTheyReadOf(t *testing.T) {
 	}
 	other := bytes.Repeat([]byte("x"), len(content))
 	for what, change := range map[string]func() error{
-		"replaced by one of its size": func() error { return client.WriteFile(ctx, path, other, 0o640) },
-		"replaced by a shorter one":   func() error { return client.WriteFile(ctx, path, other[:2500], 0o640) },
+		"replaced by one of its size": func() error { return client.WriteFile(ctx, path, other, 0o640, false) },
+		"replaced by a shorter one":   func() error { return client.WriteFile(ctx, path, other[:2500], 0o640, false) },
 		"written to in place": func() error {
 			// Past the clock's step, which two writes at once may share.
 			time.Sleep(20 * time.Millisecond)
@@ -160,7 +160,7 @@ func TestFileStreamsRoundTrip(t *testing.T) {
 		}
 		pw.Close()
 	}()
-	n, err := client.WriteFileStream(ctx, path, pr, 0o640)
+	n, err := client.WriteFileStream(ctx, path, pr, 0o640, false)
 	if err != nil || n != int64(len(content)) {
 		t.Fatalf("write: %d bytes, %v", n, err)
 	}
@@ -196,7 +196,7 @@ func TestAnAbortedFileStreamLeavesTheFile(t *testing.T) {
 		_, _ = pw.Write(bytes.Repeat([]byte("x"), 1<<20))
 		pw.CloseWithError(errors.New("the sender went away"))
 	}()
-	if _, err := client.WriteFileStream(context.Background(), path, pr, 0); err == nil {
+	if _, err := client.WriteFileStream(context.Background(), path, pr, 0, false); err == nil {
 		t.Fatal("an aborted write succeeded")
 	}
 	got, err := os.ReadFile(path)
@@ -223,7 +223,7 @@ func TestWriteFileMakesItsDirectories(t *testing.T) {
 	root := t.TempDir()
 	client := clientFor(t, (&Server{}).Handler())
 	path := filepath.Join(root, "repo", "apps", "app", "x.txt")
-	if err := client.WriteFile(context.Background(), path, []byte("x"), 0o644); err != nil {
+	if err := client.WriteFile(context.Background(), path, []byte("x"), 0o644, false); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(path)
@@ -264,5 +264,114 @@ func TestDeleteFileReportsMissingAsNotFound(t *testing.T) {
 	}
 	if _, err := os.Stat(present); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("still there: %v", err)
+	}
+}
+
+// A write only where nothing is leaves whatever is there, a link that leads nowhere and one to a file too, and says
+// whether it is something a write would replace. Its own file beside it goes, and no directory is made for it.
+func TestANewFileReplacesNothing(t *testing.T) {
+	client := clientFor(t, (&Server{}).Handler())
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+	for _, err := range []error{
+		os.WriteFile(at("file"), []byte("theirs"), 0o644),
+		os.Symlink(at("nowhere"), at("dangling")),
+		os.Symlink(at("file"), at("link")),
+		os.Mkdir(at("folder"), 0o755),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Past what a server reads of a body it refuses, so the refusal has to come while it is sent.
+	large := bytes.Repeat([]byte("ours"), 1<<20)
+	writes := map[string]func(path string) error{
+		"small": func(path string) error { return client.WriteFile(t.Context(), path, []byte("ours"), 0, true) },
+		"large": func(path string) error { return client.WriteFile(t.Context(), path, large, 0, true) },
+		"streamed": func(path string) error {
+			_, err := client.WriteFileStream(t.Context(), path, bytes.NewReader(large), 0, true)
+			return err
+		},
+	}
+	for how, write := range writes {
+		for name, refused := range map[string]func(error) bool{
+			"file": IsThere, "dangling": IsThere, "link": IsThere, "folder": IsConflict,
+		} {
+			if err := write(at(name)); !refused(err) {
+				t.Errorf("%s, over a %s: %v", how, name, err)
+			}
+		}
+		if err := write(at("new-" + how + "/file")); err != nil {
+			t.Errorf("%s, where nothing is: %v", how, err)
+		}
+	}
+	if got, err := os.ReadFile(at("file")); err != nil || string(got) != "theirs" {
+		t.Errorf("the file there: %q, %v", got, err)
+	}
+	if to, err := os.Readlink(at("dangling")); err != nil || to != at("nowhere") {
+		t.Errorf("the link there: %q, %v", to, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 4+len(writes) {
+		t.Errorf("left beside them: %v, %v", entries, err)
+	}
+}
+
+// A file made while another is on its way there is kept: whether one is there is decided as the file is put in place.
+func TestANewFileKeepsOneMadeMeanwhile(t *testing.T) {
+	client := clientFor(t, (&Server{}).Handler())
+	dir := t.TempDir()
+	path := filepath.Join(dir, "up.bin")
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.WriteFileStream(context.Background(), path, pr, 0, true)
+		done <- err
+	}()
+	if _, err := pw.Write([]byte("ours")); err != nil {
+		t.Fatal(err)
+	}
+	for begun := false; !begun; time.Sleep(time.Millisecond) {
+		staged, err := filepath.Glob(filepath.Join(dir, ".up.bin.kantel-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		begun = len(staged) == 1
+	}
+	if err := os.WriteFile(path, []byte("theirs"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = pw.Close()
+	if err := <-done; !IsThere(err) {
+		t.Fatalf("the upload: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "theirs" {
+		t.Fatalf("the file there: %q, %v", got, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("left beside it: %v", entries)
+	}
+}
+
+// Of writes at once of one new file, one is made, and the rest are told it is there.
+func TestOneOfSeveralNewFilesIsMade(t *testing.T) {
+	client := clientFor(t, (&Server{}).Handler())
+	path := filepath.Join(t.TempDir(), "one")
+	const writers = 16
+	errs := make(chan error, writers)
+	for i := range writers {
+		go func() { errs <- client.WriteFile(context.Background(), path, []byte(strconv.Itoa(i)), 0, true) }()
+	}
+	made := 0
+	for range writers {
+		switch err := <-errs; {
+		case err == nil:
+			made++
+		case !IsThere(err):
+			t.Error(err)
+		}
+	}
+	if made != 1 {
+		t.Fatalf("%d were made", made)
 	}
 }

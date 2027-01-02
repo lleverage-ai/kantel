@@ -37,6 +37,35 @@ describe("sandboxes", () => {
 		expect((await failure(tom.readFile(sandbox.id, { path: "notes/todo.md" }))).code).toBe("not_found");
 	});
 
+	it("writes a file only where nothing is when asked to, one of several at once, and says what it found", async () => {
+		const { tom } = setup();
+		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
+		await tom.runCommand(sandbox.id, { command: "mkdir folder; echo theirs > file; ln -s /nowhere link" });
+		const put = (path: string, content = "ours") => tom.writeFile(sandbox.id, { path, content, ifAbsent: true });
+		for (const path of ["file", "link"]) {
+			expect(await failure(put(path))).toMatchObject({ code: "conflict", reason: "file_exists" });
+		}
+		const folder = await failure(put("folder"));
+		expect(folder).toMatchObject({ code: "conflict", message: "/home/user/folder is a directory" });
+		expect(folder.reason).toBeUndefined();
+		expect((await tom.readFile(sandbox.id, { path: "file" })).content).toBe("theirs\n");
+		const entries = (await tom.listFiles(sandbox.id)).items.map(({ name, kind }) => `${name} ${kind}`);
+		expect(entries).toEqual(["file file", "folder directory", "link symlink"]);
+
+		const writes = ["1", "2", "3"].map((content) =>
+			put("new/one", content).then(
+				() => content,
+				() => undefined,
+			),
+		);
+		const made = (await Promise.all(writes)).filter((content) => content !== undefined);
+		expect(made).toHaveLength(1);
+		expect((await tom.readFile(sandbox.id, { path: "new/one" })).content).toBe(made[0]);
+		// Without it, as ever.
+		await tom.writeFile(sandbox.id, { path: "file", content: "ours" });
+		expect((await tom.readFile(sandbox.id, { path: "file" })).content).toBe("ours");
+	});
+
 	it("forks, saves a named snapshot, creates from it and deletes for good", async () => {
 		const { tom } = setup();
 		const source = await tom.createSandbox({ name: "source", wait: true });

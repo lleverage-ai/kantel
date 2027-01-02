@@ -58,6 +58,12 @@ const NEEDS: readonly Need[] = [
 	{ what: "a bucket", method: "sandbox.start", params: mount("bucket"), feature: HOST_FEATURES.mountsBucket },
 	{ what: "a manifest", method: "sandbox.start", params: mount("manifest"), feature: HOST_FEATURES.mountsManifest },
 	{ what: "a refresh", method: "sandbox.mounts.refresh", params: { sync: true }, feature: HOST_FEATURES.mountsSync },
+	{
+		what: "a file for where there is none",
+		method: "sandbox.files.write",
+		params: { path: "/a", data: "YQ==", ifAbsent: true },
+		feature: HOST_FEATURES.fileIfAbsent,
+	},
 ];
 
 const ALL = Object.values(HOST_FEATURES);

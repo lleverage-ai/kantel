@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import type { SandboxBackend, SandboxSpec } from "../src/backend.ts";
 import { createMemoryBundleStore } from "../src/bundles.ts";
-import { boundFileUrlId } from "../src/file-urls.ts";
+import { boundFileUrlId, fileUrlId } from "../src/file-urls.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import type { BundleBlobStore } from "../src/mounts/mounts.ts";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
@@ -975,6 +975,30 @@ describe("signed file URLs", () => {
 		expect(await stopped.json()).toMatchObject({
 			error: { code: "conflict", details: { code: "sandbox_stopped", sandboxId: sandbox.id, state: "stopped" } },
 		});
+	});
+
+	it("replace nothing where an upload's was asked for so, and are unknown to a gateway that would", async () => {
+		const { tom, fetchApi, store } = setup({ mounts: false });
+		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
+		const upload = await tom.createUploadUrl(sandbox.id, { path: "a.txt", ifAbsent: true });
+		expect(upload.ifAbsent).toBe(true);
+		const put = await fetchApi(upload.url, { method: "PUT", body: "first" });
+		expect(await put.json()).toEqual({ path: "/home/user/a.txt", size: 5, ifAbsent: true });
+		const again = await fetchApi(upload.url, { method: "PUT", body: "second" });
+		expect(again.status).toBe(409);
+		expect(await again.json()).toMatchObject({ error: { code: "conflict", details: { reason: "file_exists" } } });
+		expect((await tom.readFile(sandbox.id, { path: "a.txt" })).content).toBe("first");
+
+		// One from before looks a token up by either of these, and would leave out what it doesn't know of the record.
+		const token = new URL(upload.url).pathname.split("/").pop() ?? "";
+		expect(await store.fileUrls.get(await sha256Hex(token))).toBeUndefined();
+		expect(await store.fileUrls.get(await boundFileUrlId(token))).toBeUndefined();
+		expect(await store.fileUrls.get(await fileUrlId(token))).toMatchObject({ ifAbsent: true });
+
+		const plain = await tom.createUploadUrl(sandbox.id, { path: "a.txt" });
+		expect(plain.ifAbsent).toBeUndefined();
+		expect((await fetchApi(plain.url, { method: "PUT", body: "third" })).status).toBe(200);
+		expect((await tom.readFile(sandbox.id, { path: "a.txt" })).content).toBe("third");
 	});
 
 	it("give an upload the mode its URL was asked for with, and say so", async () => {

@@ -2,6 +2,7 @@
  * Hosts' errors as Kantel's, and what is known of a call that failed beyond its code: whether its host answered it, was
  * there at all, or let go of the sandbox's memory.
  */
+import { fileThere } from "@kantel/compute";
 import { KantelError, placementError } from "@kantel/contracts";
 import { HostCallError } from "./host-call-error.ts";
 
@@ -90,6 +91,7 @@ export function kantelErrorFromHost(error: unknown): unknown {
 }
 
 function kantelCodeError(error: HostCallError): KantelError {
+	if (error.code === "exists") return fileThere(error.message);
 	const code =
 		error.code === "not_found" || error.code === "invalid" || error.code === "conflict"
 			? error.code

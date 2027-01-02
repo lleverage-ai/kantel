@@ -1238,6 +1238,8 @@ export interface FileUrl {
 	readonly path: string;
 	/** The `mode` an upload was asked for with, such as `0755`. Absent from a Kantel from before it took one, whose upload would be `0644`. */
 	readonly mode?: string;
+	/** True where an upload was asked for with `ifAbsent`. Absent from a Kantel from before it took that, whose upload would replace what is there. */
+	readonly ifAbsent?: boolean;
 	/** Epoch milliseconds, UTC. */
 	readonly expiresAt: number;
 }
@@ -3714,6 +3716,8 @@ export interface UploadUrlBody {
 	readonly ttlSeconds?: number;
 	/** The file's octal permissions, such as `0755` (default `0644`); not `0000`. */
 	readonly mode?: string;
+	/** The upload writes only where nothing is, as a file write's `ifAbsent` does: one that finds something there is `conflict`, asked as it begins and again as the file is put in place. `not_supported` where the sandbox's host or image is too old. The answer says it was heeded. */
+	readonly ifAbsent?: boolean;
 }
 
 export interface UsageQuery {
@@ -3825,6 +3829,8 @@ export interface WriteFileBody {
 	readonly encoding?: FileEncoding;
 	/** Octal permissions, such as `0755`. */
 	readonly mode?: string;
+	/** Write only where nothing is, decided in one step as the file is put in place. What is there stays, and the call is `conflict`: with `details.reason` `file_exists` for a file or a symbolic link (wherever it leads), and without it for a directory. `not_supported`, with nothing written, where the sandbox's host or image is too old. A Kantel from before this field ignores it, and replaces what is there. */
+	readonly ifAbsent?: boolean;
 }
 
 export interface WriteFilePartQuery {
@@ -3924,7 +3930,10 @@ export class KantelApiError extends Error {
 	readonly status: number;
 	readonly code: string;
 	readonly details?: { readonly [key: string]: unknown };
-	/** Why a sandbox couldn't be placed, a `PlacementReason` such as `no_host_for_type`; absent for other errors. */
+	/**
+	 * Why, where a program may want to know: a sandbox that couldn't be placed has a `PlacementReason` such as
+	 * `no_host_for_type`, and a write with `ifAbsent` that found a file there `file_exists`. Absent for most errors.
+	 */
 	readonly reason?: string;
 	constructor(status: number, code: string, message: string, details?: { readonly [key: string]: unknown }) {
 		super(message);
@@ -4348,7 +4357,7 @@ export interface KantelClient {
 	killCommand(sandboxId: string, commandId: string, options?: CallOptions): Promise<Command>;
 	/** Read a file. A file of up to 1 MiB, as UTF-8 text unless `encoding` asks for base64. A larger file is read in parts of up to 1 MiB with `offset` and `length`; `size` in the answer is the whole file's. Use base64 for a part of a binary file, or of a text file cut mid-character. A key needs `files`. `GET /sandboxes/{sandboxId}/files` */
 	readFile(sandboxId: string, query: ReadFileQuery, options?: CallOptions): Promise<FileContent>;
-	/** Write a file. Writes a file, making its directories, replacing what was there. A key needs `files`. `PUT /sandboxes/{sandboxId}/files` */
+	/** Write a file. Writes a file, making its directories, replacing what was there unless `ifAbsent` says not to. A key needs `files`. `PUT /sandboxes/{sandboxId}/files` */
 	writeFile(sandboxId: string, body: WriteFileBody, options?: CallOptions): Promise<FileEntry>;
 	/** Delete a file. Deletes a file, or a directory and everything in it. A key needs `files`. `DELETE /sandboxes/{sandboxId}/files` */
 	deleteFile(sandboxId: string, query: FilePathQuery, options?: CallOptions): Promise<void>;
@@ -4360,7 +4369,7 @@ export interface KantelClient {
 	completeFileParts(sandboxId: string, body: CompleteFilePartsBody, options?: CallOptions): Promise<FileEntry>;
 	/** Abort a file written in parts. Discards an upload's parts. What is at `path` is untouched. An upload that isn't known is fine too. A key needs `files`. `DELETE /sandboxes/{sandboxId}/files/parts` */
 	abortFileParts(sandboxId: string, query: FilePartsQuery, options?: CallOptions): Promise<void>;
-	/** Get an upload URL for a file. A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request body, of any size, with no `Authorization` header; the answer is `{ path, size }`, with the `mode` it was given if you asked for one. Missing directories are made, and a file already there is replaced only once the upload is complete. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret. A proxy in front of Kantel may take less in one request than your file: send it in parts (`writeFilePart`) then. microVMs only: `not_supported` for an isolate, a stand-in sandbox, and one whose host is too old to stream files. A key needs `files`. `POST /sandboxes/{sandboxId}/files/upload-url` */
+	/** Get an upload URL for a file. A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request body, of any size, with no `Authorization` header; the answer is `{ path, size }`, with the `mode` it was given if you asked for one. Missing directories are made, and a file already there is replaced only once the upload is complete, or with `ifAbsent` not at all. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret. A proxy in front of Kantel may take less in one request than your file: send it in parts (`writeFilePart`) then. microVMs only: `not_supported` for an isolate, a stand-in sandbox, and one whose host is too old to stream files. A key needs `files`. `POST /sandboxes/{sandboxId}/files/upload-url` */
 	createUploadUrl(sandboxId: string, body: UploadUrlBody, options?: CallOptions): Promise<FileUrl>;
 	/** Get a download URL for a file. A short-lived URL on the API, streamed straight from the sandbox's host: `GET` it, with no `Authorization` header, for the file's bytes as they are when it is fetched, whatever its size (`HEAD` for its size alone). The URL is bound to this sandbox and path, and expires after `ttlSeconds`. The sandbox must be running when the URL is used. Treat it as a secret. microVMs only: `not_supported` for an isolate, a stand-in sandbox, and one whose host is too old to stream files. A key needs `files`. `POST /sandboxes/{sandboxId}/files/download-url` */
 	createDownloadUrl(sandboxId: string, body: FileUrlBody, options?: CallOptions): Promise<FileUrl>;

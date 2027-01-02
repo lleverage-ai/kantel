@@ -244,7 +244,8 @@ export function createGuestCalls(options: GuestCallsOptions): GuestCalls {
 				body.encoding === "base64" && (body.content.length & 3) === 0 && !/[\t\n\f\r ]/.test(body.content)
 					? { base64: body.content }
 					: undefined;
-			return fileEntry(await backend.writeFile(sandbox.id, path, bytes, mode, passthrough));
+			const how = body.ifAbsent === true ? { ...passthrough, ifAbsent: true } : passthrough;
+			return fileEntry(await backend.writeFile(sandbox.id, path, bytes, mode, how));
 		},
 
 		writeFilePart: async (principal, { params, query }, request) => {

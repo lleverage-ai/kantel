@@ -1878,7 +1878,7 @@ func (c *Client) ReadFile(ctx context.Context, sandboxID string, query *ReadFile
 	return &out, nil
 }
 
-// WriteFile PUT /sandboxes/{sandboxId}/files: Write a file. Writes a file, making its directories, replacing what was there. A key needs `files`.
+// WriteFile PUT /sandboxes/{sandboxId}/files: Write a file. Writes a file, making its directories, replacing what was there unless `ifAbsent` says not to. A key needs `files`.
 func (c *Client) WriteFile(ctx context.Context, sandboxID string, body WriteFileBody, opts ...CallOption) (*FileEntry, error) {
 	var out FileEntry
 	if err := c.Do(ctx, Call{Method: "PUT", Path: fmt.Sprintf("/sandboxes/%s/files", url.PathEscape(sandboxID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {
@@ -1937,7 +1937,7 @@ func (c *Client) CompleteFileParts(ctx context.Context, sandboxID string, body C
 	return &out, nil
 }
 
-// CreateUploadURL POST /sandboxes/{sandboxId}/files/upload-url: Get an upload URL for a file. A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request body, of any size, with no `Authorization` header; the answer is `{ path, size }`, with the `mode` it was given if you asked for one. Missing directories are made, and a file already there is replaced only once the upload is complete. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret. A proxy in front of Kantel may take less in one request than your file: send it in parts (`writeFilePart`) then. microVMs only: `not_supported` for an isolate, a stand-in sandbox, and one whose host is too old to stream files. A key needs `files`.
+// CreateUploadURL POST /sandboxes/{sandboxId}/files/upload-url: Get an upload URL for a file. A short-lived URL on the API, streamed straight to the sandbox's host: `PUT` the file to it as the raw request body, of any size, with no `Authorization` header; the answer is `{ path, size }`, with the `mode` it was given if you asked for one. Missing directories are made, and a file already there is replaced only once the upload is complete, or with `ifAbsent` not at all. The URL is bound to this sandbox and path, and expires after `ttlSeconds`. A path in a read-only mount is refused (`conflict`). The sandbox must be running when the URL is used. Treat it as a secret. A proxy in front of Kantel may take less in one request than your file: send it in parts (`writeFilePart`) then. microVMs only: `not_supported` for an isolate, a stand-in sandbox, and one whose host is too old to stream files. A key needs `files`.
 func (c *Client) CreateUploadURL(ctx context.Context, sandboxID string, body UploadURLBody, opts ...CallOption) (*FileURL, error) {
 	var out FileURL
 	if err := c.Do(ctx, Call{Method: "POST", Path: fmt.Sprintf("/sandboxes/%s/files/upload-url", url.PathEscape(sandboxID)), Query: nil, Body: body, Out: &out}, opts...); err != nil {

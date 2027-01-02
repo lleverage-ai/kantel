@@ -9,8 +9,8 @@ export const streaming = (stub: SandboxBackend, given: Partial<BackendFileStream
 		return { size, body: new Response(bytes.slice()).body as ReadableStream<Uint8Array> };
 	},
 	size: async (sandboxId, path) => (await stub.readFile(sandboxId, path)).size,
-	write: async (sandboxId, path, body, mode) => {
-		const { size } = await stub.writeFile(sandboxId, path, await new Response(body).bytes(), mode);
+	write: async (sandboxId, path, body, mode, _signal, ifAbsent = false) => {
+		const { size } = await stub.writeFile(sandboxId, path, await new Response(body).bytes(), mode, { ifAbsent });
 		return { size };
 	},
 	extractArchive: async () => {

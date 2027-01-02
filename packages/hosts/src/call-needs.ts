@@ -35,6 +35,7 @@ interface Needing {
 	readonly image?: HostTemplateImage;
 	readonly copy?: unknown;
 	readonly sync?: boolean;
+	readonly ifAbsent?: boolean;
 }
 
 /** What a host must do for a call to be sent to it. */
@@ -70,6 +71,9 @@ export function needsOf(method: string, params: unknown): readonly CallNeed[] {
 	}
 	if (method === HostMethods.mountsRefresh && asked.sync === true) {
 		needs.push({ feature: HOST_FEATURES.mountsSync, lacks: "can't say when a mount's refresh is done" });
+	}
+	if (asked.ifAbsent === true) {
+		needs.push({ feature: HOST_FEATURES.fileIfAbsent, lacks: "can't write a file only where there is none" });
 	}
 	return needs;
 }

@@ -155,6 +155,30 @@ describe("a streamed body", () => {
 		await left;
 	});
 
+	it("is answered at once by a handler that lets go of it part way, to a client that still has most of it to send", async () => {
+		const server = await serve(async (request) => {
+			const reader = request.body?.getReader();
+			await reader?.read();
+			await reader?.cancel();
+			return Response.json({ refused: true }, { status: 409 });
+		}, 60_000);
+		const began = Date.now();
+		const answer = await new Promise<string>((resolve) => {
+			let received = "";
+			const socket = connect(server.port, "127.0.0.1", () => {
+				socket.write(`PUT /v1/file-urls/kfu_abc HTTP/1.1\r\nhost: x\r\ncontent-length: ${1024 ** 3}\r\n\r\n`);
+				socket.write(new Uint8Array(1024 * 1024));
+			});
+			socket.on("data", (data) => {
+				received += data.toString();
+			});
+			socket.on("error", () => undefined);
+			socket.on("close", () => resolve(received));
+		});
+		expect(answer).toMatch(/^HTTP\/1.1 409 [\s\S]*\{"refused":true\}/);
+		expect(Date.now() - began).toBeLessThan(3_000);
+	});
+
 	it("is cut off once it stops arriving for the timeout", async () => {
 		const server = await serve(counting, 500);
 		const started = Date.now();

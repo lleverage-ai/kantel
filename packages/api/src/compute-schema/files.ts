@@ -69,6 +69,15 @@ export const WriteFileBody = Type.Object(
 		content: Type.String(),
 		encoding: Type.Optional(FileEncoding),
 		mode: Type.Optional(Type.String({ description: "Octal permissions, such as `0755`." })),
+		ifAbsent: Type.Optional(
+			Type.Boolean({
+				description:
+					"Write only where nothing is, decided in one step as the file is put in place. What is there stays, and the " +
+					"call is `conflict`: with `details.reason` `file_exists` for a file or a symbolic link (wherever it leads), " +
+					"and without it for a directory. `not_supported`, with nothing written, where the sandbox's host or image is " +
+					"too old. A Kantel from before this field ignores it, and replaces what is there.",
+			}),
+		),
 	},
 	{ title: "WriteFileBody" },
 );
@@ -125,6 +134,14 @@ export const UploadUrlBody = Type.Object(
 				description: "The file's octal permissions, such as `0755` (default `0644`); not `0000`.",
 			}),
 		),
+		ifAbsent: Type.Optional(
+			Type.Boolean({
+				description:
+					"The upload writes only where nothing is, as a file write's `ifAbsent` does: one that finds something there " +
+					"is `conflict`, asked as it begins and again as the file is put in place. `not_supported` where the " +
+					"sandbox's host or image is too old. The answer says it was heeded.",
+			}),
+		),
 	},
 	{ title: "UploadUrlBody" },
 );
@@ -145,6 +162,13 @@ export const FileUrl = Type.Object(
 				description:
 					"The `mode` an upload was asked for with, such as `0755`. Absent from a Kantel from before it took one, whose " +
 					"upload would be `0644`.",
+			}),
+		),
+		ifAbsent: Type.Optional(
+			Type.Boolean({
+				description:
+					"True where an upload was asked for with `ifAbsent`. Absent from a Kantel from before it took that, whose " +
+					"upload would replace what is there.",
 			}),
 		),
 		expiresAt: Timestamp,

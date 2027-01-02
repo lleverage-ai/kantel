@@ -1072,12 +1072,31 @@ describe("a file put in a running sandbox", () => {
 				available: async () => true,
 				read: async () => Promise.reject(new Error("nothing is downloaded here")),
 				size: async () => 0,
-				write: async (sandboxId, path, body) => {
+				write: async (sandboxId, path, body, mode, _signal, ifAbsent = false) => {
 					const bytes = new Uint8Array(await new Response(body).arrayBuffer());
-					return { size: (await stub.writeFile(sandboxId, path, bytes)).size };
+					return { size: (await stub.writeFile(sandboxId, path, bytes, mode, { ifAbsent })).size };
 				},
 				extractArchive: async () => Promise.reject(new Error("nothing is extracted here")),
 			},
+		};
+	};
+	/** `backend` as one whose hosts are from before a write that leaves what is there. */
+	const older = (backend: SandboxBackend): SandboxBackend => {
+		const { fileStreams } = backend;
+		return {
+			...backend,
+			writeFile: async (id, path, content, mode, options) => {
+				if (options?.ifAbsent === true) throw new KantelError("not_supported", "upgrade kantel-host");
+				return backend.writeFile(id, path, content, mode, options);
+			},
+			...(fileStreams === undefined
+				? {}
+				: {
+						fileStreams: {
+							...fileStreams,
+							available: async (id, ifAbsent) => ifAbsent !== true && (await fileStreams.available(id)),
+						},
+					}),
 		};
 	};
 	/** `told`: an answer as the console is given it. */
@@ -1107,8 +1126,11 @@ describe("a file put in a running sandbox", () => {
 	}
 	afterEach(() => void vi.unstubAllGlobals());
 
-	it("goes whole, by a signed URL on this page's gateway where it is large, and replaces nothing unless told to", async () => {
-		const { fetchApi, put, read, sent, sdk, id } = await running(streaming());
+	it.each([
+		["a host that leaves what is there", () => streaming()],
+		["a host from before it could", () => older(streaming())],
+	])("goes whole, by a signed URL here where it is large, and replaces nothing untold, on %s", async (_, backend) => {
+		const { fetchApi, put, read, sent, sdk, id } = await running(backend());
 		const requests = uploading(fetchApi);
 		const bytes = new Uint8Array([0, 255, 128, 10]);
 		await put("home/user/new folder/small.bin", new Blob([bytes]));
@@ -1129,7 +1151,9 @@ describe("a file put in a running sandbox", () => {
 			expect((await read("home/user/large.bin")).size).toBe(again.size);
 		}
 		// A folder of that name is no file to replace.
-		await expect(put("home/user/new folder", new Blob(["x"]))).rejects.toThrow("There's a folder called new folder");
+		await expect(put("home/user/new folder", new Blob(["x"]))).rejects.toThrow(
+			/There's a folder called new folder|new folder is a directory/,
+		);
 		// Nor is a link free to take that leads nowhere, which a read of it says isn't there.
 		await sdk.runCommand(id, { command: "ln -s /nowhere /home/user/link" });
 		const link = async () =>
@@ -1139,8 +1163,36 @@ describe("a file put in a running sandbox", () => {
 		expect(await link()).toBe("symlink");
 	});
 
-	it("finds one of its name however far down a long folder it is, reading no further", async () => {
-		const { put, sdk, id, asked } = await running(createStubBackend());
+	it("lists no folder to see whether its name is taken, however many files are there", async () => {
+		const { put, read, sdk, id, asked } = await running(streaming());
+		await sdk.runCommand(id, { command: "mkdir many; for i in $(seq 1000 2200); do echo x > many/f$i; done" });
+		asked.length = 0;
+		await expect(put("home/user/many/f2200", new Blob(["y"]))).rejects.toBeInstanceOf(FileThereError);
+		await put("home/user/many/z", new Blob(["y"]));
+		expect(asked.map((url) => new URL(url, "http://here").pathname)).toEqual(
+			Array(2).fill(`/v1/sandboxes/${id}/files`),
+		);
+		expect((await read("home/user/many/f2200")).start).toBe("x\n");
+	});
+
+	it("looks first where a Kantel would answer a URL for any upload, as one from before would", async () => {
+		const { fetchApi, put, read, asked } = await running(streaming(), async (answer) => {
+			if (answer.headers.get("content-type")?.includes("json") !== true) return answer;
+			const body = await answer.json();
+			if (body !== null && typeof body === "object") delete body.ifAbsent;
+			return new Response(JSON.stringify(body), answer);
+		});
+		const requests = uploading(fetchApi);
+		const large = new Blob([new Uint8Array(1024 * 1024 + 1)]);
+		await put("home/user/a", new Blob(["theirs"]));
+		await expect(put("home/user/a", large)).rejects.toBeInstanceOf(FileThereError);
+		expect(requests).toEqual([]);
+		expect(asked.some((url) => url.includes("/files/list"))).toBe(true);
+		expect((await read("home/user/a")).start).toBe("theirs");
+	});
+
+	it("on a host from before it could say, finds one of its name however far down a long folder, reading no further", async () => {
+		const { put, sdk, id, asked } = await running(older(createStubBackend()));
 		await sdk.runCommand(id, { command: "mkdir many; for i in $(seq 1000 2200); do echo x > many/f$i; done" });
 		const lists = () => asked.splice(0).filter((url) => url.includes("/files/list")).length;
 		lists();
@@ -1154,7 +1206,7 @@ describe("a file put in a running sandbox", () => {
 
 	it("finds one of its name past another whose name isn't text, and is told with something else in its place", async () => {
 		// A file called by the byte 0x80 is listed after every ASCII name and before é, and told as U+FFFD, which is after it.
-		const { put, read, sdk, id } = await running(createStubBackend(), async (answer) =>
+		const { put, read, sdk, id } = await running(older(createStubBackend()), async (answer) =>
 			answer.headers.get("content-type")?.includes("json") === true
 				? new Response((await answer.text()).replaceAll("\u0080", "\uFFFD"), answer)
 				: answer,

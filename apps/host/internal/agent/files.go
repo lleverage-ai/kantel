@@ -67,6 +67,9 @@ func (h *Host) writeFile(ctx context.Context, p proto.FileParams) (any, error) {
 		return nil, invalid("data isn't base64")
 	}
 	if p.Fence > 0 {
+		if p.IfAbsent {
+			return nil, invalid("a write with a fence can't be for a new file alone")
+		}
 		return h.fencedWrite(ctx, t, p, data)
 	}
 	return done(t.WriteFile(ctx, p, data))

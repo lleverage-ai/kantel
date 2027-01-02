@@ -79,6 +79,9 @@ func (m *Manager) WriteFile(_ context.Context, p proto.FileParams, data []byte) 
 		if err := man.takesFile(key); err != nil {
 			return err
 		}
+		if _, there := man[key]; there && p.IfAbsent {
+			return &proto.Error{Code: proto.ErrExists, Message: "there is already a file at " + p.Path}
+		}
 		man[key] = Entry{Kind: "file", SHA: sha, Size: int64(len(data)), Mode: mode}
 		for dir := parentOf(key); dir != ""; dir = parentOf(dir) {
 			man[dir] = Entry{Kind: "dir"}

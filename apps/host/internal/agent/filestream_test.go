@@ -538,6 +538,28 @@ func TestARefusedWriteSaysWhy(t *testing.T) {
 	}
 }
 
+// existsTier refuses a write that is only for a new file, as where one is there.
+type existsTier struct{ *streamTier }
+
+func (f existsTier) WriteFileStream(ctx context.Context, p proto.FileParams, r io.Reader) (int64, error) {
+	if p.IfAbsent {
+		return 0, &proto.Error{Code: proto.ErrExists, Message: "there is already a file at " + p.Path}
+	}
+	return f.streamTier.WriteFileStream(ctx, p, r)
+}
+
+// A streamed write only where nothing is reaches the tier as one, and is refused before any of the file has come.
+func TestAStreamedWriteOnlyWhereNothingIs(t *testing.T) {
+	_, cp := connectSession(t, streamHost(t, existsTier{newStreamTier(map[string][]byte{})}))
+	cp.open("w", proto.FileOpenParams{SandboxID: "sbx_one", Stream: 4, Path: "/a", Op: proto.FileOpWrite, IfAbsent: true})
+	if m := cp.result("w"); m.Error != nil {
+		t.Fatal(m.Error)
+	}
+	if m, _, _ := cp.next(); m.Type != "stream.close" || m.Reason != "error exists: there is already a file at /a" {
+		t.Fatalf("%s %q", m.Type, m.Reason)
+	}
+}
+
 // extractTier is a streamTier that extracts archives, recording what it was asked.
 type extractTier struct {
 	*streamTier

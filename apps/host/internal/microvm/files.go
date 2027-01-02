@@ -25,7 +25,22 @@ func (m *Manager) WriteFile(ctx context.Context, p proto.FileParams, data []byte
 	if err != nil {
 		return err
 	}
-	return client.WriteFile(ctx, p.Path, data, p.Mode)
+	return writeError(p, client.WriteFile(ctx, p.Path, data, p.Mode, p.IfAbsent))
+}
+
+// writeError is a guest agent's refusal of a write only where nothing is (p.IfAbsent) as the host's error.
+func writeError(p proto.FileParams, err error) error {
+	switch {
+	case !p.IfAbsent || err == nil:
+		return err
+	case guest.IsThere(err):
+		return &proto.Error{Code: proto.ErrExists, Message: guest.RefusalMessage(err)}
+	case guest.IsConflict(err):
+		return &proto.Error{Code: proto.ErrConflict, Message: guest.RefusalMessage(err)}
+	case guest.IsNoIfAbsent(err):
+		return &proto.Error{Code: proto.ErrUnsupported, Message: "this sandbox can't say whether a file is there as it writes one: its image predates it, or the folder's filesystem can't"}
+	}
+	return err
 }
 
 // ReadFileStream opens a running sandbox's file to be streamed whole (sandbox.files.open): its bytes, which the caller
@@ -49,7 +64,8 @@ func (m *Manager) WriteFileStream(ctx context.Context, p proto.FileParams, r io.
 	if err != nil {
 		return 0, err
 	}
-	return client.WriteFileStream(ctx, p.Path, r, p.Mode)
+	n, err := client.WriteFileStream(ctx, p.Path, r, p.Mode, p.IfAbsent)
+	return n, writeError(p, err)
 }
 
 // ExtractArchive has a running sandbox's guest agent extract the tar at p.Archive into p.Target with its own code

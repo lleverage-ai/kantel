@@ -428,12 +428,24 @@ func (c *Client) ReadFile(ctx context.Context, path string, offset, length int64
 	return read, nil
 }
 
-func (c *Client) WriteFile(ctx context.Context, path string, data []byte, mode uint32) error {
+// writeURL is where a file is written to: with ifAbsent, where it is only put in place if nothing is there.
+func writeURL(path string, mode uint32, ifAbsent bool) string {
 	q := url.Values{"path": {path}}
 	if mode != 0 {
 		q.Set("mode", strconv.FormatUint(uint64(mode), 8))
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://guest/files?"+q.Encode(), bytes.NewReader(data))
+	route := "http://guest/files"
+	if ifAbsent {
+		route += "/new"
+	}
+	return route + "?" + q.Encode()
+}
+
+// WriteFile writes data to the file at path, with mode (0 is the agent's default, 0644). With ifAbsent, what is there is
+// left and the write refused: a file or a link is the agent's 412 (IsThere), a directory its 409 (IsConflict), and an
+// agent or filesystem that can't tell, IsNoIfAbsent.
+func (c *Client) WriteFile(ctx context.Context, path string, data []byte, mode uint32, ifAbsent bool) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, writeURL(path, mode, ifAbsent), bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
@@ -474,13 +486,10 @@ func (c *Client) ReadFileStream(ctx context.Context, path string) (io.ReadCloser
 
 // WriteFileStream writes what r gives to the file at path as it comes, with mode (0 is the agent's default, 0644). The
 // agent writes beside the file and renames it into place only once the body has ended, so a read error from r (or a
-// cancelled ctx) leaves the file as it was. It answers the size the agent wrote.
-func (c *Client) WriteFileStream(ctx context.Context, path string, r io.Reader, mode uint32) (int64, error) {
-	q := url.Values{"path": {path}}
-	if mode != 0 {
-		q.Set("mode", strconv.FormatUint(uint64(mode), 8))
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, "http://guest/files?"+q.Encode(), r)
+// cancelled ctx) leaves the file as it was. It answers the size the agent wrote. ifAbsent is WriteFile's, refused before
+// the body is read where something is there already.
+func (c *Client) WriteFileStream(ctx context.Context, path string, r io.Reader, mode uint32, ifAbsent bool) (int64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, writeURL(path, mode, ifAbsent), r)
 	if err != nil {
 		return 0, err
 	}
@@ -531,6 +540,15 @@ func IsRefused(err error) bool {
 func IsConflict(err error) bool {
 	var api *apiError
 	return errors.As(err, &api) && api.Status == 409
+}
+
+// IsThere reports a 412 from the agent: a file or a link is where one was only to be put if nothing was.
+func IsThere(err error) bool { return StatusOf(err) == http.StatusPreconditionFailed }
+
+// IsNoIfAbsent reports that a file can't be put only where nothing is: the agent is from before it could, or the path's
+// filesystem has no such rename.
+func IsNoIfAbsent(err error) bool {
+	return IsUnknownRoute(err) || StatusOf(err) == http.StatusNotImplemented
 }
 
 // IsUnknownRoute reports the agent not serving what it was asked for at all: one from before it.

@@ -362,6 +362,7 @@
 						"making",
 						"admissions",
 						"reads-together",
+						"file-if-absent",
 						"port-acks",
 						"live-forks",
 						"upstream-fetch"
@@ -612,6 +613,7 @@
 				"mode": 384,
 				"fence": 1,
 				"piece": "pw_1",
+				"ifAbsent": true,
 				"admission": "adm_1"
 			},
 			"result": { "ok": true, "fenced": true }
@@ -625,7 +627,15 @@
 			"result": { "$fileList": {} }
 		},
 		"sandbox.files.open": {
-			"params": { "sandboxId": "sbx_1", "stream": 1, "path": "/home/user/a", "op": "read", "mode": 420, "acks": true },
+			"params": {
+				"sandboxId": "sbx_1",
+				"stream": 1,
+				"path": "/home/user/a",
+				"op": "read",
+				"mode": 420,
+				"ifAbsent": true,
+				"acks": true
+			},
 			"result": { "size": 5 }
 		},
 		"sandbox.files.extract": {

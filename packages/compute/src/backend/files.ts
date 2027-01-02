@@ -58,8 +58,8 @@ export interface BackendFileList {
 
 /** Files streamed in and out of sandboxes, whatever their size (signed file URLs, archives). */
 export interface BackendFileStreams {
-	/** Whether a sandbox's files can be streamed, as it is placed now. */
-	available(sandboxId: string): Promise<boolean>;
+	/** Whether a sandbox's files can be streamed, as it is placed now: with `ifAbsent`, written so only where none is. */
+	available(sandboxId: string, ifAbsent?: boolean): Promise<boolean>;
 	/** Streams a file out of a running sandbox. `not_supported` where the sandbox's host can't. */
 	read(sandboxId: string, path: string): Promise<FileStream>;
 	/** The size of a file `read` would stream now, opening no stream; rejects where that would. */
@@ -68,7 +68,7 @@ export interface BackendFileStreams {
 	 * Streams `body` into a file, making its directories, replacing what was there only once the whole body has arrived.
 	 * `not_supported`, with none of `body` read, where the sandbox's host can't. Once `signal` aborts it rejects
 	 * (`aborted`), whatever it was waiting for, and what was there stays. One that stops moving is ended the same
-	 * (`unavailable`).
+	 * (`unavailable`). `ifAbsent` is `SandboxBackend.writeFile`'s, refused before `body` is read where something is there.
 	 */
 	write(
 		sandboxId: string,
@@ -76,6 +76,7 @@ export interface BackendFileStreams {
 		body: ReadableStream<Uint8Array>,
 		mode?: number,
 		signal?: AbortSignal,
+		ifAbsent?: boolean,
 	): Promise<{ readonly size: number }>;
 	/**
 	 * Extracts the tar at `archive` (written there by `write`, already checked: see `TarCheck`) into the directory

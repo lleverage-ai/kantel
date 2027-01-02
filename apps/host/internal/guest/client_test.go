@@ -65,10 +65,13 @@ func TestAnAnswerWithoutEndIsCutShort(t *testing.T) {
 		}
 	}))
 	for what, ask := range map[string]func(ctx context.Context) error{
-		"its health":         func(ctx context.Context) error { _, err := c.Health(ctx); return err },
-		"a command's state":  func(ctx context.Context) error { _, err := c.CommandStatus(ctx, "cmd_1", 0); return err },
-		"a file, whole":      func(ctx context.Context) error { _, err := c.ReadFile(ctx, "/a", 0, 0); return err },
-		"a file's streaming": func(ctx context.Context) error { _, err := c.WriteFileStream(ctx, "/a", http.NoBody, 0); return err },
+		"its health":        func(ctx context.Context) error { _, err := c.Health(ctx); return err },
+		"a command's state": func(ctx context.Context) error { _, err := c.CommandStatus(ctx, "cmd_1", 0); return err },
+		"a file, whole":     func(ctx context.Context) error { _, err := c.ReadFile(ctx, "/a", 0, 0); return err },
+		"a file's streaming": func(ctx context.Context) error {
+			_, err := c.WriteFileStream(ctx, "/a", http.NoBody, 0, false)
+			return err
+		},
 	} {
 		if err := ask(t.Context()); !errors.Is(err, errAnswerTooLong) {
 			t.Errorf("%s: %v", what, err)

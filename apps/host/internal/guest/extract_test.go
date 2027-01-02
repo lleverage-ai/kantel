@@ -601,13 +601,13 @@ func TestOverlappingWritesKeepTheirOwnStaging(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_, _ = client.WriteFileStream(ctx, path, pr, 0o644)
+		_, _ = client.WriteFileStream(ctx, path, pr, 0o644, false)
 	}()
 	if _, err := pw.Write(bytes.Repeat([]byte("L"), 256<<10)); err != nil {
 		t.Fatal(err)
 	}
 	short := bytes.Repeat([]byte("S"), 1000)
-	if n, err := client.WriteFileStream(ctx, path, bytes.NewReader(short), 0o644); err != nil || n != int64(len(short)) {
+	if n, err := client.WriteFileStream(ctx, path, bytes.NewReader(short), 0o644, false); err != nil || n != int64(len(short)) {
 		t.Fatalf("the short write: %d, %v", n, err)
 	}
 	// The long one carries on after the short one landed, then fails.
