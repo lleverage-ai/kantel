@@ -1,7 +1,7 @@
 /** A download under way ends once whoever made its URL may no longer read the sandbox's files. */
 import { describe, expect, it } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
-import { DOWNLOAD_ASK_MS, DOWNLOAD_UNTOLD_MS } from "../src/file-urls.ts";
+import { DOWNLOAD_ASK_MS, DOWNLOAD_UNTOLD } from "../src/file-urls.ts";
 import { createMemoryStore } from "../src/store.ts";
 import { createStubBackend } from "../src/stub-backend.ts";
 import { setup } from "./service-fixture.ts";
@@ -105,38 +105,38 @@ describe("a download under way", () => {
 
 	it("goes on while that can't be told, for a minute from the last yes, and is then cut off", async () => {
 		const { take, asked } = await download();
-		const nearly = DOWNLOAD_UNTOLD_MS / DOWNLOAD_ASK_MS;
 		asked.failing = true;
-		for (let times = 1; times < nearly; times++) expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
+		for (let times = 1; times < DOWNLOAD_UNTOLD; times++) expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
 		asked.failing = false;
 		// A yes in time, and it has its whole minute again.
 		expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
 		asked.failing = true;
-		for (let times = 0; times < nearly; times++) expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
+		for (let times = 0; times < DOWNLOAD_UNTOLD; times++) expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
 		await expect(take(DOWNLOAD_ASK_MS)).rejects.toThrow("couldn't be checked");
 	});
 
 	it("isn't held up by an answer that doesn't come, nor cut off for a pause of its reader's own", async () => {
 		const { take, asked } = await download();
 		// Nobody took a byte for ten minutes: nothing was asked meanwhile, so nothing went unanswered.
-		expect(await take(10 * DOWNLOAD_UNTOLD_MS)).toBe(1);
+		expect(await take(10 * DOWNLOAD_UNTOLD * DOWNLOAD_ASK_MS)).toBe(1);
 		asked.answer = new Promise(() => undefined);
 		expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
 		expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
-		const times = DOWNLOAD_UNTOLD_MS / DOWNLOAD_ASK_MS;
-		for (let more = 2; more < times; more++) expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
+		for (let more = 2; more < DOWNLOAD_UNTOLD; more++) expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
 		await expect(take(DOWNLOAD_ASK_MS)).rejects.toThrow("couldn't be checked");
 	});
 
-	it("takes up its minute where it was after a pause of its reader's, the database back meanwhile", async () => {
-		const { take, asked } = await download();
-		asked.failing = true;
-		for (let times = 0; times < 5; times++) expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
-		asked.failing = false;
-		expect(await take(DOWNLOAD_UNTOLD_MS)).toBe(1);
-		asked.failing = true;
-		const nearly = DOWNLOAD_UNTOLD_MS / DOWNLOAD_ASK_MS;
-		for (let times = 0; times < nearly; times++) expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
-		await expect(take(DOWNLOAD_ASK_MS)).rejects.toThrow("couldn't be checked");
-	});
+	it.each([0.2, 1, 20])(
+		"isn't cut off by a pause of %s minutes that the database came back in, however near its end",
+		async (minutes) => {
+			const { take, asked } = await download();
+			asked.failing = true;
+			for (let times = 1; times < DOWNLOAD_UNTOLD; times++) expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
+			asked.failing = false;
+			expect(await take(minutes * 60_000)).toBe(1);
+			asked.failing = true;
+			for (let times = 0; times < DOWNLOAD_UNTOLD; times++) expect(await take(DOWNLOAD_ASK_MS)).toBe(1);
+			await expect(take(DOWNLOAD_ASK_MS)).rejects.toThrow("couldn't be checked");
+		},
+	);
 });
