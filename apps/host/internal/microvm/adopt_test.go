@@ -297,6 +297,17 @@ func TestAVMWhoseRecordCantBeReadIsEndedAndItsDiskKept(t *testing.T) {
 			if _, err := m.Create(t.Context(), proto.CreateParams{SandboxID: "sbx_a", Size: "default"}); err == nil || !strings.Contains(err.Error(), "can't be read") {
 				t.Errorf("a create of its ID: %v", err)
 			}
+			if m.Unread("sbx_a") == nil || m.Unread("sbx_none") != nil {
+				t.Errorf("unread: %v, and with nothing there %v", m.Unread("sbx_a"), m.Unread("sbx_none"))
+			}
+			// Put right, it is still not this run's to make another over, until the host starts again.
+			record := filepath.Join(dir, "meta.json")
+			if err := errors.Join(os.RemoveAll(record), os.WriteFile(record, []byte(`{"id":"sbx_a","state":"stopped"}`), 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Create(t.Context(), proto.CreateParams{SandboxID: "sbx_a", Size: "default"}); err == nil || m.Unread("sbx_a") == nil {
+				t.Errorf("a create over its record put right: %v", err)
+			}
 			if kept, err := os.ReadFile(disk); err != nil || string(kept) != "its only disk" {
 				t.Errorf("its disk: %q %v", kept, err)
 			}

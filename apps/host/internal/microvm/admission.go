@@ -1,9 +1,7 @@
 package microvm
 
 import (
-	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 
@@ -55,11 +53,11 @@ func (m *Manager) admit(size proto.Size, what string, vm memplan.VM) error {
 }
 
 // register adds a new sandbox of machine size, once admitted: from then on Usage counts it. Refused where the host holds
-// one of its ID whose record it can't read (reapUnpublished): a create is made over what is in its directory, and one that
+// one of its ID whose record it couldn't read (Unread): a create is made over what is in its directory, and one that
 // fails removes it.
 func (m *Manager) register(s *sandbox, size proto.Size) error {
-	if _, err := readRecord(s.dir); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return conflict("this host has a sandbox %s whose record can't be read, kept for an operator: %v", s.meta.ID, err)
+	if err := m.Unread(s.meta.ID); err != nil {
+		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

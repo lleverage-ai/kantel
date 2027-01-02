@@ -164,3 +164,24 @@ func resumeKeepsEnv(t *testing.T, running bool) {
 		}
 	}
 }
+
+// An isolate whose record couldn't be read as the host started is still there: none is made over its files.
+func TestNoIsolateIsMadeOverOneThatCantBeRead(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "sandboxes", "iso_torn")
+	for name, what := range map[string]string{"meta.json": `{"id":"iso_`, "manifest.json": `{"a":{"kind":"file","sha":"b"}}`} {
+		if err := errors.Join(os.MkdirAll(dir, 0o700), os.WriteFile(filepath.Join(dir, name), []byte(what), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := nativeManager(t, Config{Root: root, Binary: os.Args[0], Assets: t.TempDir()})
+	if m.Unread("iso_torn") == nil || m.Unread("iso_none") != nil {
+		t.Errorf("unread: %v, and with nothing there %v", m.Unread("iso_torn"), m.Unread("iso_none"))
+	}
+	if _, err := m.Create(t.Context(), proto.CreateParams{SandboxID: "iso_torn", Owner: "acct"}); codeOf(err) != proto.ErrConflict {
+		t.Errorf("a create of its ID: %v", err)
+	}
+	if man, err := readManifest(filepath.Join(dir, "manifest.json")); err != nil || man["a"].SHA != "b" {
+		t.Errorf("its files: %v %v", man, err)
+	}
+}

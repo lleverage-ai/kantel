@@ -43,7 +43,11 @@ type upgradeIsolateTier struct {
 	onGet       func()
 	// onListed runs once it has been listed, before the list is answered.
 	onListed func()
+	// unread is why what it has of a sandbox isn't known, where that is so.
+	unread error
 }
+
+func (f *upgradeIsolateTier) Unread(string) error { return f.unread }
 
 func (f *upgradeIsolateTier) Freeze(_, opID string, _ time.Duration) error {
 	f.mu.Lock()
@@ -58,9 +62,12 @@ func (f *upgradeIsolateTier) Freeze(_, opID string, _ time.Duration) error {
 	return nil
 }
 
-func (f *upgradeIsolateTier) Thaw(_, opID string, over bool) error {
+func (f *upgradeIsolateTier) Thaw(id, opID string, over bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if !f.present[id] {
+		return &proto.Error{Code: proto.ErrNotFound, Message: id}
+	}
 	if f.frozen == opID {
 		f.frozen = ""
 	}
@@ -197,7 +204,11 @@ type upgradeMicrovmTier struct {
 	linkOnExtract map[string]string
 	// written counts what went into the guest: file writes and extractions.
 	written int
+	// unread is why what it has of a sandbox isn't known, where that is so.
+	unread error
 }
+
+func (f *upgradeMicrovmTier) Unread(string) error { return f.unread }
 
 // GuestFeatures is what its guest agent reports: a current agent's, or none from an older one.
 func (f *upgradeMicrovmTier) GuestFeatures(context.Context, string) ([]string, error) {
@@ -601,6 +612,93 @@ func TestAnUpgradeDoneWithNoMicrovmLeavesTheIsolate(t *testing.T) {
 	if len(iso.disposed) != 0 || iso.frozen != "" {
 		t.Fatalf("the isolate was disposed of (%v), or is held still by %q", iso.disposed, iso.frozen)
 	}
+}
+
+// An upgrade is settled as undone only where the isolate is there to be the sandbox again: one that was done, whose microVM's
+// record the host couldn't read as it started again, or has gone with its isolate, stays done and isn't told yet. Nor is one
+// that never finished told, nor its isolate said to be let go, while either's record can't be read: once it can be, the
+// sandbox would be on two tiers, or its isolate held for good.
+func TestAnUpgradeIsUndoneOnlyWhereItsIsolateIs(t *testing.T) {
+	torn := errors.New("its record can't be read")
+	ref := proto.UpgradeRef{SandboxID: "sbx_up", OperationID: "upg_1"}
+	untold := func(t *testing.T, h *Host, method string) {
+		t.Helper()
+		if err := call(t, h, method, ref); codeOf(err) != proto.ErrUnavailable {
+			t.Fatalf("%s: %v", method, err)
+		}
+	}
+	// done is an upgrade that was, its isolate gone with it, whose answer Kantel never had.
+	done := func(t *testing.T) (*Host, *upgradeIsolateTier, *upgradeMicrovmTier) {
+		h, iso, mv, _ := newUpgradeHost(t)
+		if _, err := upgradeCall(t, h, proto.CreateParams{SandboxID: "sbx_up"}); err != nil {
+			t.Fatal(err)
+		}
+		delete(mv.running, "sbx_up")
+		return h, iso, mv
+	}
+	t.Run("done, its microVM unread", func(t *testing.T) {
+		h, _, mv := done(t)
+		mv.unread = torn
+		untold(t, h, proto.MethodUpgradeSettle)
+		if rec, err := h.readUpgrade("sbx_up"); err != nil || rec.State != "done" {
+			t.Fatalf("kept %+v %v", rec, err)
+		}
+		// Put right, and the host started again.
+		mv.unread, mv.stopped["sbx_up"] = nil, true
+		if out := settleCall(t, h, "sbx_up", "upg_1"); out.State != "done" || out.Sandbox == nil {
+			t.Fatalf("settled %+v", out)
+		}
+	})
+	t.Run("done, and neither there", func(t *testing.T) {
+		h, _, _ := done(t)
+		untold(t, h, proto.MethodUpgradeSettle)
+	})
+	t.Run("done, its microVM unread beside its isolate", func(t *testing.T) {
+		h, iso, mv := done(t)
+		iso.present["sbx_up"], mv.unread = true, torn
+		untold(t, h, proto.MethodUpgradeSettle)
+		if iso.frozen != "upg_1" || !iso.present["sbx_up"] {
+			t.Fatalf("the isolate is held by %q, there %v", iso.frozen, iso.present["sbx_up"])
+		}
+	})
+	t.Run("done, with an isolate's unread record left", func(t *testing.T) {
+		h, iso, mv := done(t)
+		iso.unread, mv.running["sbx_up"] = torn, true
+		if out := settleCall(t, h, "sbx_up", "upg_1"); out.State != "done" {
+			t.Fatalf("settled %+v", out)
+		}
+		// Its outcome unread too, the microVM may as well be one that never was the sandbox.
+		if err := os.WriteFile(h.upgradeRecordPath("sbx_up"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		untold(t, h, proto.MethodUpgradeSettle)
+	})
+	t.Run("unfinished, its microVM unread", func(t *testing.T) {
+		h, iso, mv, _ := newUpgradeHost(t)
+		iso.frozen, mv.unread = "upg_1", torn
+		untold(t, h, proto.MethodUpgradeSettle)
+		if iso.frozen != "upg_1" {
+			t.Fatal("its isolate was let go")
+		}
+		mv.unread = nil
+		if out := settleCall(t, h, "sbx_up", "upg_1"); out.State != "failed" || iso.frozen != "" {
+			t.Fatalf("settled %+v, held by %q", out, iso.frozen)
+		}
+	})
+	t.Run("unfinished, its isolate unread", func(t *testing.T) {
+		h, iso, _, _ := newUpgradeHost(t)
+		iso.present["sbx_up"], iso.unread = false, torn
+		untold(t, h, proto.MethodUpgradeSettle)
+		untold(t, h, proto.MethodUpgradeThaw)
+		if rec, err := h.readUpgrade("sbx_up"); err != nil || rec != nil {
+			t.Fatalf("kept %+v %v", rec, err)
+		}
+		// Gone for good, there is nothing to let go.
+		iso.unread = nil
+		if out := settleCall(t, h, "sbx_up", "upg_1"); out.State != "failed" {
+			t.Fatalf("settled %+v", out)
+		}
+	})
 }
 
 // When the files can't be moved, or /workspace can't be linked, the microVM made goes and the isolate stays as it

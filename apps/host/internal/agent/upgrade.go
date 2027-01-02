@@ -36,7 +36,9 @@ import (
 // Each upgrade has Kantel's operation ID, and its outcome is kept on disk (Root/upgrades/<sandbox>.json) before it is
 // answered, so an answer Kantel never got is not an unknown: sandbox.upgrade sent again answers the same outcome, and
 // sandbox.upgrade.settle answers it, waiting for one under way, or rolls back and fails one that never finished (or
-// never came), so it can't land after Kantel has given up on it.
+// never came), so it can't land after Kantel has given up on it. Rolled back is said only where the isolate is there to be
+// the sandbox again: an upgrade that was done stays done though its microVM can't be found, and what a tier couldn't read as
+// the host started (unread) is never taken for what isn't there.
 //
 // The microVM may start from one of this host's microVM snapshots (From) or a template (Template), as a create from
 // them does (FeatureIsolateUpgradeFrom), its memory restored where the snapshot holds it: the files go in after it
@@ -116,11 +118,26 @@ func (h *Host) outcomeOf(id, op string, mv Tier) (*upgradeRecord, error) {
 		return rec, nil
 	}
 	h.log.Warn("upgrade: the outcome kept can't be read", "sandbox", id, "err", err)
-	_, isolateErr := h.tiers[isolate.Tier].Get(id)
-	if _, err := mv.Get(id); err == nil && codeOf(isolateErr) == proto.ErrNotFound {
+	iso := h.tiers[isolate.Tier]
+	_, isolateErr := iso.Get(id)
+	if _, err := mv.Get(id); err == nil && codeOf(isolateErr) == proto.ErrNotFound && unread(iso, id) == nil {
 		return &upgradeRecord{OperationID: op, State: "done"}, nil
 	}
 	return nil, upgradeUnread(id, err)
+}
+
+// unreadTier is a tier that says why what it has of a sandbox isn't known, where its record couldn't be read: nil where it has
+// the sandbox, and where it has nothing of it.
+type unreadTier interface{ Unread(id string) error }
+
+var _, _ unreadTier = (*isolate.Manager)(nil), (*microvm.Manager)(nil)
+
+// unread is a tier's Unread, nil where it can't say.
+func unread(t Tier, id string) error {
+	if u, ok := t.(unreadTier); ok {
+		return u.Unread(id)
+	}
+	return nil
 }
 
 func (h *Host) writeUpgrade(id string, rec upgradeRecord) error {
@@ -236,7 +253,7 @@ func (h *Host) endUpgrades() {
 // rolledBack lets go the isolate of an upgrade that never finished, its microVM gone, and keeps it as failed, so the
 // operation sent late can't start.
 func (h *Host) rolledBack(source upgradeSource, p proto.UpgradeRef) error {
-	if err := thawOver(source, p); err != nil {
+	if err := h.thawOver(source, p); err != nil {
 		return err
 	}
 	return h.writeUpgrade(p.SandboxID, upgradeRecord{OperationID: p.OperationID, State: "failed", Code: proto.ErrUnavailable, Error: upgradeUndone})
@@ -451,23 +468,36 @@ func (h *Host) settleUpgrade(ctx context.Context, p proto.UpgradeRef) (proto.Upg
 	if err := h.undoUpgrade(ctx, p.SandboxID); err != nil {
 		return proto.UpgradeOutcome{}, err
 	}
-	if rec, err := h.outcomeOf(p.SandboxID, p.OperationID, mv); err != nil {
+	rec, err := h.outcomeOf(p.SandboxID, p.OperationID, mv)
+	if err != nil {
 		return proto.UpgradeOutcome{}, err
-	} else if rec != nil {
+	}
+	why := upgradeUndone
+	if rec != nil {
 		info, err := h.recorded(p.SandboxID, rec, mv)
-		if err != nil {
-			// The isolate, where it is still there, is the sandbox again: held still no longer.
-			if terr := thawOver(source, p); terr != nil {
-				return proto.UpgradeOutcome{}, terr
-			}
-			return proto.UpgradeOutcome{State: "failed", Error: err.Error()}, nil
+		if err == nil {
+			return proto.UpgradeOutcome{State: "done", Sandbox: &info}, nil
 		}
-		return proto.UpgradeOutcome{State: "done", Sandbox: &info}, nil
+		why = err.Error()
 	}
-	if err := h.rolledBack(source, p); err != nil {
+	// From here it is the isolate that Kantel has as the sandbox again.
+	if err := unread(mv, p.SandboxID); err != nil {
+		return proto.UpgradeOutcome{}, upgradeUnread(p.SandboxID, err)
+	}
+	if rec == nil {
+		if err := h.rolledBack(source, p); err != nil {
+			return proto.UpgradeOutcome{}, err
+		}
+		return proto.UpgradeOutcome{State: "failed", Error: why}, nil
+	}
+	if rec.State == "done" && !h.tiers[isolate.Tier].Has(p.SandboxID) {
+		return proto.UpgradeOutcome{}, upgradeUnread(p.SandboxID, errors.New("it was done, and neither its microVM nor its isolate is there"))
+	}
+	// The isolate, where it is still there, is held still no longer.
+	if err := h.thawOver(source, p); err != nil {
 		return proto.UpgradeOutcome{}, err
 	}
-	return proto.UpgradeOutcome{State: "failed", Error: upgradeUndone}, nil
+	return proto.UpgradeOutcome{State: "failed", Error: why}, nil
 }
 
 // freezeIsolate and thawIsolate are sandbox.upgrade.freeze and .thaw: an isolate held still while Kantel copies its
@@ -501,14 +531,17 @@ func (h *Host) thawIsolate(p proto.UpgradeRef) error {
 	if !ok {
 		return &proto.Error{Code: proto.ErrUnsupported, Message: "this host runs no isolates"}
 	}
-	return thawOver(source, p)
+	return h.thawOver(source, p)
 }
 
 // thawOver lets p's isolate go, for an upgrade that never holds it again. One that is gone (the upgrade committed and
-// deleted it) has nothing to let go.
-func thawOver(source upgradeSource, p proto.UpgradeRef) error {
+// deleted it) has nothing to let go; one whose record can't be read may be held still, once it can be.
+func (h *Host) thawOver(source upgradeSource, p proto.UpgradeRef) error {
 	if err := source.Thaw(p.SandboxID, p.OperationID, true); codeOf(err) != proto.ErrNotFound {
 		return err
+	}
+	if err := unread(h.tiers[isolate.Tier], p.SandboxID); err != nil {
+		return upgradeUnread(p.SandboxID, err)
 	}
 	return nil
 }
