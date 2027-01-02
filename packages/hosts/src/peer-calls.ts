@@ -7,6 +7,7 @@
  *
  * A call that doesn't say what it is for, as from a gateway from before this, goes to the host as it came.
  */
+import { isKantelError, KantelError } from "@kantel/contracts";
 import { HostCallError } from "./host-call-error.ts";
 import type { HostHub } from "./hub.ts";
 import { beforeSend, type CallOptions } from "./hub-calls.ts";
@@ -36,6 +37,20 @@ export function createHubForPeers({
 		return { placement, check: () => onSend(false) };
 	};
 
+	/**
+	 * What is waited for before the host is sent anything. However that fails, nothing was sent, which a refusal says: so
+	 * the gateway that asked doesn't take it for word on an earlier send of the same call, which may have been done.
+	 */
+	const unsent = async <A>(work: Promise<A>, signal: AbortSignal | undefined): Promise<A> => {
+		try {
+			return await beforeSend(work, signal);
+		} catch (error) {
+			if (isKantelError(error)) throw error;
+			if (error instanceof HostCallError) throw new KantelError("unavailable", error.message);
+			throw new KantelError("unavailable", "Where the sandbox is placed couldn't be read; try again");
+		}
+	};
+
 	/** How a call or opening given `timeoutMs` goes on after a wait: with what is left of that, or not at all. */
 	const onTime = <Options extends Pick<CallOptions, "timeoutMs">>(options: Options) => {
 		const { timeoutMs } = options;
@@ -43,7 +58,7 @@ export function createHubForPeers({
 		return (): Options => {
 			if (timeoutMs === undefined) return options;
 			const left = timeoutMs - (Date.now() - cameAt);
-			if (left <= 0) throw new HostCallError({ code: "timeout", message: "The call ended before it was sent" });
+			if (left <= 0) throw new KantelError("unavailable", "The call ended before it was sent");
 			return { ...options, timeoutMs: left };
 		};
 	};
@@ -57,14 +72,14 @@ export function createHubForPeers({
 				return hub.call<T>(hostId, method, params, given);
 			}
 			const how = onTime(given);
-			const { placement, check } = await beforeSend(standing(hostId, sentFor), given.signal);
+			const { placement, check } = await unsent(standing(hostId, sentFor), given.signal);
 			// Of a move's start the placement says nothing yet: the sandbox is still its source's there.
 			if (placement === undefined || sentFor.rule !== "placed" || !statesSandbox(method)) {
-				await beforeSend(check(), given.signal);
+				await unsent(check(), given.signal);
 				return hub.call<T>(hostId, method, params, how());
 			}
 			return stated<T>({ hostId, sandboxId: sentFor.sandboxId, method, placement }, async ({ onSend, onAnswer }) => {
-				await beforeSend(onSend(check), given.signal);
+				await unsent(onSend(check), given.signal);
 				return hub.call<T>(hostId, method, params, { ...how(), ...(onAnswer === undefined ? {} : { onAnswer }) });
 			}).finally(() => onRecorded?.());
 		},
@@ -72,8 +87,8 @@ export function createHubForPeers({
 			const { sentFor, ...given } = opening;
 			if (sentFor === undefined) return hub.openPort(hostId, sandboxId, port, sink, given);
 			const how = onTime(given);
-			const { check } = await beforeSend(standing(hostId, sentFor), given.signal);
-			await beforeSend(check(), given.signal);
+			const { check } = await unsent(standing(hostId, sentFor), given.signal);
+			await unsent(check(), given.signal);
 			return hub.openPort(hostId, sandboxId, port, sink, how());
 		},
 	};

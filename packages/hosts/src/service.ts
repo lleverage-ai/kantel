@@ -371,7 +371,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 		},
 		onEvent(hostId, event, frame) {
 			saidSince.heard(hostId, event.sandbox?.id, frame);
-			reports.onEvent(hostId, event);
+			reports.onEvent(hostId, event, (sandboxId) => saidSince.written(hostId, sandboxId));
 		},
 		async diskLocate(hostId, params) {
 			const locate = () => {

@@ -114,7 +114,8 @@ export interface SandboxReports {
 		heldStill: () => Promise<boolean>,
 		came: HelloReports,
 	): Promise<{ readonly held: Map<string, HostSandbox>; readonly leftovers: ReadonlySet<string> }>;
-	onEvent(hostId: string, event: HostEvent): void;
+	/** `answersWritten`: waits for what the host answered of a sandbox before the event to be written (`SaidSince.written`). */
+	onEvent(hostId: string, event: HostEvent, answersWritten?: (sandboxId: string) => Promise<void>): void;
 	/**
 	 * A host's hello has come: what an earlier connection left to be taken isn't any more. Called as each comes, before
 	 * anything is waited for, so the last to come is the last here however long an earlier one takes to be reconciled.
@@ -437,7 +438,7 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 			else straysOn.delete(hostId);
 			return { held, leftovers };
 		},
-		onEvent(hostId, event) {
+		onEvent(hostId, event, answersWritten) {
 			const sandbox = event.sandbox;
 			if (typeof sandbox !== "object" || sandbox === null) return;
 			if (typeof sandbox.id !== "string" || typeof sandbox.state !== "string") return;
@@ -507,7 +508,10 @@ export function createSandboxReports(options: SandboxReportsOptions): SandboxRep
 				admission: said.admission,
 				ends: said.exit !== undefined,
 				once: said.state === "deleted",
-				take,
+				async take(late) {
+					await answersWritten?.(said.id);
+					await take(late);
+				},
 			};
 			report(pending.event(hostReport).finally(() => applied()));
 		},

@@ -1,6 +1,7 @@
 // What one gateway passes on to another for a sandbox is judged by the gateway that has its host's link, as it sends it: the
 // sandbox's placement, as it is right then, must be the one it was sent for. And what the host answers of the sandbox is
 // written there too, where its events are, so the two are in the order the host said them.
+import { KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostBackend } from "../src/backend.ts";
 import {
@@ -358,6 +359,37 @@ describe("what was sent once and never answered", () => {
 		expect(unanswered(error)).toBe(true);
 	});
 
+	it("is still not known to have been where the next send's placement can't be read, which says alone that it wasn't", async () => {
+		for (const sentBefore of [true, false]) {
+			const { registry, asker, host, running, holdRelay } = await setup();
+			let sent = 0;
+			host.hold = (method) => {
+				if (method !== HostMethods.exec) return undefined;
+				sent += 1;
+				return new Promise(() => undefined);
+			};
+			const at = sentBefore ? undefined : holdRelay();
+			const calling = asker.service.sandboxes.call(ID, HostMethods.exec, { command: "make" }).then(
+				() => undefined,
+				(error: unknown) => error,
+			);
+			let passing = at;
+			if (sentBefore) {
+				await vi.waitFor(() => expect(sent).toBe(1));
+				passing = holdRelay();
+				host.connection.closed(1006, "gone");
+				host.connect([running]);
+			}
+			await passing?.entered;
+			registry.getPlacement = () => Promise.reject(new Error("the database is away"));
+			passing?.open();
+			const error = await calling;
+			expect(sent).toBe(sentBefore ? 1 : 0);
+			expect(unanswered(error)).toBe(sentBefore);
+			expect(String(error)).not.toContain("database");
+		}
+	});
+
 	it("is known to have failed where nothing was sent: a create whose sandbox was deleted on the way", async () => {
 		const { registry, asker, host, holdRelay } = await setup();
 		const at = holdRelay();
@@ -403,7 +435,7 @@ it("what ran out of time as its sandbox's placement was read is sent nowhere, an
 		await at.entered;
 		await new Promise((resolve) => setTimeout(resolve, 40));
 		at.open();
-		expect(await sending).toMatchObject({ code: "timeout", unanswered: false });
+		expect(await sending).toEqual(new KantelError("unavailable", "The call ended before it was sent"));
 		expect(host.calls.length).toBe(before);
 	}
 });
