@@ -1,6 +1,7 @@
 package kantel
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -47,9 +48,19 @@ func ClientFor(c *cli.Context, s cli.Settings) *api.Client {
 	client := &api.Client{BaseURL: s.URL, Token: s.APIKey, UserAgent: UserAgent(), HTTP: c.IO.HTTP, Sleep: c.IO.Sleep}
 	if !c.JSON {
 		var once sync.Once
-		client.Retrying = func(why error) { once.Do(func() { noteRetry(c, transient(why)) }) }
+		client.Retrying = func(why error) { once.Do(func() { noteRetry(c, briefly(why)) }) }
 	}
 	return client
+}
+
+// briefly is transient for a note that it is asked again: out of reach, without the detail, which the failure gives if it
+// comes to one.
+func briefly(err error) string {
+	var unreachable *api.UnreachableError
+	if errors.As(err, &unreachable) {
+		return "no answer from " + unreachable.Origin
+	}
+	return transient(err)
 }
 
 // noteRetry says that Kantel is asked again, and why.
@@ -210,6 +221,24 @@ func WholeOf(value, what string, min int64) (*int64, error) {
 		return nil, cli.Usage(fmt.Sprintf(`%s must be a whole number of at least %d, not "%s"`, what, min, value))
 	}
 	return &n, nil
+}
+
+// maxPort is the highest port there is.
+const maxPort = 65_535
+
+// portNumber is value as a port, and whether it is one.
+func portNumber(value string) (int64, bool) {
+	n, err := strconv.ParseInt(value, 10, 64)
+	return n, digits.MatchString(value) && err == nil && n >= 1 && n <= maxPort
+}
+
+// PortArg is argument i as a port.
+func PortArg(c *cli.Context, i int) (int64, error) {
+	n, ok := portNumber(c.Arg(i))
+	if !ok {
+		return 0, cli.Usage(fmt.Sprintf(`port must be a whole number from 1 to %d, not "%s"`, maxPort, c.Arg(i)))
+	}
+	return n, nil
 }
 
 // Pairs is key=value flags as a record; nil when there are none.

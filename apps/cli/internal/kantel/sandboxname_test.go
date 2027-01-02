@@ -458,7 +458,12 @@ func TestSaysItIsTryingAgainOnce(t *testing.T) {
 	r := run(t, []string{"stop", "web", "api"}, opts{env: signedIn()})
 	eq(t, "exit", r.Code, 1)
 	eq(t, "notes", strings.Count(r.Stderr, "; trying again\n"), 1)
-	contains(t, "note", r.Stderr, "kantel: couldn't reach Kantel at "+gone.URL)
+	contains(t, "note", r.Stderr, "kantel: no answer from "+gone.URL+"; trying again\n")
+	// Then why, once, and what to do.
+	eq(t, "whys", strings.Count(r.Stderr, "nothing is listening there"), 1)
+	contains(t, "hint", r.Stderr, "start it with: kantel-admin apply")
+	contains(t, "hint", r.Stderr, "--url or KANTEL_URL")
+	notContains(t, "stderr", r.Stderr, "dial tcp")
 	r = run(t, []string{"list", "--json"}, opts{env: signedIn()})
 	eq(t, "json exit", r.Code, 1)
 	notContains(t, "json", r.Stderr, "trying again")

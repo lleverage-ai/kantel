@@ -91,9 +91,20 @@ func FailureOf(err error, hint func(*api.Error) string) Failure {
 	case errors.As(err, &cliErr):
 		return Failure{Code: cliErr.Code, Message: cliErr.Message, Hint: cliErr.Hint, Exit: cliErr.Exit}
 	case errors.As(err, &unreachable):
-		return Failure{Code: "unreachable", Message: unreachable.Error(), Exit: ExitFailed}
+		return Failure{Code: "unreachable", Message: unreachable.Error(), Hint: unreachableHint(unreachable), Exit: ExitFailed}
 	}
 	return Failure{Code: "failed", Message: err.Error(), Exit: ExitFailed}
+}
+
+// unreachableHint is what to do where no connection to Kantel was made; "" for one that dropped.
+func unreachableHint(e *api.UnreachableError) string {
+	switch {
+	case e.NoListener():
+		return "If Kantel is installed on this machine, start it with: kantel-admin apply\nIf it is elsewhere, give its address with --url or KANTEL_URL."
+	case e.NeverConnected():
+		return "Check the address (--url or KANTEL_URL gives another) and this machine's network."
+	}
+	return ""
 }
 
 // FailureText is a failure as stderr shows it: with --json one line of JSON, {"error": {…}}, so a script reads the
@@ -200,13 +211,16 @@ func editDistance(a, b string) int {
 	return d[len(x)][len(y)]
 }
 
+// didYouMean starts what DidYouMean answers.
+const didYouMean = " Did you mean "
+
 // DidYouMean is ` Did you mean x?` or ` Did you mean x, y or z?`, or nothing.
 func DidYouMean(options []string) string {
 	switch len(options) {
 	case 0:
 		return ""
 	case 1:
-		return " Did you mean " + options[0] + "?"
+		return didYouMean + options[0] + "?"
 	}
-	return " Did you mean " + strings.Join(options[:len(options)-1], ", ") + " or " + options[len(options)-1] + "?"
+	return didYouMean + strings.Join(options[:len(options)-1], ", ") + " or " + options[len(options)-1] + "?"
 }
