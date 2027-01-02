@@ -6,7 +6,7 @@
 import { KantelError } from "@kantel/contracts";
 import type { SandboxBackend } from "../backend.ts";
 import { unresponsiveReason } from "../boots.ts";
-import { ranInGoneMemory } from "../commands/command-ends.ts";
+import { ENDED_SETTLES_MS, ranInGoneMemory } from "../commands/command-ends.ts";
 import type { Commands } from "../commands/commands.ts";
 import type { DiskHolders } from "../disks/disk-holders.ts";
 import { BACK_ON_HOST_REASON, inErrorFor, mayChangeCause } from "../error-causes.ts";
@@ -199,8 +199,8 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 	 * With a cause, it is why one in `error` already is from now on too: no event, as its state is as it was.
 	 *
 	 * Its commands' processes went with the machine's memory, and the same write says so (`memoryDropped`): they are ended
-	 * straight after, or by the next read or sweep should this gateway go first. One started on a later machine is of a
-	 * later memory, so none of those ever ends it.
+	 * straight after, once their host has been asked how each did, or by a read or sweep from `ENDED_SETTLES_MS` on should
+	 * this gateway go first. One started on a later machine is of a later memory, so none of those ever ends it.
 	 */
 	async function ended(
 		hostId: string,
@@ -217,7 +217,11 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 			why.errorCause === undefined ? "running" : ["running", "error"],
 			(current) =>
 				current.state === "running"
-					? withState(current, "error", { ...why, ...portsAfter("exit"), ...droppedMemory(current, killedSaying) })
+					? withState(current, "error", {
+							...why,
+							...portsAfter("exit"),
+							...droppedMemory(current, killedSaying, now() + ENDED_SETTLES_MS),
+						})
 					: { ...current, ...why },
 			(current) =>
 				current.hostId === hostId &&
@@ -233,13 +237,13 @@ export function createHostReports(options: HostReportsOptions): HostReports {
 			throw cause;
 		});
 		if (result === undefined || !("moved" in result) || result.was.state !== "running") return;
-		const { moved, was } = result;
+		const { moved } = result;
 		// In the background: each is asked of its host first, which may take a while, and the report (a host's hello) needn't
 		// wait for that.
 		keepGoing(
 			track([sandboxId], async () => {
 				const listed = (await store.unendedCommands(sandboxId)).filter((command) => ranInGoneMemory(command, moved));
-				await killCommandsOf(sandboxId, { listed, note: killedSaying, ranIn: was });
+				await killCommandsOf(sandboxId, { listed, note: killedSaying });
 			}),
 			"kill-commands",
 		);

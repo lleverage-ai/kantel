@@ -4,7 +4,7 @@ import { type CommandProgress, type ExecResult, isCommandProgress, type SandboxB
 import type { ComputeStore, StoredCommand, StoredSandbox } from "../store.ts";
 import { inTurns } from "../util.ts";
 import type { GatewayWork } from "../work.ts";
-import type { CommandEnds } from "./command-ends.ts";
+import { type CommandEnds, mayHaveSucceeded } from "./command-ends.ts";
 import { type CommandHead, outputUnkept, recordOutput } from "./command-output.ts";
 
 /** How long after its start a detached command its backend doesn't know is taken as lost, not as not yet started. */
@@ -14,6 +14,8 @@ export const EXEC_FOLLOW_MIN_MS = 1_000;
 export const EXEC_FOLLOW_MAX_MS = 30_000;
 /** The longest a stop, a delete or a list waits to bring in the ends of a sandbox's commands no gateway here follows. */
 export const RECONCILE_MS = 5_000;
+/** The longest a read or a list waits for a host whose machine has just ended to say how a command on it did. */
+const ENDED_ASK_MS = 1_000;
 /** How many of a sandbox's running commands its host is asked about at once. */
 const RECONCILE_AT_ONCE = 8;
 
@@ -35,12 +37,18 @@ export interface CommandResults {
 			readonly signal?: AbortSignal;
 			readonly sandbox?: StoredSandbox;
 			readonly endOnly?: boolean;
+			readonly settles?: boolean;
 			readonly beforeStop?: () => boolean;
 		},
 	): Promise<C | StoredCommand>;
 	reconciledCommands<C extends CommandHead>(
 		listed: readonly C[],
-		how?: { readonly beforeStop?: boolean; readonly sandbox?: StoredSandbox; readonly endOnly?: boolean },
+		how?: {
+			readonly beforeStop?: boolean;
+			readonly sandbox?: StoredSandbox;
+			readonly endOnly?: boolean;
+			readonly settles?: boolean;
+		},
 	): Promise<(C | StoredCommand)[]>;
 	awaitedEnd(command: StoredCommand): Promise<StoredCommand>;
 }
@@ -58,7 +66,7 @@ export function createCommandResults(options: CommandResultsOptions): CommandRes
 	 * `progress`, a held follow's (`follow.ts`), is given its output so far, and says whether to record it: it looks more
 	 * often than the record needs writing, and has just read the command with its sandbox (`endedWithMemory`) itself.
 	 * `signal` ends its wait for the backend, which leaves the command as it was. `sandbox`: its sandbox as just read, if
-	 * the caller has it. `endOnly`: its output so far isn't wanted, only its end. `beforeStop`: asked by the stop or delete
+	 * the caller has it. `settles`: the caller ends the command itself, whatever its host says or doesn't. `endOnly`: its output so far isn't wanted, only its end. `beforeStop`: asked by the stop or delete
 	 * its sandbox is in, and whether its host is still to be asked for that: an end that comes while it is, is the
 	 * command's own.
 	 */
@@ -69,15 +77,29 @@ export function createCommandResults(options: CommandResultsOptions): CommandRes
 			readonly signal?: AbortSignal;
 			readonly sandbox?: StoredSandbox;
 			readonly endOnly?: boolean;
+			readonly settles?: boolean;
 			readonly beforeStop?: () => boolean;
 		} = {},
 	): Promise<C | StoredCommand> {
-		const { progress, signal, sandbox } = how;
+		const { progress } = how;
+		let { signal } = how;
 		// Nor is a lost sandbox's asked for: its record is all there is until its loss kills it.
-		if (command.state !== "running" || sandbox?.state === "lost") return command;
-		// Its memory let go by a boot since it started: killed, saying why, never asked for.
-		const gone = progress === undefined ? await endedWithMemory(command, sandbox).catch(() => command) : undefined;
-		if (gone !== undefined) return gone;
+		if (command.state !== "running" || how.sandbox?.state === "lost") return command;
+		if (progress === undefined) {
+			try {
+				const sandbox = how.sandbox ?? (await store.sandboxes.get(command.sandboxId));
+				// Its memory gone since it started: killed, saying why, never asked for.
+				const gone = sandbox === undefined ? undefined : await endedWithMemory(command, sandbox);
+				if (gone !== undefined) return gone;
+				// Its machine has just ended, and its host may be gone too. Whoever heard of the end asks for longer.
+				if (how.settles !== true && sandbox !== undefined && mayHaveSucceeded(command, sandbox, now())) {
+					const soon = AbortSignal.timeout(ENDED_ASK_MS);
+					signal = signal === undefined ? soon : AbortSignal.any([signal, soon]);
+				}
+			} catch {
+				return command;
+			}
+		}
 		if (backend.keptCommands === undefined) return command;
 		const followed = runningCommands.has(command.id);
 		if (how.endOnly === true && (followed || (await stillRuns(command, signal)))) return command;
@@ -195,14 +217,19 @@ export function createCommandResults(options: CommandResultsOptions): CommandRes
 	 * A few are asked for at a time, and for at most RECONCILE_MS in all, so a list, stop or delete never waits long on a
 	 * host that doesn't answer: those not answered by then are as they were, and nothing goes on asking for them.
 	 * `beforeStop`: for a stop or delete whose host is asked for it next, so an answer that comes later isn't taken as
-	 * from before it. `sandbox` and `endOnly` are `fetchedCommand`'s.
+	 * from before it. `sandbox`, `endOnly` and `settles` are `fetchedCommand`'s.
 	 */
 	async function reconciledCommands<C extends CommandHead>(
 		listed: readonly C[],
 		{
 			beforeStop = false,
 			...how
-		}: { readonly beforeStop?: boolean; readonly sandbox?: StoredSandbox; readonly endOnly?: boolean } = {},
+		}: {
+			readonly beforeStop?: boolean;
+			readonly sandbox?: StoredSandbox;
+			readonly endOnly?: boolean;
+			readonly settles?: boolean;
+		} = {},
 	): Promise<(C | StoredCommand)[]> {
 		const over = new AbortController();
 		const { signal } = over;

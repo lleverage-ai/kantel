@@ -1,9 +1,11 @@
 // A microVM its host ends without Kantel asking (its memory guard, the kernel's OOM killer at its limit, a crash) is in
 // error, saying why, rather than left running until something else touches it (#808).
 import { createKantelClient, KantelApiError } from "@kantel/api/sdk";
+import { KantelError } from "@kantel/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PersonIdentity } from "../src/auth.ts";
 import { DetachedWaitEnded, type SandboxBackend } from "../src/backend.ts";
+import { ENDED_SETTLES_MS } from "../src/commands/command-ends.ts";
 import { type ComputeApi, createComputeApi } from "../src/http.ts";
 import { hostExitReason } from "../src/service.ts";
 import { createMemoryStore } from "../src/store.ts";
@@ -127,6 +129,7 @@ describe("the commands of a sandbox whose host ended its VM, its gateway gone be
 	async function setupGone() {
 		const memory = createMemoryStore();
 		const stub = createStubBackend();
+		let clock = Date.now();
 		let gone = false;
 		const never = new Promise<never>(() => undefined);
 		const gateway = (goes: boolean) => {
@@ -144,6 +147,7 @@ describe("the commands of a sandbox whose host ended its VM, its gateway gone be
 					},
 				},
 				authenticatePerson: async () => PEOPLE["tom-token"],
+				now: () => clock,
 			});
 			const client = createKantelClient({
 				baseUrl: BASE_URL,
@@ -163,22 +167,29 @@ describe("the commands of a sandbox whose host ended its VM, its gateway gone be
 			run,
 			next,
 			stored: async (command: string) => memory.commands.get(command),
+			/** Its host has had its time to say how its commands ended. */
+			settles: () => {
+				clock += ENDED_SETTLES_MS;
+			},
 			/** The first gateway hears that its VM ended, and goes once that is written. */
 			async ends(how: "exit" | "gone" = "exit") {
 				gone = true;
 				const still = async () => true;
 				if (how === "exit") await first.api.service.reportExit(STUB_HOST_ID, id, GUARD_KILL);
-				else await first.api.service.reportGone(STUB_HOST_ID, id, { at: Date.now() + 1, still });
+				else await first.api.service.reportGone(STUB_HOST_ID, id, { at: clock + 1, still });
 			},
 		};
 	}
 
 	it.each(["exit", "gone"] as const)("are ended by the next gateway's sweep, saying why (%s)", async (how) => {
-		const { id, run, next, stored, ends } = await setupGone();
+		const { id, run, next, stored, settles, ends } = await setupGone();
 		const command = await run();
 		await ends(how);
 		expect((await next.client.getSandbox(id)).state).toBe("error");
 		expect((await stored(command.id))?.state).toBe("running");
+		// One too soon forgets nothing.
+		await next.api.service.sweep();
+		settles();
 		await next.api.service.sweep();
 		await next.api.service.idle();
 		const ended = await stored(command.id);
@@ -187,9 +198,11 @@ describe("the commands of a sandbox whose host ended its VM, its gateway gone be
 	});
 
 	it("are ended by a read of one, and those of its next run never are", async () => {
-		const { id, run, next, stored, ends } = await setupGone();
+		const { id, run, next, stored, settles, ends } = await setupGone();
 		const [read, unread] = [await run(), await run()];
 		await ends();
+		expect((await next.client.getCommand(id, read.id)).state).toBe("running");
+		settles();
 		expect((await next.client.getCommand(id, read.id)).state).toBe("killed");
 		await next.client.startSandbox(id, { wait: true });
 		const later = await run();
@@ -199,35 +212,140 @@ describe("the commands of a sandbox whose host ended its VM, its gateway gone be
 	});
 });
 
-it("a command that succeeded before its sandbox's VM ended keeps that end, where its host can still say so", async () => {
-	const memory = createMemoryStore();
-	const ends = new Map<string, unknown>();
-	const api = createComputeApi({
-		backend: {
-			...createStubBackend(),
-			exec: untilKilled,
-			keptCommands: {
-				result: async (_sandbox: string, command: string) => ends.get(command) ?? { running: true },
-				output: async () => ({ data: "", size: 0, ended: true }),
-			} as never,
+describe("the commands of a sandbox whose VM ended, its host still being asked how they did,", () => {
+	/** A host's answers, once `answers` is called: until then whoever asks waits, for as long as they care to. */
+	async function setupAsked() {
+		const memory = createMemoryStore();
+		const stub = createStubBackend();
+		const ends = new Map<string, () => unknown>();
+		let answers = () => {};
+		const answered = new Promise<void>((resolve) => {
+			answers = resolve;
+		});
+		/** Breaks a foreground command's call, as its VM's end does. */
+		let breaks = () => {};
+		const broken = new Promise<never>((_, reject) => {
+			breaks = () => reject(new KantelError("unavailable", "guest: EOF"));
+		});
+		broken.catch(() => undefined);
+		const result = async (_sandbox: string, command: string, how?: { readonly signal?: AbortSignal }) => {
+			await Promise.race([
+				answered,
+				new Promise((_, reject) => how?.signal?.addEventListener("abort", () => reject(new Error("let go")))),
+			]);
+			return ends.get(command)?.() ?? { running: true };
+		};
+		const gateway = () => {
+			const api = createComputeApi({
+				backend: {
+					...stub,
+					exec: (sandbox, request) =>
+						request.detached === true
+							? untilKilled(sandbox, request)
+							: Promise.race([untilKilled(sandbox, request), broken]),
+					// As a host says of one whose VM had ended.
+					start: async (...start) => ({ ...(await stub.start(...start)), bootedCold: true }),
+					keptCommands: { result, output: async () => ({ data: "", size: 0, ended: true }) } as never,
+				},
+				store: memory,
+				authenticatePerson: async () => PEOPLE["tom-token"],
+			});
+			opened.push(api);
+			const client = createKantelClient({
+				baseUrl: BASE_URL,
+				token: "tom-token",
+				fetch: (input, init) =>
+					api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
+			});
+			return { api, client };
+		};
+		// What runs the commands, what hears that the VM ended, and another.
+		const [runs, hears, other] = [gateway(), gateway(), gateway()];
+		const { id } = await runs.client.createSandbox({ type: "microvm", wait: true });
+		const run = async () => (await runs.client.runCommand(id, { command: "make", detached: true })).id;
+		const commands = { succeeded: await run(), failed: await run(), forgotten: await run(), cut: await run() };
+		const said = (exitCode: number) => () => ({ exitCode, stdout: "built\n", stderr: "", timedOut: false });
+		ends.set(commands.succeeded, said(0)).set(commands.failed, said(2));
+		ends.set(commands.forgotten, () => {
+			throw new KantelError("not_found", "no such command");
+		});
+		const states = async () =>
+			Object.fromEntries(
+				await Promise.all(
+					Object.entries(commands).map(async ([name, command]) => [name, (await memory.commands.get(command))?.state]),
+				),
+			);
+		return { id, run, commands, memory, hears, other, states, ends, said, breaks, answers: () => answers() };
+	}
+
+	const MEANWHILE = {
+		"a read of each": ({ client }: Gateway, id: string, commands: readonly string[]) =>
+			Promise.all(commands.map((command) => client.getCommand(id, command))),
+		"a list of them": ({ client }: Gateway, id: string) => client.listCommands(id),
+		"a sweep": ({ api }: Gateway) => api.service.sweep(),
+		"a start of it": ({ client }: Gateway, id: string) => client.startSandbox(id, { wait: true }),
+	};
+	type Gateway = { readonly api: ComputeApi; readonly client: ReturnType<typeof createKantelClient> };
+
+	it.each(
+		(Object.keys(MEANWHILE) as (keyof typeof MEANWHILE)[]).flatMap((what) =>
+			(["hears", "other"] as const).map((by) => ({ what, by })),
+		),
+	)("are ended as it says, whatever $what by the gateway that $by finds first", async ({ what, by }) => {
+		const made = await setupAsked();
+		const { id, commands, memory, hears, states, answers } = made;
+		await hears.api.service.reportExit(STUB_HOST_ID, id, GUARD_KILL);
+		// A start by the gateway that asks is its next work on the sandbox, and waits for the answer.
+		const doing = Promise.resolve(MEANWHILE[what](made[by], id, Object.values(commands)));
+		await Promise.race([doing, new Promise((resolve) => setTimeout(resolve, 2_000))]);
+		expect(await states()).toEqual({ succeeded: "running", failed: "running", forgotten: "running", cut: "running" });
+		answers();
+		await doing;
+		const later = what === "a start of it" ? await made.run() : undefined;
+		await vi.waitFor(async () =>
+			expect(await states()).toEqual({ succeeded: "exited", failed: "killed", forgotten: "killed", cut: "killed" }),
+		);
+		expect(await memory.commands.get(commands.succeeded)).toMatchObject({ exitCode: 0, stdout: "built\n" });
+		for (const command of [commands.failed, commands.forgotten, commands.cut]) {
+			// Booted again before its host had said, what went last is what it is said to have ended with.
+			const why = what === "a start of it" ? /killed: the sandbox/ : /out of memory: the host ran short/i;
+			expect((await memory.commands.get(command))?.stderr).toMatch(why);
+		}
+		if (later !== undefined) expect((await memory.commands.get(later))?.state).toBe("running");
+	});
+
+	it.each(["hears", "other"] as const)(
+		"is answered as its host says, to the call that ran it through the gateway that %s and broke as the VM ended",
+		async (by) => {
+			for (const succeeds of [true, false]) {
+				const made = await setupAsked();
+				const call = made[by].client.runCommand(made.id, { command: "make test" });
+				const id = await vi.waitFor(async () => {
+					const found = (await made.memory.unendedCommands(made.id)).find(({ command }) => command === "make test");
+					if (found === undefined) throw new Error("not run yet");
+					return found.id;
+				});
+				made.ends.set(id, made.said(succeeds ? 0 : 137));
+				made.breaks();
+				await made.hears.api.service.reportExit(STUB_HOST_ID, made.id, GUARD_KILL);
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				made.answers();
+				expect(await call).toMatchObject(succeeds ? { state: "exited", exitCode: 0 } : { state: "killed" });
+			}
 		},
-		store: memory,
-		authenticatePerson: async () => PEOPLE["tom-token"],
-	});
-	opened.push(api);
-	const tom = createKantelClient({
-		baseUrl: BASE_URL,
-		token: "tom-token",
-		fetch: (input, init) =>
-			api.fetch(new Request(input, init)).then((response) => response ?? new Response(null, { status: 404 })),
-	});
-	const { id } = await tom.createSandbox({ type: "microvm", wait: true });
-	const run = async () => (await tom.runCommand(id, { command: "make", detached: true })).id;
-	const [done, cut] = [await run(), await run()];
-	ends.set(done, { exitCode: 0, stdout: "built\n", stderr: "", timedOut: false });
-	await api.service.reportExit(STUB_HOST_ID, id, GUARD_KILL);
-	await vi.waitFor(async () => expect((await memory.commands.get(cut))?.state).toBe("killed"));
-	await vi.waitFor(async () =>
-		expect(await memory.commands.get(done)).toMatchObject({ state: "exited", exitCode: 0, stdout: "built\n" }),
 	);
+
+	it("a read is told of a success by the host itself, and never waits long for one that doesn't answer", async () => {
+		const { id, commands, memory, hears, other, answers } = await setupAsked();
+		const began = performance.now();
+		// As it is once the gateway that heard of the end has gone.
+		vi.spyOn(memory, "unendedCommands").mockImplementation(() => new Promise(() => undefined));
+		void hears.api.service.reportExit(STUB_HOST_ID, id, GUARD_KILL);
+		await vi.waitFor(async () => expect((await memory.sandboxes.get(id))?.state).toBe("error"));
+		expect((await other.client.getCommand(id, commands.succeeded)).state).toBe("running");
+		expect(performance.now() - began).toBeLessThan(3_000);
+		answers();
+		expect((await other.client.getCommand(id, commands.succeeded)).state).toBe("exited");
+		expect((await other.client.getCommand(id, commands.failed)).state).toBe("killed");
+	});
 });

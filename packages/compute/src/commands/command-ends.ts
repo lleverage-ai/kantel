@@ -17,6 +17,19 @@ export const ranInGoneMemory = (
 	{ memoryDropped }: Pick<StoredSandbox, "memoryDropped">,
 ): boolean => memoryGeneration < (memoryDropped?.generation ?? 0);
 
+/**
+ * How long after a machine ended its host may still be asked how the commands on it did (`memoryDropped.settlesAt`):
+ * longer than the gateway that recorded the end takes to ask (`RECONCILE_MS`), and to write what it was told.
+ */
+export const ENDED_SETTLES_MS = 10_000;
+
+/** Whether a command's machine has just ended, and its host may still say that the command had succeeded by then. */
+export const mayHaveSucceeded = (
+	command: Pick<StoredCommand, "memoryGeneration">,
+	sandbox: Pick<StoredSandbox, "memoryDropped">,
+	at: number,
+): boolean => ranInGoneMemory(command, sandbox) && at < (sandbox.memoryDropped?.settlesAt ?? 0);
+
 export interface CommandEndsOptions {
 	readonly store: ComputeStore;
 	readonly now: () => number;
@@ -46,7 +59,11 @@ export interface CommandEnds {
 		answered?: boolean,
 		certain?: boolean,
 	): Promise<{ readonly gone: C | StoredCommand } | "hold" | "unknown" | "end">;
-	endedWithMemory<C extends CommandHead>(command: C, sandbox?: StoredSandbox): Promise<C | StoredCommand | undefined>;
+	endedWithMemory<C extends CommandHead>(
+		command: C,
+		sandbox?: StoredSandbox,
+		told?: boolean,
+	): Promise<C | StoredCommand | undefined>;
 }
 
 export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
@@ -144,7 +161,8 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 	 *   anything ends in it (paused, or its source being stopped for the move, where only an answer from the source is
 	 *   still a real end), and its publishing kills it, or a failed boot or a rollback leaves it running; or its sandbox is
 	 *   being stopped or deleted, which kills it once its machine is down, or fails and leaves it running; or its call
-	 *   failed as its sandbox was booted again (a recovery resets the machine), whose publishing says whether it ended;
+	 *   failed as its sandbox was booted again (a recovery resets the machine), whose publishing says whether it ended, or
+	 *   as its machine ended, whose host may still say how it did;
 	 * - `unknown`: its sandbox or that kill couldn't be read or written, so whether its memory went isn't known: asked
 	 *   again;
 	 * - `end`: the end is its own, read from the memory it runs in (a boot that lets that memory go writes so before
@@ -161,8 +179,10 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 		try {
 			sandbox = await store.sandboxes.get(command.sandboxId);
 			// A success is a real end, whatever has become of the memory it ran in since.
-			const gone = certain ? undefined : await endedWithMemory(command, sandbox);
+			const gone = certain ? undefined : await endedWithMemory(command, sandbox, answered);
 			if (gone !== undefined) return { gone };
+			// Its call failed as its machine ended, which says nothing of whether it had succeeded: its host may yet.
+			if (!certain && sandbox !== undefined && mayHaveSucceeded(command, sandbox, now())) return "hold";
 		} catch {
 			return "unknown";
 		}
@@ -189,15 +209,21 @@ export function createCommandEnds(options: CommandEndsOptions): CommandEnds {
 	 * (`memoryDropped.why`), never asked of its backend (whose machine now is a new one, which doesn't know it) nor taken
 	 * as lost. Answers the command as it is then, or undefined where the rule doesn't apply. `sandbox`: its sandbox as
 	 * just read, if the caller has it.
+	 *
+	 * Nor does it apply yet where its machine has just ended (`mayHaveSucceeded`), unless its host has `told` the caller
+	 * how it ended: another may be asking, and a kill written first would lose the success it is told of.
 	 */
 	async function endedWithMemory<C extends CommandHead>(
 		command: C,
 		sandbox?: StoredSandbox,
+		told = false,
 	): Promise<C | StoredCommand | undefined> {
 		if (command.state !== "running") return undefined;
-		const dropped = (sandbox ?? (await store.sandboxes.get(command.sandboxId)))?.memoryDropped;
-		if (dropped === undefined || (command.memoryGeneration ?? 0) >= dropped.generation) return undefined;
+		const ranIn = sandbox ?? (await store.sandboxes.get(command.sandboxId));
+		const dropped = ranIn?.memoryDropped;
+		if (ranIn === undefined || dropped === undefined || !ranInGoneMemory(command, ranIn)) return undefined;
 		const at = now();
+		if (!told && mayHaveSucceeded(command, ranIn, at)) return undefined;
 		const killed = await settleCommand(command.id, (latest) =>
 			(latest.memoryGeneration ?? 0) < dropped.generation
 				? { ...latest, state: "killed", endedAt: at, durationMs: at - latest.startedAt, ...noted(latest, dropped.why) }

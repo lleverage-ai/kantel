@@ -153,8 +153,16 @@ export type StoredSandbox = Omit<
 	 * `generation` counts these (absent: 0), and `why` is what each command killed so says
 	 * (`StoredCommand.memoryGeneration`). Written as its new machine is published (`boot`), once the host has booted it
 	 * fresh, or with the `error` its machine's end puts it in (`reportExit`, `reportGone`).
+	 *
+	 * `settlesAt`, of a machine that ended: until then its host may still say that a command succeeded before that, and
+	 * whoever hasn't been told how one ended leaves it as it is (`endedWithMemory`).
 	 */
-	readonly memoryDropped?: { readonly at: number; readonly generation: number; readonly why: string };
+	readonly memoryDropped?: {
+		readonly at: number;
+		readonly generation: number;
+		readonly why: string;
+		readonly settlesAt?: number;
+	};
 	/**
 	 * A boot from its disk under way that lets go of the memory it was paused with once it has booted fresh: `why`, as
 	 * `memoryDropped.why` becomes when it is published. Only while it is `starting`: a boot that fails leaves the memory
