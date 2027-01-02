@@ -23,9 +23,6 @@ import (
 // TestMain makes the test binary a stand-in kantel-isolate when it is run as one (`<binary> serve --listen ...`), so
 // the native runtime's start is tested with its real command line.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 2 && os.Args[1] == "serve" && os.Args[2] == "config.capnp" {
-		os.Exit(fakeWorkerd())
-	}
 	if len(os.Args) > 1 && os.Args[1] == "serve" {
 		os.Exit(fakeRuntime(os.Args[2:]))
 	}
@@ -42,36 +39,6 @@ func dialAddress(at string) (network, address string) {
 		return "unix", path
 	}
 	return "tcp", strings.TrimPrefix(at, "http://")
-}
-
-// fakeWorkerd answers as workerd running the isolate worker did, from the config.capnp the host wrote in its
-// directory: on the http socket's address, with a /healthz that names no runtime.
-func fakeWorkerd() int {
-	raw, err := os.ReadFile("config.capnp")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	var addr string
-	for _, line := range strings.Split(string(raw), "\n") {
-		if strings.Contains(line, `name = "http"`) {
-			_, rest, _ := strings.Cut(line, `address = "`)
-			addr, _, _ = strings.Cut(rest, `"`)
-		}
-	}
-	l, err := net.Listen("tcp", addr)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	_ = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
-			_, _ = io.WriteString(w, `{"ok":true,"want":0,"idle":0,"sessions":0}`)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "exitCode": 0, "stdout": "workerd\n", "manifest": map[string]any{}})
-	}))
-	return 0
 }
 
 // fakeRuntime answers the runtime's HTTP API as kantel-isolate does, enough for the host's calls: /healthz with what

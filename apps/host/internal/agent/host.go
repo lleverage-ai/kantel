@@ -192,11 +192,11 @@ func New(cfg Config, version string, log *slog.Logger) (*Host, error) {
 		if err := h.startIsolates(runtime, confine); err != nil {
 			return nil, err
 		}
-	} else if want[isolate.Tier] {
-		log.Warn("isolate tier off: its runtime isn't installed", "runtime", cfg.IsolateRuntime)
+	} else if want[isolate.Tier] || all && cfg.IsolateRuntime == "native" {
+		log.Warn("isolate tier off: its runtime isn't installed; run the install command again", "runtime", cfg.IsolateRuntime)
 	}
 	if len(h.tiers) == 0 {
-		return nil, errors.New("this host can run no sandbox tier: run `kantel-host doctor`")
+		return nil, errors.New("this host can run no sandbox tier: run `kantel-host doctor`, or the install command again")
 	}
 	h.endUpgrades()
 	if cfg.ImagePatching {
@@ -308,26 +308,15 @@ func (h *Host) startMicroVMs(dest egress.Destinations, confine *fc.Confiner) err
 }
 
 // isolateRuntime is what the isolate tier runs on this host, and whether it is installed: isolate VMs, or kantel-isolate
-// on the host itself (or, on a host updated by its binary alone, workerd).
+// on the host itself. A native host installed before kantel-isolate has workerd instead, which ran every account's isolates
+// as the host's own user: it isn't run.
 func (h *Host) isolateRuntime(kvm bool) (isolate.Config, bool) {
 	cfg := h.cfg
 	run := isolate.Config{Runtime: cfg.IsolateRuntime, Firecracker: cfg.Firecracker, Binary: cfg.IsolateBinary, Assets: cfg.IsolateAssets}
 	if cfg.IsolateRuntime != "native" {
 		return run, kvm && fileExists(cfg.Firecracker) && fileExists(cfg.Kernel) && fileExists(cfg.IsolateImage)
 	}
-	if fileExists(cfg.IsolateBinary) && fileExists(cfg.IsolateAssets) {
-		return run, true
-	}
-	workerd, bundle := cfg.legacyNativeRuntime()
-	if workerd == "" {
-		return run, false
-	}
-	// A native host installed with workerd and updated to this binary alone (an update fetches kantel-host only):
-	// it keeps running workerd, rather than losing its isolates, until kantel-isolate is installed.
-	h.log.Warn("isolate tier on workerd, from before kantel-isolate: run the install command again to install kantel-isolate and its assets",
-		"workerd", workerd, "isolateBinary", cfg.IsolateBinary, "isolateAssets", cfg.IsolateAssets)
-	run.Binary, run.Assets, run.LegacyWorkerd, run.LegacyBundle = "", "", workerd, bundle
-	return run, true
+	return run, fileExists(cfg.IsolateBinary) && fileExists(cfg.IsolateAssets)
 }
 
 // startIsolates starts the isolate tier on run (isolateRuntime).
