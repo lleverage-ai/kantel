@@ -331,8 +331,11 @@ func (m *Manager) resumePaused(s *sandbox, machine *fc.Machine) error {
 	}
 	m.log.Error("couldn't resume a VM paused for a snapshot; stopping it", "sandbox", s.meta.ID, "err", err)
 	s.killedFor, s.killed = killedPaused, machine
-	machine.Kill()
-	return fmt.Errorf("sandbox %s couldn't be resumed after its snapshot, so it was stopped: %w", s.meta.ID, err)
+	outcome := "it was stopped"
+	if !machine.Kill() {
+		outcome = "its VM was killed, and hasn't gone yet"
+	}
+	return fmt.Errorf("sandbox %s couldn't be resumed after its snapshot, so %s: %w", s.meta.ID, outcome, err)
 }
 
 // killedPaused is the error the exit of a VM resumePaused gave up on is reported with.

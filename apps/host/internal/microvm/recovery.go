@@ -167,7 +167,16 @@ func (m *Manager) adopt(left leftovers) {
 	}
 	// One that isn't taken over, such as one whose start the restart cut short, doesn't run on with nothing to see it.
 	for _, s := range stopped {
+		if s.meta.Memory && len(left.vms.In(s.vmDir())) > 0 {
+			// What that start ran may have written its disk, which the memory it was stopped with would then go on over.
+			s.meta.Memory = false
+			_ = m.writeMeta(s)
+		}
 		m.endLeft(left.vms, s.vmDir(), 0, func() {})
+		// Stopping until it has gone, rather than said to be stopped with a VM that may write its disk.
+		s.mu.Lock()
+		_ = m.stoppedOnceGone(s, func() {})
+		s.mu.Unlock()
 	}
 }
 

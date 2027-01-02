@@ -10,7 +10,9 @@ import (
 )
 
 // Stop snapshots a running sandbox (memory too unless asked not to) and ends its VM. The snapshot is also kept as
-// the sandbox's newest automatic snapshot. An error once the VM is down, whatever failed, is a proto.StoppedError.
+// the sandbox's newest automatic snapshot. An error once the VM is down, whatever failed, is a proto.StoppedError. One whose
+// VM is killed and hasn't gone is an unavailable error, and no stop yet: it is stopping until the VM has gone, and then
+// stopped as asked, its memory kept where it was to be.
 func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (_ proto.SnapshotInfo, err error) {
 	s, err := m.get(p.SandboxID)
 	if err != nil {
@@ -43,13 +45,16 @@ func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (_ proto.Snapsho
 	if s.meta.State == proto.StateStopped && p.SnapshotID != "" {
 		return m.stopStopped(s, p, keepMemory)
 	}
+	if err := m.stillEnding(s.vmDir()); err != nil {
+		return proto.SnapshotInfo{}, err
+	}
 	if s.meta.State != proto.StateRunning || s.machine == nil {
 		return proto.SnapshotInfo{}, conflict("sandbox %s is %s, not running", s.meta.ID, s.meta.State)
 	}
 	t := timings{}
 	start := time.Now()
 	defer func() { m.log.Debug("stop", "sandbox", s.meta.ID, "timings", t) }()
-	if s.unresponsive == "" {
+	if s.unresponsive == "" && s.killed != s.machine {
 		// Bounded: a guest that doesn't answer is stopped without its sync, as a crash would leave its disk.
 		sctx, cancel := context.WithTimeout(ctx, stopSyncTimeout)
 		_ = s.guest.Sync(sctx)
@@ -74,6 +79,24 @@ func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (_ proto.Snapsho
 	}
 	m.closeSigning(s)
 	t.step("kill", &start)
+	s.meta.Error = ""
+	// Where it hasn't gone, no snapshot is made: the stop sent again takes one of the sandbox stopped since.
+	if err := m.stoppedOnceGone(s, func() { m.keepStopped(s, memory) }); err != nil {
+		return proto.SnapshotInfo{}, err
+	}
+	err = m.writeMeta(s)
+	m.emit(s)
+	if err != nil {
+		return proto.SnapshotInfo{}, err
+	}
+	snap, err := m.stopSnapshot(s, p.SnapshotID)
+	t.step("save", &start)
+	return snap, err
+}
+
+// keepStopped gives back what the host has for a stopped sandbox's VM, which has gone, and keeps the memory it was stopped
+// with (nil: none). Called with s.mu held.
+func (m *Manager) keepStopped(s *sandbox, memory *stoppedMemory) {
 	dropMemory(s.vmDir())
 	s.meta.Memory = memory != nil
 	if s.meta.Memory {
@@ -83,22 +106,11 @@ func (m *Manager) Stop(ctx context.Context, p proto.StopParams) (_ proto.Snapsho
 		}
 	}
 	m.dropLink(s)
-	s.meta.State = proto.StateStopped
 	// A bundle it was still waiting for is waited for again by its next start, which reserves it again.
 	m.releaseBundles(s, nil)
 	if s.meta.Memory {
 		s.suspends++
 	}
-	s.meta.Pid = 0
-	s.meta.Error = ""
-	err = m.writeMeta(s)
-	m.emit(s)
-	if err != nil {
-		return proto.SnapshotInfo{}, err
-	}
-	snap, err := m.stopSnapshot(s, p.SnapshotID)
-	t.step("save", &start)
-	return snap, err
 }
 
 // stopSnapshot is a stop's answer once the VM is down: a snapshot of the disk as id, the sandbox's newest automatic one,
@@ -182,10 +194,14 @@ func (sm *stoppedMemory) discard() {
 }
 
 // suspend pauses a sandbox's VM for its stop and, with keepMemory, writes its memory: nil when it is to be stopped cold,
-// as asked or because its VM won't pause, or won't resume after its snapshot failed. An error is that snapshot's, with
-// the VM running on. Called with s.mu held.
+// as asked or because its VM won't pause, was killed, or won't resume after its snapshot failed. An error is that
+// snapshot's, with the VM running on. Called with s.mu held.
 func (m *Manager) suspend(ctx context.Context, s *sandbox, keepMemory bool, t timings, since *time.Time) (*stoppedMemory, error) {
 	machine, vm := s.machine, s.vmDir()
+	if s.killed == machine {
+		// Killed by the host already, and on its way out: it pauses no more, and may never say so.
+		return nil, nil
+	}
 	if err := machine.Pause(ctx); err != nil {
 		// Its Firecracker doesn't answer (its API socket refused after a reconnect, say): stopped cold, its disk as a
 		// crash would leave it and its memory lost, rather than left running with the stop failed.

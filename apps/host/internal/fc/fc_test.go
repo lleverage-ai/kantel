@@ -269,12 +269,12 @@ func TestLaunchEndsAFirecrackerLeftInItsDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(left.Kill)
+	t.Cleanup(func() { left.Kill() })
 	next, err := Launch(context.Background(), LaunchConfig{Binary: binary, Dir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(next.Kill)
+	t.Cleanup(func() { next.Kill() })
 	select {
 	case <-left.Done():
 	case <-time.After(5 * time.Second):

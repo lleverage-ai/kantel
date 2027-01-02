@@ -150,12 +150,62 @@ func (m *Manager) holdResume(s *sandbox, size proto.Size) (release func(), err e
 	}, nil
 }
 
-// stillEnding refuses what would be made in the VM directory vm while the VM that ran there, killed, hasn't gone.
+// stillEnding refuses what would be made in the VM directory vm, or done with what is there, while the VM that ran there,
+// killed, hasn't gone: it may still write its disk.
 func (m *Manager) stillEnding(vm string) error {
 	if !m.ending.Has(vm) {
 		return nil
 	}
-	return &proto.Error{Code: proto.ErrUnavailable, Message: "the VM that ran there before was killed and hasn't gone yet; kantel-host's log names it, and keeps trying"}
+	return errStillEnding
+}
+
+// StillEnding is an unavailable error while the VM of a sandbox of this ID, or of a create of it that failed, was killed and
+// hasn't gone.
+func (m *Manager) StillEnding(id string) error {
+	if !validID(id) {
+		return nil
+	}
+	return m.stillEnding(filepath.Join(m.cfg.Root, "sandboxes", id, "vm"))
+}
+
+// errStillEnding is unavailable, after which Kantel still owes the sandbox its delete, and sends it again.
+var errStillEnding = &proto.Error{Code: proto.ErrUnavailable, Message: "its VM was killed and hasn't gone yet; try again once it has"}
+
+// onceGone runs then once the VM killed in the VM directory vm has gone: now, where none is ending there.
+func (m *Manager) onceGone(vm string, then func()) {
+	if !m.ending.Follow(vm, then) {
+		then()
+	}
+}
+
+// stoppedOnceGone has a sandbox whose VM was killed be stopped, and then give back what the VM had, once that has gone: now,
+// for the caller to record, or, with an error, whenever it does, recorded and said then. Until then it is stopping, which
+// refuses all that needs it running or stopped. Called with s.mu held, as then is.
+func (m *Manager) stoppedOnceGone(s *sandbox, then func()) error {
+	stopped := func() {
+		s.meta.State, s.meta.Pid = proto.StateStopped, 0
+		then()
+	}
+	record := func() {
+		if err := m.writeMeta(s); err != nil {
+			m.log.Warn("recording a sandbox whose VM was killed", "sandbox", s.meta.ID, "state", s.meta.State, "error", err)
+		}
+		m.emit(s)
+	}
+	later := m.ending.Follow(s.vmDir(), func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		stopped()
+		record()
+	})
+	if !later {
+		stopped()
+		return nil
+	}
+	// Written too: a restart of the host then ends the VM rather than take it on as running.
+	s.meta.State = proto.StateStopping
+	record()
+	return errStillEnding
 }
 
 // heldLocked is what the tier's machines hold against its budget: the memory of the sandboxes starting, resuming or

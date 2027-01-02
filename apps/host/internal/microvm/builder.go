@@ -234,7 +234,7 @@ func (m *Manager) customRootfs(ctx context.Context, build, owner string, img *pr
 		return "", "", "", err
 	}
 	_ = os.RemoveAll(work)
-	defer os.RemoveAll(work)
+	defer m.onceGone(filepath.Join(work, "vm"), func() { _ = os.RemoveAll(work) })
 	run := m.tpl.runBuilder
 	if run == nil {
 		run = m.bootBuilder
@@ -484,14 +484,13 @@ func (m *Manager) bootBuilder(ctx context.Context, job builderJob) (builderOutpu
 	if err != nil {
 		return builderOutput{}, err
 	}
-	defer m.cfg.Network.Remove(link)
+	defer m.onceGone(vm, func() { m.removeLink(&link) })
 	// So a host that restarts while it builds can free its link (reapInterruptedBuilds).
 	if err := os.WriteFile(filepath.Join(job.dir, buildSlotFile), []byte(strconv.Itoa(link.Slot)), 0o600); err != nil {
 		return builderOutput{}, err
 	}
 	bld := &sandbox{meta: meta{ID: job.id, Egress: job.egress, Owner: job.owner}, link: &link}
 	m.attach(bld, link.Slot)
-	defer m.detach(link.Slot)
 	machine, err := m.launch(ctx, vm, fc.LaunchConfig{Images: []string{kernel, m.cfg.Initrd}})
 	if err != nil {
 		return builderOutput{}, err

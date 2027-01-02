@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
+	"github.com/lleverage-ai/kantel/apps/host/internal/fc/fctest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/mounts"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -199,7 +200,7 @@ func TestABootOfAGuestThatNeverAnswers(t *testing.T) {
 		}})
 		s := pausedSandbox(t, m)
 		s.meta.Mounts = []proto.Mount{{Kind: proto.MountBucket, Path: "/data", BucketSourceID: "bks_1"}}
-		if err := os.WriteFile(filepath.Join(s.vmDir(), standInSilent), []byte(silent), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(s.vmDir(), fctest.Silent), []byte(silent), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		info, err := m.Resume(context.Background(), proto.ResumeParams{SandboxID: s.meta.ID}, false)

@@ -3,7 +3,6 @@ package fc
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -22,12 +21,14 @@ import (
 // to go, never because it was killed: one in the middle of a write to a disk that doesn't answer stays until the write
 // ends, and a large one takes seconds to give its memory back.
 
-// LeftoverExit is how long a start waits for a killed process to have gone, before it goes on with it counted (Ending).
+// LeftoverExit is how long a start of the host waits for a killed process to have gone, before it goes on with it counted
+// (Ending), and a launch for one noted where it is to work.
 // Tests shorten it.
 var LeftoverExit = 10 * time.Second
 
-// killedExit is how long Machine.Kill waits for its process.
-var killedExit = 5 * time.Second
+// KilledExit is how long Machine.Kill waits for its process: a stop or a delete fails where it hasn't gone by then, so time
+// for a large VM to give its memory back. Tests shorten it.
+var KilledExit = 30 * time.Second
 
 // endAgain is how often a process that hasn't gone is looked at, and killed again in case that failed.
 const endAgain = time.Second
@@ -43,6 +44,8 @@ type endingVM struct {
 	dir       string
 	procs     []*os.Process
 	memoryMiB int64
+	// then is what is to follow its end, in order (Ending.mu).
+	then []func()
 }
 
 func NewEnding(log *slog.Logger) *Ending { return &Ending{log: log} }
@@ -70,15 +73,39 @@ func (e *Ending) Has(dir string) bool {
 	return slices.ContainsFunc(e.vms, func(vm *endingVM) bool { return vm.dir == filepath.Clean(dir) })
 }
 
-// wait waits for the VM whose directory is dir to have gone, for LeftoverExit at most, and says whether it has.
-func (e *Ending) wait(ctx context.Context, dir string) bool {
-	for deadline := time.Now().Add(LeftoverExit); e.Has(dir); {
-		if ctx.Err() != nil || time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(10 * time.Millisecond)
+// Follow has then run once the VM whose directory is dir has gone, after all that was to follow its end before. False, and
+// then isn't run, where none is among them: what is to follow it may be done now. The caller mustn't hold what then waits
+// for while it waits for the VM itself.
+func (e *Ending) Follow(dir string, then func()) bool {
+	if e == nil {
+		return false
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	i := slices.IndexFunc(e.vms, func(vm *endingVM) bool { return vm.dir == filepath.Clean(dir) })
+	if i < 0 {
+		return false
+	}
+	e.vms[i].then = append(e.vms[i].then, then)
 	return true
+}
+
+// follow does what is to follow vm's end, and then no longer counts it.
+func (e *Ending) follow(vm *endingVM) {
+	for {
+		e.mu.Lock()
+		next := vm.then
+		vm.then = nil
+		if len(next) == 0 {
+			e.vms = slices.DeleteFunc(e.vms, func(other *endingVM) bool { return other == vm })
+			e.mu.Unlock()
+			return
+		}
+		e.mu.Unlock()
+		for _, then := range next {
+			then()
+		}
+	}
 }
 
 // End ends the processes an earlier run of the host left working in dir (Processes.In), and runs then once they have gone:
@@ -97,15 +124,16 @@ func (e *Ending) End(dir string, left []Left, then func()) {
 		then()
 		return
 	}
-	e.keep(vm, failed, then)
+	vm.then = append(vm.then, then)
+	e.keep(vm, failed)
 }
 
 func (vm *endingVM) gone() bool {
 	return !slices.ContainsFunc(vm.procs, func(p *os.Process) bool { return !exited(p) })
 }
 
-// keep has e count vm until it has gone.
-func (e *Ending) keep(vm *endingVM, failed error, then func()) {
+// keep has e count vm until it has gone, and what is to follow that (Follow) is done.
+func (e *Ending) keep(vm *endingVM, failed error) {
 	if e == nil {
 		return
 	}
@@ -126,10 +154,7 @@ func (e *Ending) keep(vm *endingVM, failed error, then func()) {
 	go func() {
 		for since := time.Now(); ; time.Sleep(endAgain) {
 			if vm.gone() {
-				then()
-				e.mu.Lock()
-				e.vms = slices.DeleteFunc(e.vms, func(other *endingVM) bool { return other == vm })
-				e.mu.Unlock()
+				e.follow(vm)
 				e.log.Info("a VM's process that was killed has gone", "dir", vm.dir, "pids", pids, "after", time.Since(since).Round(time.Second))
 				return
 			}

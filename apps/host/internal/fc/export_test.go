@@ -3,17 +3,9 @@ package fc
 import (
 	"os"
 	"syscall"
-	"testing"
-	"time"
 )
 
 // What the tests in package fc_test need of the package: they use fctest, which imports it.
-
-func ShortKill(t *testing.T, d time.Duration) {
-	was := killedExit
-	killedExit = d
-	t.Cleanup(func() { killedExit = was })
-}
 
 func Exited(proc *os.Process) bool { return exited(proc) }
 

@@ -36,11 +36,16 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot boo
 			err = &proto.MemoryDroppedError{Err: err}
 		}
 	}()
+	if err := m.stillEnding(s.vmDir()); err != nil {
+		return proto.SandboxInfo{}, err
+	}
 	if s.meta.State == proto.StateRunning && s.machine != nil {
 		if p.Reset {
 			hadMemory = true
 			// Its disk kept and its memory lost, and booted cold from that disk below, with the egress and signing p gives it.
-			m.reset(s, "asked to")
+			if err := m.reset(s, "asked to"); err != nil {
+				return proto.SandboxInfo{}, err
+			}
 			coldBoot = true
 		} else if !m.answers(ctx, s) {
 			return proto.SandboxInfo{}, ErrNotAnswering
@@ -107,9 +112,10 @@ func (m *Manager) Resume(ctx context.Context, p proto.ResumeParams, coldBoot boo
 	}
 	source, err := m.startMachineOf(ctx, s, size, p, coldBoot, t, ph, &start)
 	if err != nil {
-		m.endMachine(s)
-		// What it ran wrote on its disks isn't in the memory it was stopped with, which would go on over those it knew.
-		if writes == nil || writes.written() {
+		ended := m.endMachine(s)
+		// What it ran wrote on its disks, or may yet, isn't in the memory it was stopped with, which would go on over those it
+		// knew.
+		if ended != nil || writes == nil || writes.written() {
 			s.meta.Memory = false
 		}
 		if werr := m.writeMeta(s); werr != nil {

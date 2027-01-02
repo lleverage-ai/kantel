@@ -9,7 +9,8 @@ import (
 
 // Delete ends a sandbox and removes its disk and automatic snapshots. Saved snapshots stay, kept ones too
 // (KeepSnapshot): their links hold the files. Its exports for a move go too, and an import of it under way here ends
-// (sandboxmove.go): a delete of an ID the host has only an import of is done once that is gone.
+// (sandboxmove.go): a delete of an ID the host has only an import of is done once that is gone. One whose VM is killed and
+// hasn't gone is refused, unavailable, and stops once it has: the next delete finds it stopped, its disk there.
 func (m *Manager) Delete(ctx context.Context, id string) error {
 	return m.deleteSandbox(id, false)
 }
@@ -36,10 +37,16 @@ func (m *Manager) deleteSandbox(id string, keepSnapshots bool) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Nothing of it goes while its VM may still write there: it stays, to be deleted once that has gone.
+	if err := m.stillEnding(s.vmDir()); err != nil {
+		return err
+	}
 	if s.machine != nil {
-		machine := s.machine
-		s.machine = nil
-		machine.Kill()
+		// The memory it was last started from isn't its disk's any more, should it stay, stopped.
+		s.meta.Memory = false
+		if err := m.endMachine(s); err != nil {
+			return err
+		}
 	}
 	if s.guest != nil {
 		// Another may be made with this ID, at the same path: nothing on its way to this one reaches it.
