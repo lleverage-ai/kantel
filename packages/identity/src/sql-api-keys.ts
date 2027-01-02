@@ -13,6 +13,7 @@ import {
 	KantelError,
 	type ProjectId,
 	type RequireSystemOptions,
+	type Role,
 	requireSystem,
 	roleSatisfies,
 } from "@kantel/contracts";
@@ -38,7 +39,6 @@ import {
 	inJsonList,
 	newId,
 	notFound,
-	ORGANISATION_SCOPE,
 	requireRoleValue,
 	SELECT_KEYS,
 } from "./sql-rows.ts";
@@ -50,7 +50,7 @@ export interface SqlApiKeysOptions {
 	readonly workerOptions: RequireSystemOptions;
 	readonly access: Pick<
 		SqlAccess,
-		"keyById" | "keyIsLive" | "requireMember" | "requireRole" | "resolveRole" | "serviceIn"
+		"keyById" | "keyIsLive" | "loadRolesIn" | "requireMember" | "requireRole" | "serviceIn"
 	>;
 	readonly emit: EmitAudit;
 }
@@ -62,7 +62,7 @@ export type SqlApiKeys = Pick<
 
 export function createSqlApiKeys(options: SqlApiKeysOptions): SqlApiKeys {
 	const { driver, clock, workerOptions, emit } = options;
-	const { keyById, keyIsLive, requireMember, requireRole, resolveRole, serviceIn } = options.access;
+	const { keyById, keyIsLive, loadRolesIn, requireMember, requireRole, serviceIn } = options.access;
 
 	/** When this instance last recorded each key's use, so a busy key skips the write it would not change. */
 	const usesRecorded = new Map<ApiKeyId, number>();
@@ -95,6 +95,7 @@ export function createSqlApiKeys(options: SqlApiKeysOptions): SqlApiKeys {
 			const role = requireRoleValue(input.role);
 			const permissions = apiKeyPermissions(input.permissions);
 			checkApiKeyScope(scope, { projectIds, role, permissions });
+			let roleOn: ((projectId: ProjectId | undefined) => Role | undefined) | undefined;
 			if (scope === "organisation") {
 				// A key never mints a key that reaches past its own projects; only a person (or Kantel) issues one.
 				if (callsWithKey(ctx.actor)) throw forbidden("an API key cannot issue an organisation key");
@@ -106,12 +107,26 @@ export function createSqlApiKeys(options: SqlApiKeysOptions): SqlApiKeys {
 					[ctx.organisationId, JSON.stringify(projectIds)],
 				);
 				if (found.length !== projectIds.length) throw notFound("project");
-				for (const projectId of projectIds) await requireRole(ctx.actor, ctx.organisationId, projectId, "admin");
+				if (ctx.actor.kind === "agent") {
+					throw forbidden("identity never authorises an agent; the runtime does, by session");
+				}
+				roleOn = await loadRolesIn(ctx.actor, ctx.organisationId, { projectsVerified: true });
+				for (const projectId of projectIds) {
+					const held = roleOn(projectId);
+					if (held === undefined || !roleSatisfies(held, "admin")) throw forbidden("needs admin on the project");
+				}
 			}
 			await serviceIn(ctx.organisationId, input.serviceId);
 			const name = apiKeyName(input.name);
 			// A permission reaches beyond the key's projects, so only an organisation admin may hand one out.
-			if (permissions !== undefined) await requireRole(ctx.actor, ctx.organisationId, undefined, "admin");
+			if (permissions !== undefined) {
+				if (roleOn !== undefined) {
+					const held = roleOn(undefined);
+					if (held === undefined || !roleSatisfies(held, "admin")) throw forbidden("needs admin on the organisation");
+				} else {
+					await requireRole(ctx.actor, ctx.organisationId, undefined, "admin");
+				}
+			}
 			const now = clock.now();
 			if (input.expiresAt !== undefined && input.expiresAt <= now) {
 				throw new KantelError("invalid", "a key cannot expire before it is issued");
@@ -188,8 +203,25 @@ export function createSqlApiKeys(options: SqlApiKeysOptions): SqlApiKeys {
 		async revokeApiKey(ctx, keyId) {
 			const key = await keyById(keyId);
 			if (key === undefined || key.organisationId !== ctx.organisationId) throw notFound("API key");
-			if (scopeOfKey(key) === "organisation") await requireRole(ctx.actor, ctx.organisationId, undefined, "admin");
-			for (const projectId of key.projectIds) await requireRole(ctx.actor, ctx.organisationId, projectId, "admin");
+			const orgKey = scopeOfKey(key) === "organisation";
+			if (orgKey && key.projectIds.length === 0) {
+				await requireRole(ctx.actor, ctx.organisationId, undefined, "admin");
+			} else if (!orgKey && key.projectIds.length === 1) {
+				await requireRole(ctx.actor, ctx.organisationId, key.projectIds[0], "admin");
+			} else if (orgKey || key.projectIds.length > 0) {
+				if (ctx.actor.kind === "agent") {
+					throw forbidden("identity never authorises an agent; the runtime does, by session");
+				}
+				const roleOn = await loadRolesIn(ctx.actor, ctx.organisationId, { projectIds: key.projectIds });
+				if (orgKey) {
+					const held = roleOn(undefined);
+					if (held === undefined || !roleSatisfies(held, "admin")) throw forbidden("needs admin on the organisation");
+				}
+				for (const projectId of key.projectIds) {
+					const held = roleOn(projectId);
+					if (held === undefined || !roleSatisfies(held, "admin")) throw forbidden("needs admin on the project");
+				}
+			}
 			if (key.revokedAt !== undefined) return;
 			// Only the call that sets `revoked_at` audits; a concurrent second revocation is the same no-op as a late one.
 			const revoked = await driver.query<{ id: unknown }>(
@@ -218,35 +250,22 @@ export function createSqlApiKeys(options: SqlApiKeysOptions): SqlApiKeys {
 							`${SELECT_KEYS} WHERE k.organisation_id = ? AND k.service_id = ? ORDER BY k.seq`,
 							[ctx.organisationId, String(serviceId)],
 						);
-			/** By project ID, and `*` for the organisation. */
-			const administers = new Map<string, Promise<boolean>>();
-			const isAdminOn = (projectId: ProjectId | undefined): Promise<boolean> => {
-				const cacheKey = projectId ?? ORGANISATION_SCOPE;
-				let answer = administers.get(cacheKey);
-				if (answer === undefined) {
-					answer = resolveRole(ctx.actor, ctx.organisationId, projectId).then(
-						(held) => held !== undefined && roleSatisfies(held, "admin"),
-					);
-					administers.set(cacheKey, answer);
-				}
-				return answer;
+			if (rows.length === 0) return [];
+			const keys = rows.map(apiKeyOf);
+			const projectIds = keys.flatMap((key) => (scopeOfKey(key) === "organisation" ? [] : key.projectIds));
+			const roleOn = await loadRolesIn(ctx.actor, ctx.organisationId, { projectIds });
+			const isAdminOn = (projectId: ProjectId | undefined): boolean => {
+				const held = roleOn(projectId);
+				return held !== undefined && roleSatisfies(held, "admin");
 			};
 			const listed: ApiKey[] = [];
-			for (const row of rows) {
-				const key = apiKeyOf(row);
+			for (const key of keys) {
 				// An organisation key is shown to an organisation-wide admin only.
 				if (scopeOfKey(key) === "organisation") {
-					if (await isAdminOn(undefined)) listed.push(key);
+					if (isAdminOn(undefined)) listed.push(key);
 					continue;
 				}
-				let every = true;
-				for (const projectId of key.projectIds) {
-					if (!(await isAdminOn(projectId))) {
-						every = false;
-						break;
-					}
-				}
-				if (every) listed.push(key);
+				if (key.projectIds.every((projectId) => isAdminOn(projectId))) listed.push(key);
 			}
 			return listed;
 		},

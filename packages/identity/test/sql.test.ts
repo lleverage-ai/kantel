@@ -507,5 +507,98 @@ for (const kind of testDatabaseKinds()) {
 				expect(["One", "Two"]).toContain(winner.user.name);
 			});
 		});
+
+		it("resolves roles in one statement, batches multi-project API-key checks, and honours immediate revocation", async () => {
+			await withDatabase(kind, async (driver) => {
+				let statements = 0;
+				const traced: SqlDriver = {
+					dialect: driver.dialect,
+					query(sql, params) {
+						statements += 1;
+						return driver.query(sql, params);
+					},
+					batch(batch) {
+						statements += batch.length;
+						return driver.batch(batch);
+					},
+					...(driver.batchQuery === undefined
+						? {}
+						: {
+								batchQuery(batch) {
+									statements += batch.length;
+									return driver.batchQuery!(batch);
+								},
+							}),
+				};
+				const clock = new ManualClock();
+				const identity = createSqlIdentity({ driver: traced, clock });
+				const { admin, organisation, alpha, beta, service } = await tenant(identity);
+				const extra = [alpha.id, beta.id];
+				for (let index = 0; index < 6; index += 1) {
+					extra.push((await identity.createProject(admin, { name: `p-${index}` })).id);
+				}
+				const orgKey = await identity.issueApiKey(admin, {
+					serviceId: service.id,
+					scope: "organisation",
+					role: "operator",
+					permissions: ["create_projects"],
+				});
+				const keyActor = { kind: "service" as const, serviceId: service.id, keyId: orgKey.key.id };
+
+				// Single-statement roleOf for human binding and API key, including missing scopes.
+				statements = 0;
+				expect(await identity.roleOf(WORKER, admin.actor, organisation.id, alpha.id)).toBe("admin");
+				expect(statements).toBe(1);
+				statements = 0;
+				expect(await identity.roleOf(WORKER, keyActor, organisation.id, alpha.id)).toBe("operator");
+				expect(statements).toBe(1);
+				statements = 0;
+				expect(await identity.roleOf(WORKER, admin.actor, organisation.id, "prj_missing")).toBeUndefined();
+				expect(statements).toBe(1);
+
+				// Batched issueApiKey / listApiKeys / revokeApiKey across 8 projects (constant statement count).
+				statements = 0;
+				const multi = await identity.issueApiKey(admin, {
+					serviceId: service.id,
+					projectIds: extra,
+					role: "viewer",
+				});
+				expect(statements).toBeLessThanOrEqual(5);
+
+				statements = 0;
+				const listed = await identity.listApiKeys(admin);
+				expect(listed.map((key) => key.id)).toContain(multi.key.id);
+				expect(statements).toBeLessThanOrEqual(5);
+
+				statements = 0;
+				await identity.revokeApiKey(admin, multi.key.id);
+				expect(statements).toBeLessThanOrEqual(5);
+
+				// Revoking a key or role cuts off the very next call immediately.
+				await identity.revokeApiKey(admin, orgKey.key.id);
+				expect(await identity.roleOf(WORKER, keyActor, organisation.id, alpha.id)).toBeUndefined();
+
+				const member = await identity.createUser(admin, { name: "Grace", email: "grace@example.test" });
+				await identity.grantRole(admin, {
+					principal: { kind: "user", userId: member.id },
+					projectId: alpha.id,
+					role: "admin",
+				});
+				const memberCtx = { actor: { kind: "human" as const, userId: member.id }, organisationId: organisation.id };
+				const memberKey = await identity.issueApiKey(memberCtx, {
+					serviceId: service.id,
+					projectIds: [alpha.id],
+					role: "viewer",
+				});
+				await identity.revokeRole(admin, {
+					principal: { kind: "user", userId: member.id },
+					projectId: alpha.id,
+				});
+				expect(await identity.roleOf(WORKER, memberCtx.actor, organisation.id, alpha.id)).toBeUndefined();
+				await expect(identity.revokeApiKey(memberCtx, memberKey.key.id)).rejects.toMatchObject({
+					code: "forbidden",
+				});
+			});
+		});
 	});
 }

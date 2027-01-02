@@ -54,6 +54,15 @@ export interface SqlAccess {
 	serviceIn(organisationId: OrganisationId, serviceId: ServiceId): Promise<ServiceIdentity>;
 	/** The strongest role `actor` holds on `projectId`, or on the organisation as a whole when it is absent. */
 	resolveRole(actor: Actor, organisationId: OrganisationId, projectId?: ProjectId): Promise<Role | undefined>;
+	/**
+	 * Loads `actor`'s roles across `organisationId` once for checking several scopes in one call (never cached across
+	 * calls, so revocations still take effect immediately on the next call).
+	 */
+	loadRolesIn(
+		actor: Actor,
+		organisationId: OrganisationId,
+		options?: { readonly projectIds?: readonly ProjectId[]; readonly projectsVerified?: boolean },
+	): Promise<(projectId: ProjectId | undefined) => Role | undefined>;
 	/** Refuses an actor without `needed` there. */
 	requireRole(
 		actor: Actor,
@@ -127,6 +136,25 @@ export function createSqlAccess({ driver, clock }: { readonly driver: SqlDriver;
 		return serviceOf(row);
 	}
 
+	/** SQL `EXISTS` predicate confirming the organisation (and optional project in it) exists; undefined for non-string IDs. */
+	function scopePredicate(
+		organisationId: OrganisationId,
+		projectId: ProjectId | undefined,
+	): { readonly sql: string; readonly params: readonly SqlValue[] } | undefined {
+		if (typeof organisationId !== "string") return undefined;
+		if (projectId === undefined) {
+			return {
+				sql: "EXISTS (SELECT 1 FROM identity_organisations o WHERE o.id = ?)",
+				params: [organisationId],
+			};
+		}
+		if (typeof projectId !== "string") return undefined;
+		return {
+			sql: "EXISTS (SELECT 1 FROM identity_projects p JOIN identity_organisations o ON o.id = p.organisation_id WHERE p.id = ? AND p.organisation_id = ?)",
+			params: [projectId, organisationId],
+		};
+	}
+
 	/** The strongest role `actor` holds on `projectId`, or on the organisation as a whole when it is absent. */
 	async function resolveRole(
 		actor: Actor,
@@ -135,10 +163,17 @@ export function createSqlAccess({ driver, clock }: { readonly driver: SqlDriver;
 	): Promise<Role | undefined> {
 		if (actor.kind === "system") return "admin";
 		if (actor.kind === "agent") return undefined;
-		if (!(await scopeExists(organisationId, projectId))) return undefined;
+		const scope = scopePredicate(organisationId, projectId);
+		if (scope === undefined) return undefined;
 		if (actor.kind === "service" && actor.keyId !== undefined) {
-			const key = await keyById(actor.keyId);
-			if (key === undefined || key.serviceId !== actor.serviceId || key.organisationId !== organisationId) {
+			if (typeof actor.keyId !== "string") return undefined;
+			const [row] = await driver.query<ApiKeyRow>(`${SELECT_KEYS} WHERE k.id = ? AND ${scope.sql}`, [
+				actor.keyId,
+				...scope.params,
+			]);
+			if (row === undefined) return undefined;
+			const key = apiKeyOf(row);
+			if (key.serviceId !== actor.serviceId || key.organisationId !== organisationId) {
 				return undefined;
 			}
 			if (!keyIsLive(key)) return undefined;
@@ -151,10 +186,98 @@ export function createSqlAccess({ driver, clock }: { readonly driver: SqlDriver;
 		if (principal === undefined) return undefined;
 		const [kind, id] = principalColumns(principal);
 		const rows = await driver.query<{ role: unknown }>(
-			"SELECT role FROM identity_role_bindings WHERE organisation_id = ? AND principal_kind = ? AND principal_id = ? AND (scope = ? OR scope = ?)",
-			[organisationId, kind, id, ORGANISATION_SCOPE, projectId ?? ORGANISATION_SCOPE],
+			`SELECT role FROM identity_role_bindings WHERE organisation_id = ? AND principal_kind = ? AND principal_id = ? AND (scope = ? OR scope = ?) AND ${scope.sql}`,
+			[organisationId, kind, id, ORGANISATION_SCOPE, projectId ?? ORGANISATION_SCOPE, ...scope.params],
 		);
 		return strongestRole(rows.map((row) => String(row.role) as Role).filter((role) => ROLES.includes(role)));
+	}
+
+	async function existingProjectsIn(
+		organisationId: OrganisationId,
+		projectIds: readonly ProjectId[],
+	): Promise<ReadonlySet<string>> {
+		const unique = [...new Set(projectIds.filter((id): id is ProjectId => typeof id === "string"))];
+		if (unique.length === 0) return new Set();
+		const rows = await driver.query<{ id: unknown }>(
+			`SELECT p.id FROM identity_projects p WHERE p.organisation_id = ? AND ${inJsonList(driver.dialect, "p.id")}`,
+			[organisationId, JSON.stringify(unique)],
+		);
+		return new Set(rows.map((row) => String(row.id)));
+	}
+
+	async function loadRolesIn(
+		actor: Actor,
+		organisationId: OrganisationId,
+		options: { readonly projectIds?: readonly ProjectId[]; readonly projectsVerified?: boolean } = {},
+	): Promise<(projectId: ProjectId | undefined) => Role | undefined> {
+		if (actor.kind === "system") return () => "admin";
+		if (actor.kind === "agent" || typeof organisationId !== "string") return () => undefined;
+		const projectsVerified = options.projectsVerified === true;
+		const askedProjects = options.projectIds ?? [];
+		if (actor.kind === "service" && actor.keyId !== undefined) {
+			if (typeof actor.keyId !== "string") return () => undefined;
+			const [row] = await driver.query<ApiKeyRow>(
+				`${SELECT_KEYS} WHERE k.id = ? AND EXISTS (SELECT 1 FROM identity_organisations o WHERE o.id = ?)`,
+				[actor.keyId, organisationId],
+			);
+			if (row === undefined) return () => undefined;
+			const key = apiKeyOf(row);
+			if (key.serviceId !== actor.serviceId || key.organisationId !== organisationId || !keyIsLive(key)) {
+				return () => undefined;
+			}
+			const orgScoped = scopeOfKey(key) === "organisation";
+			const allowedProjects = orgScoped ? undefined : new Set(key.projectIds);
+			const existing = projectsVerified
+				? undefined
+				: await existingProjectsIn(
+						organisationId,
+						orgScoped ? askedProjects : askedProjects.filter((id) => allowedProjects?.has(id) === true),
+					);
+			return (projectId) => {
+				if (projectId !== undefined) {
+					if (typeof projectId !== "string") return undefined;
+					if (existing !== undefined && !existing.has(projectId)) return undefined;
+				}
+				if (orgScoped) return key.role;
+				return projectId !== undefined && allowedProjects?.has(projectId) === true ? key.role : undefined;
+			};
+		}
+		const principal = principalOf(actor);
+		if (principal === undefined) return () => undefined;
+		const [kind, id] = principalColumns(principal);
+		const rows = await driver.query<{ scope: unknown; role: unknown }>(
+			"SELECT scope, role FROM identity_role_bindings WHERE organisation_id = ? AND principal_kind = ? AND principal_id = ? AND EXISTS (SELECT 1 FROM identity_organisations o WHERE o.id = ?)",
+			[organisationId, kind, id, organisationId],
+		);
+		let orgRole: Role | undefined;
+		const byProject = new Map<string, Role>();
+		for (const row of rows) {
+			const role = String(row.role) as Role;
+			if (!ROLES.includes(role)) continue;
+			const scope = String(row.scope);
+			if (scope === ORGANISATION_SCOPE) {
+				orgRole = strongestRole(orgRole === undefined ? [role] : [orgRole, role]);
+			} else {
+				const prev = byProject.get(scope);
+				byProject.set(scope, strongestRole(prev === undefined ? [role] : [prev, role]) ?? role);
+			}
+		}
+		if (orgRole === undefined && byProject.size === 0) return () => undefined;
+		const existing = projectsVerified
+			? undefined
+			: await existingProjectsIn(
+					organisationId,
+					orgRole !== undefined ? askedProjects : askedProjects.filter((pid) => byProject.has(pid)),
+				);
+		return (projectId) => {
+			if (projectId === undefined) return orgRole;
+			if (typeof projectId !== "string") return undefined;
+			if (existing !== undefined && !existing.has(projectId)) return undefined;
+			const projectRole = byProject.get(projectId);
+			if (orgRole === undefined) return projectRole;
+			if (projectRole === undefined) return orgRole;
+			return strongestRole([orgRole, projectRole]);
+		};
 	}
 
 	async function requireRole(
@@ -196,16 +319,19 @@ export function createSqlAccess({ driver, clock }: { readonly driver: SqlDriver;
 
 	/** Whether `actor` calls with a live organisation key of `organisationId` that carries `create_projects`. */
 	async function keyMayCreateProjects(actor: Actor, organisationId: OrganisationId): Promise<boolean> {
-		if (actor.kind !== "service" || actor.keyId === undefined) return false;
-		const key = await keyById(actor.keyId);
+		if (actor.kind !== "service" || typeof actor.keyId !== "string" || typeof organisationId !== "string") return false;
+		const [row] = await driver.query<ApiKeyRow>(
+			`${SELECT_KEYS} WHERE k.id = ? AND EXISTS (SELECT 1 FROM identity_organisations o WHERE o.id = ?)`,
+			[actor.keyId, organisationId],
+		);
+		if (row === undefined) return false;
+		const key = apiKeyOf(row);
 		return (
-			key !== undefined &&
 			key.serviceId === actor.serviceId &&
 			key.organisationId === organisationId &&
 			keyIsLive(key) &&
 			scopeOfKey(key) === "organisation" &&
-			(key.permissions ?? []).includes("create_projects") &&
-			(await scopeExists(organisationId, undefined))
+			(key.permissions ?? []).includes("create_projects")
 		);
 	}
 
@@ -267,6 +393,7 @@ export function createSqlAccess({ driver, clock }: { readonly driver: SqlDriver;
 		projectIn,
 		serviceIn,
 		resolveRole,
+		loadRolesIn,
 		requireRole,
 		requireMember,
 		keyMayCreateProjects,
