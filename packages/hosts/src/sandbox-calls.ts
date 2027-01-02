@@ -37,13 +37,13 @@ export function createSandboxCalls({
 		{ hostId, placed, waited }: SandboxAt = {},
 		{ asks = false, stated = false } = {},
 	) => {
-		const named = placed ?? (hostId === undefined ? undefined : { hostId });
-		const placement = named === undefined || stated ? await placementOf(sandboxId) : undefined;
-		const whole = named === undefined ? placement : placed;
-		const at = whole === undefined ? { hostId: hostId ?? "" } : placedAs(whole);
+		const unread = placed === undefined && hostId === undefined;
+		const placement = unread || stated ? await placementOf(sandboxId) : undefined;
+		const read = unread ? placement : placed;
+		const at = read === undefined ? { hostId: hostId as string } : placedAs(read);
 		if (placement !== undefined) requirePlaced(placement, at, asks);
 		// Whoever names the host alone, or what it read elsewhere, has done so just now.
-		const since = readAt(placement ?? placed ?? at) ?? Infinity;
+		const since = readAt(placement ?? read ?? at) ?? Infinity;
 		const sent = { sandboxId, hostId: at.hostId, since, waited: waited === true && placement === undefined };
 		const held = heldTo(records, sent, { rule: "placed", at, ...(asks ? { asks } : {}) });
 		return { hostId: at.hostId, placement, ...held };
