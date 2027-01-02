@@ -74,7 +74,9 @@ const noHost = (error: unknown): undefined => {
 };
 
 export interface BackendPlacementsOptions {
-	readonly hosts: Pick<HostsService, "get" | "sandboxes">;
+	readonly hosts: Pick<HostsService, "get" | "sandboxes"> & {
+		readonly hub?: Pick<HostsService["hub"], "features">;
+	};
 	/** Serves exposed ports on the gateway's wildcard name; without it, microVMs expose none. */
 	readonly ports?: PortRouter;
 }
@@ -113,9 +115,13 @@ export function createBackendPlacements(options: BackendPlacementsOptions): Back
 		known: Omit<SandboxPlacement, "sandbox" | "hostId"> = {},
 	): Promise<Placement> {
 		const stamped = isStamp(sandbox.healthAt);
-		// The host is read for its nested virtualisation, when not known, and for whether it stamps exits. Never published
-		// without either for a read that failed: a run with no stamp can't tell a later boot's memory from its own.
-		const readsHost = known.nestedVirtualisation === undefined || (sandbox.state === "running" && stamped);
+		const liveFeatures = hosts.hub?.features(hostId);
+		// The host is read for its nested virtualisation, when not known, and for whether it stamps exits (from memory
+		// when connected here, else from its stored record). Never published without either for a read that failed: a run
+		// with no stamp can't tell a later boot's memory from its own.
+		const readsHost =
+			known.nestedVirtualisation === undefined ||
+			(sandbox.state === "running" && stamped && liveFeatures === undefined);
 		const [placement, host] = await Promise.all([
 			known.placement ?? hosts.sandboxes.placement(sandboxId),
 			readsHost ? hosts.get(hostId, { allocations: false }).catch(noHost) : undefined,
@@ -123,6 +129,7 @@ export function createBackendPlacements(options: BackendPlacementsOptions): Back
 			throw answerLost(error);
 		});
 		const nested = known.nestedVirtualisation ?? host?.nestedVirtualisation;
+		const features = liveFeatures ?? host?.features;
 		const tier = placement?.tier ?? (sandbox.tier as SandboxTier);
 		const startup = parseStartPhases(sandbox.phases);
 		return {
@@ -147,7 +154,7 @@ export function createBackendPlacements(options: BackendPlacementsOptions): Back
 			...(sandbox.stickyDisks === undefined ? {} : { stickyDisks: stickyStatuses(sandbox.stickyDisks) }),
 			// A running machine's health stamp names it, from a host that stamps every exit too (`HOST_FEATURES.exitStamps`);
 			// one that stamps only its health (`guestHealth`) doesn't stamp its exits, so its boots name no machine.
-			...(sandbox.state === "running" && stamped && host?.features.includes(HOST_FEATURES.exitStamps) === true
+			...(sandbox.state === "running" && stamped && features?.includes(HOST_FEATURES.exitStamps) === true
 				? { machineAt: sandbox.healthAt }
 				: {}),
 			...(isStamp(sandbox.bootedAt) ? { bootedAt: sandbox.bootedAt } : {}),

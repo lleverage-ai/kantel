@@ -1,10 +1,11 @@
 // What Kantel sends a host of its streams ahead of what their sandboxes have taken: bounded per stream and per link, so
 // the host's one reader never waits for a slow sandbox, and let go of however a stream ends.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createHostHub } from "../src/hub.ts";
-import type { PortSink } from "../src/hub-streams.ts";
+import { createHostHub, type HostHub } from "../src/hub.ts";
+import type { Connection } from "../src/hub-connections.ts";
+import { createHubStreams, type PortSink } from "../src/hub-streams.ts";
 import { decodeStreamFrame, HOST_FEATURES, type HostMessage } from "../src/protocol.ts";
-import { PORT_LEAST_BYTES, PORT_WAITING_BYTES, PORT_WINDOW_BYTES } from "../src/stream-window.ts";
+import { createLinkWindow, PORT_LEAST_BYTES, PORT_WAITING_BYTES, PORT_WINDOW_BYTES } from "../src/stream-window.ts";
 import { facts } from "./fake-host.ts";
 
 const MiB = 1024 * 1024;
@@ -252,5 +253,47 @@ describe("a stream whose sandbox takes nothing", () => {
 		new DataView(frame.buffer).setUint32(0, port.stream);
 		host.receive(frame);
 		expect(host.closes.map(({ stream }) => stream)).toEqual([port.stream]);
+	});
+
+	it("opens a send window for file writes and skips it for file reads", async () => {
+		const rawWindow = createLinkWindow();
+		const openSpy = vi.fn(rawWindow.open.bind(rawWindow));
+		const connection: Connection = {
+			hostId: "host_a",
+			socket: {
+				sendText: () => undefined,
+				sendBinary: () => undefined,
+				close: () => undefined,
+			},
+			welcomed: true,
+			closed: false,
+			earlySigning: [],
+			earlyLength: 0,
+			signingDropped: 0,
+			pending: new Map(),
+			streams: new Map(),
+			window: { ...rawWindow, open: openSpy },
+			senders: new Map(),
+			features: [HOST_FEATURES.portAcks],
+			portAcks: true,
+			usageAcks: false,
+			usageAcked: 0,
+			openedAt: 0,
+			heardAt: 0,
+		};
+		const streams = createHubStreams({ current: () => connection });
+		const fakeHub = { call: async () => ({ size: 128 }) } as unknown as HostHub;
+		const sink: PortSink = { data: () => undefined, end: () => undefined };
+
+		const read = await streams.openFile.call(fakeHub, "host_a", { sandboxId: "sbx", path: "/a", op: "read" }, sink);
+		expect(openSpy).not.toHaveBeenCalled();
+		expect(connection.senders.size).toBe(0);
+		await expect(read.stream.drained()).resolves.toBeUndefined();
+		read.stream.close();
+
+		const write = await streams.openFile.call(fakeHub, "host_a", { sandboxId: "sbx", path: "/b", op: "write" }, sink);
+		expect(openSpy).toHaveBeenCalledTimes(1);
+		expect(connection.senders.has(write.stream.stream)).toBe(true);
+		write.stream.close();
 	});
 });

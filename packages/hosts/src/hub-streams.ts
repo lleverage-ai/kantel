@@ -198,9 +198,13 @@ export function createHubStreams({ current }: Pick<HubConnections, "current">): 
 			const size = isObject(opened) ? (opened as { readonly size?: unknown }).size : undefined;
 			const open = () => !connection.closed && connection.streams.has(stream);
 			// A write's part of the link's window: its bytes sent, less those the host says the sandbox has taken.
-			const window = connection.window.open(FILE_LEAST_BYTES, FILE_STREAM_WINDOW_BYTES);
+			// File reads send no outbound bytes, so they allocate no send window.
+			const window =
+				params.op === "write" && open()
+					? connection.window.open(FILE_LEAST_BYTES, FILE_STREAM_WINDOW_BYTES)
+					: undefined;
 			let wake: (() => void) | undefined;
-			if (params.op === "write" && open()) {
+			if (window !== undefined) {
 				connection.senders.set(stream, {
 					taken(bytes) {
 						if (window.taken(bytes)) sink.taken?.();
@@ -213,7 +217,7 @@ export function createHubStreams({ current }: Pick<HubConnections, "current">): 
 				stream,
 				write(bytes) {
 					if (bytes.byteLength === 0 || !open()) return;
-					window.sent(bytes.byteLength);
+					window?.sent(bytes.byteLength);
 					connection.socket.sendBinary(encodeStreamFrame(stream, bytes));
 				},
 				finish() {
@@ -228,7 +232,7 @@ export function createHubStreams({ current }: Pick<HubConnections, "current">): 
 				drained() {
 					const waiting = () => {
 						if (!open()) return false;
-						if (window.room() <= 0) return true;
+						if (window !== undefined && window.room() <= 0) return true;
 						const buffered = connection.socket.bufferedAmount?.();
 						return buffered !== undefined && buffered >= FILE_STREAM_BUFFER_BYTES;
 					};
