@@ -1,12 +1,10 @@
 package isolate
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -269,25 +267,18 @@ func (m *Manager) restored(ctx context.Context, r *runtime) error {
 // is left as it is, and logged once.
 func (m *Manager) reseed(ctx context.Context, r *runtime) error {
 	raw, _ := json.Marshal(map[string]string{"entropy": entropy()})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://isolate/reseed", bytes.NewReader(raw))
+	status, _, err := r.ask(ctx, http.MethodPost, "/reseed", raw)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("content-type", "application/json")
-	res, err := r.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("isolate runtime /reseed: %w", err)
-	}
-	defer res.Body.Close()
-	_, _ = io.Copy(io.Discard, res.Body)
 	switch {
-	case res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusMethodNotAllowed:
+	case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
 		m.noReseed.Do(func() {
 			m.log.Warn("the isolate runtime has no /reseed: isolates its template loaded share their random state across accounts' VMs")
 		})
 		return nil
-	case res.StatusCode >= 300:
-		return fmt.Errorf("isolate runtime /reseed: %d", res.StatusCode)
+	case status >= 300:
+		return fmt.Errorf("isolate runtime /reseed: %d", status)
 	}
 	return nil
 }
