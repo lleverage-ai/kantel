@@ -10,6 +10,7 @@ import {
 	parse,
 	SQL_IN_CHUNK,
 	sqlCollection,
+	sqliteBaseSeqCte,
 	textField,
 	withoutNulls,
 } from "./sql.ts";
@@ -54,9 +55,7 @@ export function sqlUsage(driver: SqlDriver): UsageStore {
 			FROM jsonb_array_elements(CAST(? AS jsonb)) AS each (made)
 			ON CONFLICT (kind, id) DO NOTHING
 			RETURNING id`
-		: `WITH base AS (
-				SELECT COALESCE(MAX(seq), 0) AS seq FROM compute_api_records WHERE kind = 'usageClaims'
-			)
+		: `${sqliteBaseSeqCte("usageClaims")}
 			INSERT INTO compute_api_records (kind, id, seq, version, data)
 			SELECT ?, json_extract(each.value, '$[0]'), base.seq + each.key + 1, 1, json_extract(each.value, '$[1]')
 			FROM base, json_each(?) AS each

@@ -9,7 +9,7 @@ import type {
 	EgressWrites,
 	StoredEgressEntry,
 } from "./egress.ts";
-import { ACCOUNT_OPEN, chunksOf, parse, sqlCollection, textField } from "./sql.ts";
+import { ACCOUNT_OPEN, chunksOf, parse, sqlCollection, sqliteBaseSeqCte, textField } from "./sql.ts";
 
 /** Batched egress log inserts, SQL-side per-sandbox trimming, and bounded cursor pruning for deleted sandboxes. */
 function sqlEgressWrites(driver: SqlDriver): EgressWrites {
@@ -37,9 +37,7 @@ function sqlEgressWrites(driver: SqlDriver): EgressWrites {
 			WHERE ${ACCOUNT_OPEN}
 			ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, version = compute_api_records.version + 1
 			RETURNING id`
-		: `WITH base AS (
-				SELECT COALESCE((SELECT seq FROM compute_api_records WHERE kind = 'egress' ORDER BY seq DESC LIMIT 1), 0) AS seq
-			)
+		: `${sqliteBaseSeqCte("egress")}
 			INSERT INTO compute_api_records (kind, id, seq, version, data)
 			SELECT 'egress', json_extract(each.value, '$[0]'), base.seq + each.key + 1, 1, json_extract(each.value, '$[1]')
 			FROM base, json_each(?) AS each

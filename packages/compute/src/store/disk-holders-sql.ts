@@ -1,7 +1,7 @@
 /** The disk store's holders in SQL (`store/disk-holders.ts`). */
 import type { SqlDriver } from "@kantel/sql";
 import type { DiskHoldersStore, DiskHolderWrites, StoredDiskReport } from "./disk-holders.ts";
-import { type Bound, inJson, nextSeq, numberField, sqlCollection } from "./sql.ts";
+import { type Bound, inJson, nextSeq, numberField, sqlCollection, sqliteBaseSeqCte } from "./sql.ts";
 import { STICKY_DISK_VERSIONS } from "./sticky-disks-sql.ts";
 
 /** The kinds of a holder and of a host's newest report. */
@@ -57,9 +57,7 @@ function sqlDiskHolderWrites(driver: SqlDriver): DiskHolderWrites {
 				AND ${newest}
 			ORDER BY entry.nth
 			ON CONFLICT (kind, id) DO NOTHING`
-		: `WITH base AS (
-				SELECT COALESCE(MAX(seq), 0) AS seq FROM compute_api_records WHERE kind = '${DISK_HOLDERS}'
-			)
+		: `${sqliteBaseSeqCte(DISK_HOLDERS)}
 			INSERT INTO compute_api_records (kind, id, seq, version, data)
 			SELECT '${DISK_HOLDERS}', json_extract(each.value, '$[0]'), base.seq + each.key + 1, 1, json_extract(each.value, '$[1]')
 			FROM base, json_each(?) AS each
