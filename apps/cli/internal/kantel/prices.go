@@ -27,9 +27,10 @@ type knownPrice struct {
 
 // readPrices are the answers still gone by. A file that isn't there or can't be read holds none.
 func readPrices(path string, at time.Time) knownPrices {
-	known := knownPrices{}
-	if raw, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(raw, &known)
+	var known knownPrices
+	// What was read before a mistake in the file is no more to go by than the rest.
+	if raw, err := os.ReadFile(path); err != nil || json.Unmarshal(raw, &known) != nil || known == nil {
+		return knownPrices{}
 	}
 	for url, k := range known {
 		if age := at.Sub(k.AskedAt); age < 0 || age >= pricesKept {
@@ -42,9 +43,6 @@ func readPrices(path string, at time.Time) knownPrices {
 // keepPrice adds an answer. Of two commands that add one at once the last one's stays, and the other's is asked again.
 func keepPrice(path, url string, k knownPrice) {
 	known := readPrices(path, k.AskedAt)
-	if known == nil {
-		known = knownPrices{}
-	}
 	known[url] = k
 	if raw, err := json.Marshal(known); err == nil && os.MkdirAll(filepath.Dir(path), 0o755) == nil {
 		_ = cli.WriteFileAtomic(path, append(raw, '\n'), 0o600)

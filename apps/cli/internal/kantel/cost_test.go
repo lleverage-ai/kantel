@@ -187,11 +187,12 @@ func TestInfoAsksOnlyForWhatItShows(t *testing.T) {
 
 	path := filepath.Join(home, ".cache", "kantel", "prices.json")
 	for why, kept := range map[string]string{
-		"an hour old": `{"` + f.server.URL + `/v1":{"priced":false,"askedAt":"` + time.Now().Add(-pricesKept).Format(time.RFC3339Nano) + `"}}`,
-		"from later":  `{"` + f.server.URL + `/v1":{"priced":false,"askedAt":"` + time.Now().Add(time.Hour).Format(time.RFC3339Nano) + `"}}`,
-		"another's":   `{"https://kantel.test/v1":{"priced":false,"askedAt":"` + time.Now().Format(time.RFC3339Nano) + `"}}`,
-		"null":        `null`,
-		"cut short":   `{"`,
+		"an hour old":  `{"` + f.server.URL + `/v1":{"priced":false,"askedAt":"` + time.Now().Add(-pricesKept).Format(time.RFC3339Nano) + `"}}`,
+		"from later":   `{"` + f.server.URL + `/v1":{"priced":false,"askedAt":"` + time.Now().Add(time.Hour).Format(time.RFC3339Nano) + `"}}`,
+		"another's":    `{"https://kantel.test/v1":{"priced":false,"askedAt":"` + time.Now().Format(time.RFC3339Nano) + `"}}`,
+		"half damaged": `{"` + f.server.URL + `/v1":{"priced":"true","askedAt":"` + time.Now().Format(time.RFC3339Nano) + `"}}`,
+		"null":         `null`,
+		"cut short":    `{"`,
 	} {
 		if err := os.WriteFile(path, []byte(kept), 0o600); err != nil {
 			t.Fatal(err)
