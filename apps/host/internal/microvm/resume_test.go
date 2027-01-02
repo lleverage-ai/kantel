@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
+	"github.com/lleverage-ai/kantel/apps/host/internal/fc/fctest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/guest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/network"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -268,7 +269,7 @@ func TestACommandNeverRunsInAMemoryBootedSinceItWasAdmitted(t *testing.T) {
 		return err
 	}
 	asked := func(id string) bool {
-		raw, _ := os.ReadFile(filepath.Join(s.vmDir(), standInAsked))
+		raw, _ := os.ReadFile(filepath.Join(s.vmDir(), fctest.Asked))
 		return strings.Contains(string(raw), id)
 	}
 	if err := run("cmd_first", before.HealthAt); err != nil || !asked("cmd_first") {
@@ -465,7 +466,7 @@ func TestABootGivesItsGuestTheEnvItCarries(t *testing.T) {
 				if _, err := m.Resume(t.Context(), p, boot.cold); err != nil {
 					t.Fatal(err)
 				}
-				raw, err := os.ReadFile(filepath.Join(s.vmDir(), standInIdentity))
+				raw, err := os.ReadFile(filepath.Join(s.vmDir(), fctest.Identity))
 				if err != nil {
 					t.Fatal(err)
 				}

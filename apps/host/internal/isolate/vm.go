@@ -98,7 +98,9 @@ func (m *Manager) buildTemplate(ctx context.Context, dir, fingerprint string) er
 	if err := machine.Snapshot(ctx, filepath.Join(building, "state"), filepath.Join(building, "mem")); err != nil {
 		return err
 	}
-	machine.Kill()
+	if !machine.Kill() {
+		return errors.New("the template's VM was killed and hasn't gone yet")
+	}
 	if err := os.Rename(filepath.Join(vm, fc.DiskFile), filepath.Join(building, fc.DiskFile)); err != nil {
 		return err
 	}

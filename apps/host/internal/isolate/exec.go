@@ -87,17 +87,18 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 	}
 	if err == nil {
 		// Not under mu, which those who only look at the sandbox wait for.
-		err = m.syncBlobs(owner, newBlobs(manifest, res.Manifest))
+		err = m.syncBlobs(owner, newBlobs(manifest, res.Manifest, res.Changed))
 	}
 	s.mu.Lock()
 	if ended := context.Cause(run); ended != nil {
 		err = ended
-	} else if err == nil && res.Manifest != nil && !maps.Equal(manifest, res.Manifest) {
-		if err = writeJSONFile(filepath.Join(s.dir, "manifest.json"), res.Manifest); err == nil {
-			s.keep(res.Manifest)
+	} else if err == nil && res.Manifest != nil && manifestChanged(manifest, res.Manifest, res.Changed) {
+		if raw, writeErr := writeManifestFile(filepath.Join(s.dir, "manifest.json"), res.Manifest); writeErr == nil {
+			s.keepWithRaw(res.Manifest, raw)
 		} else {
-			// writeJSONFile renames before syncing the directory, so on error the file on disk may already hold the new manifest.
+			// writeManifestFile renames before syncing the directory, so on error the file on disk may already hold the new manifest.
 			s.dropManifest()
+			err = writeErr
 		}
 	}
 	s.mu.Unlock()
@@ -110,25 +111,63 @@ func (m *Manager) Exec(ctx context.Context, p proto.ExecParams, onOutput func(st
 	return res.result(started), nil
 }
 
-// newBlobs are the blobs next names and before doesn't: what a command put.
-func newBlobs(before, next Manifest) []string {
+// newBlobs are the blobs next names and before doesn't: what a command put. When changed is non-empty, only those
+// paths are inspected; when a runtime omits changed, every path in next is checked.
+func newBlobs(before, next Manifest, changed []string) []string {
+	if len(next) == 0 {
+		return nil
+	}
 	var out []string
 	seen := map[string]bool{}
-	for path, e := range next {
-		if e.Kind == "file" && before[path].SHA != e.SHA && !seen[e.SHA] {
+	check := func(path string, e Entry) {
+		if e.Kind == "file" && (before[path].Kind != "file" || before[path].SHA != e.SHA) && !seen[e.SHA] {
 			seen[e.SHA] = true
 			out = append(out, e.SHA)
+		}
+	}
+	if len(changed) > 0 {
+		for _, path := range changed {
+			if e, ok := next[path]; ok {
+				check(path, e)
+			}
+		}
+	} else {
+		for path, e := range next {
+			check(path, e)
 		}
 	}
 	if len(out) == 0 {
 		return nil
 	}
 	// A file moved or copied is one before had, at another path.
-	kept := map[string]bool{}
 	for _, e := range before {
-		kept[e.SHA] = true
+		if e.Kind == "file" && seen[e.SHA] {
+			delete(seen, e.SHA)
+			if len(seen) == 0 {
+				return nil
+			}
+		}
 	}
-	return slices.DeleteFunc(out, func(sha string) bool { return kept[sha] })
+	return slices.DeleteFunc(out, func(sha string) bool { return !seen[sha] })
+}
+
+// manifestChanged says whether next differs from before. When the runtime reported changed paths, only those paths
+// (and the map lengths) are checked; when changed is omitted, the full maps are compared.
+func manifestChanged(before, next Manifest, changed []string) bool {
+	if len(changed) == 0 {
+		return !maps.Equal(before, next)
+	}
+	if len(before) != len(next) {
+		return true
+	}
+	for _, path := range changed {
+		b, bok := before[path]
+		n, nok := next[path]
+		if bok != nok || b != n {
+			return true
+		}
+	}
+	return false
 }
 
 // commandLine is the command as the isolate's shell takes it: p.Command, or p.Argv quoted into one.

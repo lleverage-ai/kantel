@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FOLLOWED_POLL_MS, HOST_CHECK_POLL_MS, type Sandbox, type SandboxesSource } from "./compute-model.ts";
+import {
+	FOLLOWED_LIST_POLL_MS,
+	FOLLOWED_POLL_MS,
+	HOST_CHECK_POLL_MS,
+	type Sandbox,
+	type SandboxesSource,
+} from "./compute-model.ts";
 import {
 	followSandboxes,
 	forgetSandbox,
@@ -137,12 +143,13 @@ describe("readOnTimer", () => {
 	/** How long until it reads, with a feed as `following` has it. */
 	const readsAfter = (
 		following: (() => boolean) | undefined,
-		options: { answered?: boolean; readAt?: number } = {},
+		options: { answered?: boolean; readAt?: number; followedWait?: number } = {},
 	) => {
 		const reload = vi.fn();
 		const start = Date.now();
 		const stop = readOnTimer(following === undefined ? {} : { following }, "acc_1", reload, {
 			wait: HOST_CHECK_POLL_MS,
+			...(options.followedWait === undefined ? {} : { followedWait: options.followedWait }),
 			readAt: options.readAt ?? start,
 			answered: options.answered === true,
 		});
@@ -153,6 +160,8 @@ describe("readOnTimer", () => {
 
 	it("reads rarely while the feed is alive, and as often as ever without one, or with a dead one", () => {
 		expect(readsAfter(() => true)).toBe(FOLLOWED_POLL_MS);
+		expect(readsAfter(() => true, { followedWait: FOLLOWED_LIST_POLL_MS })).toBe(FOLLOWED_LIST_POLL_MS);
+		expect(readsAfter(() => false, { followedWait: FOLLOWED_LIST_POLL_MS })).toBe(HOST_CHECK_POLL_MS);
 		expect(readsAfter(() => false)).toBe(HOST_CHECK_POLL_MS);
 		expect(readsAfter(undefined)).toBe(HOST_CHECK_POLL_MS);
 	});

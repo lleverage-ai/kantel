@@ -236,6 +236,44 @@ describe("what a wait of its own holds up", () => {
 	});
 });
 
+describe("what waited for something, its host connected here all along,", () => {
+	/** How the sandbox's placement changes without its host connecting again, and what is said of it then. */
+	const changes: readonly { readonly as: string; readonly to: Partial<PlacementRecord>; readonly why: string }[] = [
+		{ as: "moved", to: { hostId: "host_other" }, why: "moved to another host" },
+		{ as: "was made again", to: { admission: "adm_next", createdAt: 5 }, why: "was made again" },
+		{ as: "was fenced", to: { fenced: 1 }, why: "no longer has it" },
+	];
+
+	it.each(changes)(
+		"is a snapshot, sent nowhere once its sandbox $as as its bytes were reserved",
+		async ({ to, why }) => {
+			const { backend, change, since } = await setup();
+			const sent = since();
+			const reserve = async () => void (await change(to));
+			expect(await outcome(backend.takeSnapshot(ID, { reserve }))).toContain(why);
+			expect(sent()).toEqual([]);
+		},
+	);
+
+	it.each(changes)("is the rest of a file's part, sent nowhere once its sandbox $as", async ({ to, why }) => {
+		const { backend, host, change, since } = await setup();
+		let more: ReadableStreamDefaultController<Uint8Array> | undefined;
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				more = controller;
+			},
+		});
+		const writing = outcome(backend.fileParts.write(ID, "/f", "upload-1", 0, body));
+		more?.enqueue(new Uint8Array(3 * 1024 * 1024));
+		await vi.waitFor(() => expect(host.parts.length).toBeGreaterThan(0));
+		await change(to);
+		const sent = since();
+		more?.enqueue(new Uint8Array(3 * 1024 * 1024));
+		expect(await writing).toContain(why);
+		expect(sent()).toEqual([]);
+	});
+});
+
 describe("a host that connects again without the sandbox", () => {
 	it("as a call to it was being made is sent nothing, though it is connected as the call is", async () => {
 		const { service, hold, drop, connects, since } = await setup();

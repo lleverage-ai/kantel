@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
+	"github.com/lleverage-ai/kantel/apps/host/internal/fc/fctest"
 	"github.com/lleverage-ai/kantel/apps/host/internal/network"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
@@ -342,7 +343,7 @@ func guestThatSyncs(t *testing.T, vm string) *atomic.Bool {
 	t.Cleanup(func() { ln.Close() })
 	synced := &atomic.Bool{}
 	go func() {
-		_ = http.Serve(vsockListener{ln}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = http.Serve(fctest.VsockListener{Listener: ln}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/sync" {
 				synced.Store(true)
 			}

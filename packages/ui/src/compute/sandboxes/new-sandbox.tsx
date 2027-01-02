@@ -3,7 +3,7 @@
 // it's set to is one value (new-sandbox-form.ts); what that shows and sends, against what the account's hosts, pools,
 // templates, environments and snapshots offer, is new-sandbox-view.ts's. This reads those when it first opens, and draws.
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Button } from "../../primitives/button.tsx";
 import { Disclosure, SegmentedControl, SelectField, TextField } from "../../primitives/controls.tsx";
 import { Dialog } from "../../primitives/dialog.tsx";
@@ -255,7 +255,7 @@ function useTemplatesRead(
 	return read;
 }
 
-export function NewSandboxDialog({
+export const NewSandboxDialog = memo(function NewSandboxDialog({
 	open,
 	account,
 	hosting,
@@ -336,6 +336,9 @@ export function NewSandboxDialog({
 		[place.host, place.pool],
 		{ skip: !asked, initial: loadShapes === undefined ? DEFAULT_SANDBOX_SHAPES : undefined },
 	);
+	// Keep the component mounted while closed (so an in-flight create's refusal can still reopen it with its form),
+	// but skip building `newSandboxView` and the dialog tree until it is open.
+	if (!open) return null;
 	// A template the page asked for is what this is about, so it is in front; one picked here is an option.
 	const templateFirst = initialTemplate !== undefined && like === undefined;
 	const view = newSandboxView(form, {
@@ -557,4 +560,4 @@ export function NewSandboxDialog({
 			</div>
 		</Dialog>
 	);
-}
+});

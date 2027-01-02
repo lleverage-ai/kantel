@@ -57,8 +57,8 @@ export const samePlacement = (latest: PlacementRecord, read: BackendPlaced): boo
 
 /**
  * What a call to a sandbox's host is made for: its placement as the caller read it, or, from one that has read no more,
- * the host alone. `waited`: the caller has waited for something since (the rest of a file, its reader), so its host may
- * have said hello.
+ * the host alone. `waited`: the caller has waited for something since (the rest of a file, its reader), so the sandbox may
+ * have moved, been made again or been lost meanwhile.
  */
 export interface SandboxAt {
 	readonly hostId?: string;
@@ -98,8 +98,6 @@ export type SpokenOn = (hostId: string, known?: HostRecord) => Promise<SaidOn>;
 export interface PlacementRecordsOptions {
 	readonly store: HostStore;
 	readonly clock: Clock;
-	/** Whether a host is connected to this replica, which then hears each hello it is welcomed for (`hostWelcomed`). */
-	readonly connectedHere: (hostId: string) => boolean;
 }
 
 export interface PlacementRecords {
@@ -114,9 +112,9 @@ export interface PlacementRecords {
 	hostWelcomed(hostId: string): void;
 	/**
 	 * `HostCallOptions.onSend` for what is sent of a sandbox to a host: has `stands` refuse it by the placement as it is
-	 * then, read right before the send. That is read only once the host may have said hello since its caller read it, or
-	 * decided on it: where the call waited for it to be back, or it was welcomed here `since`. One connected to another
-	 * replica may have been welcomed there, so its is read wherever the caller `waited`.
+	 * then, read right before the send. That is read only where it may have changed since its caller read it, or decided
+	 * on it: where the call waited for its host to be back, or that was welcomed here `since`; and wherever the caller
+	 * itself `waited`, as a move, or a sandbox made again, changes it while its host stays connected.
 	 */
 	sendsBy(
 		sent: { readonly sandboxId: string; readonly hostId: string; readonly since: number; readonly waited?: boolean },
@@ -148,7 +146,7 @@ export interface PlacementRecords {
 }
 
 export function createPlacementRecords(options: PlacementRecordsOptions): PlacementRecords {
-	const { store, clock, connectedHere } = options;
+	const { store, clock } = options;
 
 	const hostOf = async (hostId: string): Promise<HostRecord> => {
 		const host = await store.getHost(hostId);
@@ -177,7 +175,7 @@ export function createPlacementRecords(options: PlacementRecordsOptions): Placem
 	const sendsBy: PlacementRecords["sendsBy"] = (sent, stands) => async (waited) => {
 		const { sandboxId, hostId, since } = sent;
 		const heardSince = (at: number) => (welcomed.get(hostId) ?? 0) > at;
-		if (!waited && !heardSince(since) && (sent.waited !== true || connectedHere(hostId))) return;
+		if (!waited && sent.waited !== true && !heardSince(since)) return;
 		// Again where the host says hello as it is read: what is sent then goes to a host that has said otherwise since.
 		for (let at = -1; at < 0 || heardSince(at); ) {
 			at = welcomes;

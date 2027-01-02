@@ -26,12 +26,17 @@ func (m *Manager) detach(slot int) {
 
 // dropLink removes the network link of a sandbox whose VM has gone, if it has one. Called with s.mu held.
 func (m *Manager) dropLink(s *sandbox) {
-	if s.link == nil {
+	m.removeLink(s.link)
+	s.link, s.networkOff = nil, false
+}
+
+// removeLink removes a network link, where there is one, whose VM has gone: its slot is another's from then on.
+func (m *Manager) removeLink(link *network.Link) {
+	if link == nil {
 		return
 	}
-	m.cfg.Network.Remove(*s.link)
-	m.detach(s.link.Slot)
-	s.link, s.networkOff = nil, false
+	m.detach(link.Slot)
+	m.cfg.Network.Remove(*link)
 }
 
 // networkOffReason is what a running sandbox's health says while its network is off.

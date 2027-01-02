@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lleverage-ai/kantel/apps/host/internal/isolate"
 	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
@@ -385,6 +386,12 @@ func (h *Host) deleteSandbox(ctx context.Context, p proto.DeleteParams) (any, er
 		}
 	}
 	if err != nil {
+		// What a create that failed leaves until its VM has gone isn't said to be gone before.
+		if mv, ok := h.tiers[microvm.Tier].(interface{ StillEnding(id string) error }); ok && p.Tier != isolate.Tier {
+			if ending := mv.StillEnding(p.SandboxID); ending != nil {
+				return nil, ending
+			}
+		}
 		// A source's cleanup (exported, or of a tier) finds nothing of its own: an import under way here is a later
 		// move's, left as it is. So does the delete of what one attempt made.
 		if p.Exported != "" || p.Tier != "" || p.Admission != "" {

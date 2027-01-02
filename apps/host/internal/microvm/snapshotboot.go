@@ -49,8 +49,8 @@ func (m *Manager) bootSnapshot(ctx context.Context, b snapshotBoot) (timings, *p
 		return nil, nil, "", err
 	}
 	_ = os.RemoveAll(building)
-	defer os.RemoveAll(building)
 	vm := filepath.Join(building, "vm")
+	defer m.onceGone(vm, func() { _ = os.RemoveAll(building) })
 	if err := os.MkdirAll(vm, 0o700); err != nil {
 		return nil, nil, "", err
 	}
@@ -63,7 +63,7 @@ func (m *Manager) bootSnapshot(ctx context.Context, b snapshotBoot) (timings, *p
 	if err != nil {
 		return nil, nil, "", err
 	}
-	defer m.cfg.Network.Remove(link)
+	defer m.onceGone(vm, func() { m.cfg.Network.Remove(link) })
 	// So a host that restarts while the boot runs can free its link (reapInterruptedBuilds).
 	if err := os.WriteFile(filepath.Join(building, buildSlotFile), []byte(strconv.Itoa(link.Slot)), 0o600); err != nil {
 		return nil, nil, "", err

@@ -31,6 +31,8 @@ type runtime struct {
 	proc    *os.Process
 	done    <-chan struct{}
 	lns     []net.Listener
+	// ending has its VM from when that was killed until it has gone (Manager.ending).
+	ending *fc.Ending
 	// cleanup undoes what a native start set up beyond dir: its cgroup and its uid (native.go).
 	cleanup []func()
 	// lastUsed is when the account last had a running sandbox or a call (unix ms).
@@ -59,9 +61,14 @@ func (r *runtime) close() {
 	for _, l := range r.lns {
 		l.Close()
 	}
-	_ = os.RemoveAll(r.dir)
-	for i := len(r.cleanup) - 1; i >= 0; i-- {
-		r.cleanup[i]()
+	remove := func() {
+		_ = os.RemoveAll(r.dir)
+		for i := len(r.cleanup) - 1; i >= 0; i-- {
+			r.cleanup[i]()
+		}
+	}
+	if !r.ending.Follow(filepath.Join(r.dir, "vm"), remove) {
+		remove()
 	}
 }
 
@@ -182,7 +189,7 @@ func (m *Manager) start(ctx context.Context) (*runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &runtime{dir: dir}
+	r := &runtime{dir: dir, ending: m.ending}
 	r.lastUsed.Store(time.Now().UnixMilli())
 	var startErr error
 	if m.cfg.Runtime == "native" {
