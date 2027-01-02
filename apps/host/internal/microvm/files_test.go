@@ -71,7 +71,7 @@ func TestAWriteOnlyWhereNothingIs(t *testing.T) {
 			}
 			srv := &http.Server{Handler: c.agent}
 			t.Cleanup(func() { srv.Close() })
-			go func() { _ = srv.Serve(vsockListener{ln}) }()
+			go func() { _ = srv.Serve(fctest.VsockListener{Listener: ln}) }()
 			s := &sandbox{meta: meta{ID: "sbx_f", State: proto.StateRunning}, guest: guest.NewClient(uds)}
 			m := &Manager{sandboxes: map[string]*sandbox{"sbx_f": s}}
 
