@@ -3,9 +3,12 @@ package microvm
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/lleverage-ai/kantel/apps/host/internal/mounts"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
@@ -126,5 +129,38 @@ func TestDeleteForgetsMountsForGood(t *testing.T) {
 	}
 	if mm.Get("sbx_m") != nil {
 		t.Error("the deletion's event made the sandbox's mounts again")
+	}
+}
+
+// A sandbox whose directory can't be removed is still there, its machine gone, so its delete asked again ends it: what an
+// upgrade that couldn't delete its microVM counts on.
+func TestADeleteThatFailedIsDoneWhenAskedAgain(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root removes what nobody else may")
+	}
+	m, err := New(Config{Root: leftRunning(t, "sbx_a"), Sizes: DefaultSizes, SpoolMaxMiB: -1, Network: dryNetwork(t), Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	s := m.sandboxes["sbx_a"]
+	machine, stuck := s.machine, filepath.Join(s.dir, "stuck")
+	if err := errors.Join(os.MkdirAll(filepath.Join(stuck, "in"), 0o700), os.Chmod(stuck, 0o500)); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(stuck, 0o700)
+	if err := m.Delete(t.Context(), "sbx_a"); err == nil || !m.Has("sbx_a") {
+		t.Fatalf("deleted with its directory there: %v, still there %v", err, m.Has("sbx_a"))
+	}
+	select {
+	case <-machine.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("its machine runs on")
+	}
+	if err := os.Chmod(stuck, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Delete(t.Context(), "sbx_a"); err != nil || m.Has("sbx_a") || fileExists(s.dir) {
+		t.Fatalf("asked again: %v, still there %v", err, m.Has("sbx_a"))
 	}
 }

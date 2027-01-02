@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 
+	"github.com/lleverage-ai/kantel/apps/host/internal/microvm"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
@@ -72,22 +73,31 @@ func (h *Host) tierOf(id string) (Tier, error) {
 
 // tierOfNamed finds the tier holding a sandbox, and its name.
 func (h *Host) tierOfNamed(id string) (Tier, string, error) {
-	for _, name := range h.order {
-		t := h.tiers[name]
-		if _, err := t.Get(id); err == nil {
-			return t, name, nil
-		}
-	}
-	return nil, "", &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no sandbox %s on this host", id)}
+	return h.tierThat(id, func(t Tier) bool {
+		_, err := t.Get(id)
+		return err == nil
+	})
 }
 
 // tierWith is tierOfNamed without waiting for what is being done to the sandbox: forks of one asked for together come to
 // it while it is paused for the first (microvm's captures).
 func (h *Host) tierWith(id string) (Tier, string, error) {
+	return h.tierThat(id, func(t Tier) bool { return t.Has(id) })
+}
+
+// tierThat is the tier that has sandbox id, by has: its isolate's before the microVM an upgrade is making of it (staged).
+func (h *Host) tierThat(id string, has func(Tier) bool) (Tier, string, error) {
 	for _, name := range h.order {
-		if t := h.tiers[name]; t.Has(id) {
+		t := h.tiers[name]
+		making := func() bool { return name == microvm.Tier && h.staged(id) }
+		// Asked first, as has may wait for one being made, and again after, as it may have come between the two.
+		if !making() && has(t) && !making() {
 			return t, name, nil
 		}
+	}
+	// A microVM passed over, and done since: its isolate had gone by the time it was looked for.
+	if t, ok := h.tiers[microvm.Tier]; ok && has(t) {
+		return t, microvm.Tier, nil
 	}
 	return nil, "", &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no sandbox %s on this host", id)}
 }

@@ -91,6 +91,8 @@ type sandbox struct {
 	children map[string][]string
 	// seen is what info last answered, or its start: what a List says of one an operation holds.
 	seen atomic.Pointer[proto.SandboxInfo]
+	// frozenBy is meta.Frozen, nil as "", for who looks without waiting for mu (FrozenBy). Set with it (freeze).
+	frozenBy atomic.Pointer[string]
 	// rules is the built egress.Rules for meta.Egress (reused across requests so the proxy keeps its ways);
 	// egressGen increments whenever meta.Egress changes or the sandbox stops. Under mu.
 	rules      egress.Rules

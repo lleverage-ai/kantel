@@ -364,6 +364,10 @@ func (h *Host) forkSandbox(ctx context.Context, p proto.ForkParams) (_ any, err 
 // deleteSandbox is sandbox.delete.
 func (h *Host) deleteSandbox(ctx context.Context, p proto.DeleteParams) (any, error) {
 	defer h.lifecycle.lock(p.SandboxID)()
+	// Else what an upgrade left on the other tier would be the sandbox again.
+	if err := h.endUpgrade(ctx, p.SandboxID); err != nil {
+		return nil, err
+	}
 	t, name, err := h.tierOfNamed(p.SandboxID)
 	if err == nil && p.Tier != "" && name != p.Tier {
 		return nil, &proto.Error{Code: proto.ErrNotFound, Message: fmt.Sprintf("no %s sandbox %s on this host", p.Tier, p.SandboxID)}
