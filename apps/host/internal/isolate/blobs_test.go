@@ -55,14 +55,108 @@ func TestACommandsFilesAreKeptBeforeItsManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := Manifest{"moved.txt": a, "copy.txt": a, "b.txt": {Kind: "file", SHA: sha, Size: 1}, "dir": {Kind: "dir"}}
-	if got := newBlobs(Manifest{"a.txt": a}, next); len(got) != 1 || got[0] != sha {
-		t.Errorf("a command's new files: %v", got)
+	if got := newBlobs(Manifest{"a.txt": a}, next, nil); len(got) != 1 || got[0] != sha {
+		t.Errorf("a command's new files (full scan): %v", got)
+	}
+	if got := newBlobs(Manifest{"a.txt": a}, next, []string{"a.txt", "moved.txt", "copy.txt", "b.txt", "dir", "b.txt"}); len(got) != 1 || got[0] != sha {
+		t.Errorf("a command's new files (changed paths): %v", got)
 	}
 	if err := exec(next); err != nil {
 		t.Fatal(err)
 	}
 	if read, err := m.ReadFile(t.Context(), proto.FileParams{SandboxID: "iso_1", Path: "b.txt"}); err != nil || string(read.Data) != "b" {
 		t.Fatalf("read %q %v", read.Data, err)
+	}
+}
+
+// newBlobs and manifestChanged inspect only reported changed paths when present and fall back to a full scan otherwise.
+func TestNewBlobsAndManifestChanged(t *testing.T) {
+	shaA := strings.Repeat("a", 64)
+	shaB := strings.Repeat("b", 64)
+	shaC := strings.Repeat("c", 64)
+	before := Manifest{
+		"a.txt": {Kind: "file", SHA: shaA, Size: 1, Mode: 0o644},
+		"d":     {Kind: "dir"},
+	}
+
+	// Copy/move of an existing blob returns no new blobs, whether changed is given or omitted.
+	copied := Manifest{
+		"a.txt": {Kind: "file", SHA: shaA, Size: 1, Mode: 0o644},
+		"d":     {Kind: "dir"},
+		"c.txt": {Kind: "file", SHA: shaA, Size: 1, Mode: 0o644},
+	}
+	if got := newBlobs(before, copied, []string{"c.txt"}); len(got) != 0 {
+		t.Errorf("copy with changed = %v, want none", got)
+	}
+	if got := newBlobs(before, copied, nil); len(got) != 0 {
+		t.Errorf("copy fallback = %v, want none", got)
+	}
+	if !manifestChanged(before, copied, []string{"c.txt"}) {
+		t.Error("expected manifestChanged true on added copy")
+	}
+
+	// Multiple new blobs with one copy mixed in returns only the genuinely new SHAs once.
+	multi := Manifest{
+		"a.txt":  {Kind: "file", SHA: shaA, Size: 1, Mode: 0o644},
+		"d":      {Kind: "dir"},
+		"b1.txt": {Kind: "file", SHA: shaB, Size: 2, Mode: 0o644},
+		"b2.txt": {Kind: "file", SHA: shaB, Size: 2, Mode: 0o644},
+		"c.txt":  {Kind: "file", SHA: shaC, Size: 3, Mode: 0o644},
+		"cp.txt": {Kind: "file", SHA: shaA, Size: 1, Mode: 0o644},
+	}
+	if got := newBlobs(before, multi, []string{"b1.txt", "b2.txt", "c.txt", "cp.txt"}); len(got) != 2 || got[0] != shaB || got[1] != shaC {
+		t.Errorf("multi new blobs = %v, want [%s %s]", got, shaB, shaC)
+	}
+
+	// Mode change (chmod) changes the manifest without introducing a new blob.
+	chmodded := Manifest{
+		"a.txt": {Kind: "file", SHA: shaA, Size: 1, Mode: 0o755},
+		"d":     {Kind: "dir"},
+	}
+	if got := newBlobs(before, chmodded, []string{"a.txt"}); len(got) != 0 {
+		t.Errorf("chmod newBlobs = %v, want none", got)
+	}
+	if !manifestChanged(before, chmodded, []string{"a.txt"}) {
+		t.Error("expected manifestChanged true on mode change")
+	}
+
+	// Pure deletion reports no new blobs and detects the manifest change.
+	deleted := Manifest{"d": {Kind: "dir"}}
+	if got := newBlobs(before, deleted, []string{"a.txt"}); len(got) != 0 {
+		t.Errorf("delete newBlobs = %v, want none", got)
+	}
+	if !manifestChanged(before, deleted, []string{"a.txt"}) {
+		t.Error("expected manifestChanged true on delete")
+	}
+
+	// Same-length rename detects the manifest change via changed paths.
+	renamed := Manifest{
+		"r.txt": {Kind: "file", SHA: shaA, Size: 1, Mode: 0o644},
+		"d":     {Kind: "dir"},
+	}
+	if !manifestChanged(before, renamed, []string{"a.txt", "r.txt"}) {
+		t.Error("expected manifestChanged true on rename")
+	}
+
+	// No-op changed path with identical entry returns false.
+	same := Manifest{
+		"a.txt": {Kind: "file", SHA: shaA, Size: 1, Mode: 0o644},
+		"d":     {Kind: "dir"},
+	}
+	if manifestChanged(before, same, []string{"a.txt"}) {
+		t.Error("expected manifestChanged false when entry is identical")
+	}
+	if manifestChanged(before, same, nil) {
+		t.Error("expected manifestChanged false on identical fallback")
+	}
+
+	// A malformed file with an empty SHA replacing a directory is still reported so syncBlobs refuses it.
+	badFile := Manifest{
+		"a.txt": {Kind: "file", SHA: shaA, Size: 1, Mode: 0o644},
+		"d":     {Kind: "file", SHA: ""},
+	}
+	if got := newBlobs(before, badFile, []string{"d"}); len(got) != 1 || got[0] != "" {
+		t.Errorf("empty-SHA file replacing dir = %v, want [\"\"]", got)
 	}
 }
 

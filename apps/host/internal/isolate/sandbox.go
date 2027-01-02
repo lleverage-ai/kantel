@@ -86,9 +86,9 @@ type sandbox struct {
 	busy      time.Duration
 	busySince time.Time
 	// man is the sandbox's parsed manifest, read once from manifest.json and replaced only after a durable write.
-	// manRaw is its compact JSON encoding kept beside it for /exec (nil until encoded, cleared whenever man changes or
-	// is dropped). Immutable once stored, so readers share both without copying and a failed write leaves them untouched.
-	// Nil while it is stopped (keep). Under mu.
+	// manRaw is its compact JSON encoding kept beside it for /exec (populated from each writeManifestFile call or
+	// lazily on /exec, and cleared whenever man is rewritten without raw bytes or dropped). Immutable once stored, so
+	// readers share both without copying and a failed write leaves them untouched. Nil while stopped (keepWithRaw). Under mu.
 	man    Manifest
 	manRaw json.RawMessage
 	// children are man's names by the directory they are in, while an upgrade holds the sandbox still and lists every one
@@ -241,11 +241,11 @@ func (m *Manager) Create(ctx context.Context, p proto.CreateParams) (proto.Sandb
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fail(err)
 	}
-	manifest, err := m.firstManifest(dir, p)
+	manifest, manifestRaw, err := m.firstManifest(dir, p)
 	if err != nil {
 		return fail(err)
 	}
-	s.keep(manifest)
+	s.keepWithRaw(manifest, manifestRaw)
 	source, err := m.load(ctx, s, t)
 	if err != nil {
 		return fail(err)
@@ -262,16 +262,17 @@ func (m *Manager) Create(ctx context.Context, p proto.CreateParams) (proto.Sandb
 }
 
 // firstManifest writes a new sandbox's manifest in dir: its snapshot's (p.From), or one of no files.
-func (m *Manager) firstManifest(dir string, p proto.CreateParams) (Manifest, error) {
+func (m *Manager) firstManifest(dir string, p proto.CreateParams) (Manifest, json.RawMessage, error) {
 	defer m.uses.begin()()
 	man := Manifest{}
 	if p.From != "" {
 		var err error
 		if man, err = m.snapshotManifest(p.From, p.Owner); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return man, writeJSONFile(filepath.Join(dir, "manifest.json"), man)
+	raw, err := writeManifestFile(filepath.Join(dir, "manifest.json"), man)
+	return man, raw, err
 }
 
 // load makes sure the sandbox's isolate is loaded in its account's runtime.

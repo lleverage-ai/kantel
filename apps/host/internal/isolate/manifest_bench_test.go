@@ -185,6 +185,96 @@ func BenchmarkExecWritesFiles(b *testing.B) {
 	}
 }
 
+// BenchmarkLargeWorkspaceMutations measures the host-side cost of mutating 1 path in a 5,000-file sandbox and
+// immediately running the next /exec (N-F1 + N-F8): encoding manifest.json, keeping the encoded bytes for the next
+// /exec, and inspecting only the changed path in newBlobs and manifest diffing.
+func BenchmarkLargeWorkspaceMutations(b *testing.B) {
+	const totalFiles = 5000
+
+	b.Run("exec_mutate_then_exec_5000", func(b *testing.B) {
+		m := benchManager(b, totalFiles)
+		s := m.sandboxes["iso_1"]
+		baseMan, err := s.manifest()
+		if err != nil {
+			b.Fatal(err)
+		}
+		shaA, err := m.putBlob("acct", []byte("version-a"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		shaB, err := m.putBlob("acct", []byte("version-b"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		// Pre-encode the two alternating runtime answers so the benchmark measures host Exec work, not stub JSON marshalling.
+		manA := make(Manifest, len(baseMan)+1)
+		manB := make(Manifest, len(baseMan)+1)
+		for k, v := range baseMan {
+			manA[k] = v
+			manB[k] = v
+		}
+		manA["mutated.txt"] = Entry{Kind: "file", SHA: shaA, Size: 9, Mode: 0o644}
+		manB["mutated.txt"] = Entry{Kind: "file", SHA: shaB, Size: 9, Mode: 0o644}
+		replyMutA, err := json.Marshal(map[string]any{"exitCode": 0, "stdout": "", "manifest": manA, "changed": []string{"mutated.txt"}})
+		if err != nil {
+			b.Fatal(err)
+		}
+		replyMutB, err := json.Marshal(map[string]any{"exitCode": 0, "stdout": "", "manifest": manB, "changed": []string{"mutated.txt"}})
+		if err != nil {
+			b.Fatal(err)
+		}
+		replyUnchanged := []byte(`{"exitCode":0,"stdout":"","changed":[]}`)
+
+		step := 0
+		m.runtimes["acct"].client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			step++
+			var body []byte
+			switch step % 4 {
+			case 1:
+				body = replyMutA
+			case 3:
+				body = replyMutB
+			default:
+				body = replyUnchanged
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, nil
+		})
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			// 1. Mutating command (updates 1 of 5,000 files).
+			if _, err := m.Exec(b.Context(), proto.ExecParams{SandboxID: "iso_1", Command: "write"}, nil); err != nil {
+				b.Fatal(err)
+			}
+			// 2. Follow-up unchanged command (sends the manifest just written).
+			if _, err := m.Exec(b.Context(), proto.ExecParams{SandboxID: "iso_1", Command: "true"}, nil); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("writefile_then_exec_5000", func(b *testing.B) {
+		m := benchManager(b, totalFiles)
+		replyUnchanged := []byte(`{"exitCode":0,"stdout":"","changed":[]}`)
+		m.runtimes["acct"].client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(replyUnchanged))}, nil
+		})
+		payload := []byte("hello from WriteFile")
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			if err := m.WriteFile(b.Context(), proto.FileParams{SandboxID: "iso_1", Path: "/workspace/mutated.txt"}, payload); err != nil {
+				b.Fatal(err)
+			}
+			if _, err := m.Exec(b.Context(), proto.ExecParams{SandboxID: "iso_1", Command: "true"}, nil); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

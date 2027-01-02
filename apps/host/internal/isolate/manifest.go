@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/lleverage-ai/kantel/apps/host/internal/fsutil"
 	"github.com/lleverage-ai/kantel/apps/host/internal/proto"
 )
 
@@ -66,13 +67,36 @@ func (s *sandbox) dropManifest() {
 	s.man, s.manRaw = nil, nil
 }
 
-// keep keeps the manifest on the disk in memory, unless the sandbox is stopped: a host has many more of those than run,
-// and few are read before they start again, but for one an upgrade holds still, every file of which is. Under mu.
+// keep keeps the manifest on the disk in memory, unless the sandbox is stopped (see keepWithRaw). Under mu.
 func (s *sandbox) keep(man Manifest) {
-	s.man, s.manRaw = man, nil
+	s.keepWithRaw(man, nil)
+}
+
+// keepWithRaw keeps the manifest on the disk and its compact JSON encoding in memory, unless the sandbox is stopped:
+// a host has many more of those than run, and few are read before they start again, but for one an upgrade holds still,
+// every file of which is. Under mu.
+func (s *sandbox) keepWithRaw(man Manifest, raw json.RawMessage) {
 	if s.meta.State == proto.StateStopped && s.meta.Frozen == "" {
-		s.man = nil
+		s.dropManifest()
+		return
 	}
+	s.man, s.manRaw = man, raw
+}
+
+// writeManifestFile encodes man once as compact JSON — byte-for-byte what /exec sends to the runtime — and writes it
+// durably to path, returning the encoded bytes for keepWithRaw.
+func writeManifestFile(path string, man Manifest) (json.RawMessage, error) {
+	if man == nil {
+		man = Manifest{}
+	}
+	raw, err := json.Marshal(man)
+	if err != nil {
+		return nil, err
+	}
+	if err := fsutil.WriteFileDurably(path, raw, 0o600); err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
 // readManifest reads a manifest. One that isn't there is an error (fs.ErrNotExist), as one that can't be read: whatever has
@@ -206,12 +230,13 @@ func (m *Manager) changeManifest(s *sandbox, run context.Context, fn func(s *san
 	if err := fn(s, man); err != nil {
 		return err
 	}
-	if err := writeJSONFile(filepath.Join(s.dir, "manifest.json"), man); err != nil {
-		// writeJSONFile renames before syncing the directory, so on error the file on disk may already hold the new manifest.
+	raw, err := writeManifestFile(filepath.Join(s.dir, "manifest.json"), man)
+	if err != nil {
+		// writeManifestFile renames before syncing the directory, so on error the file on disk may already hold the new manifest.
 		s.dropManifest()
 		return err
 	}
-	s.keep(man)
+	s.keepWithRaw(man, raw)
 	return nil
 }
 

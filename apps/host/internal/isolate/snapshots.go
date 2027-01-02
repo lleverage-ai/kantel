@@ -93,7 +93,7 @@ func (m *Manager) publishSnapshot(man Manifest, snap snapshotMeta) error {
 	}
 	// What was there, where there was one; else, once it is in its place, there is none to remove.
 	defer os.RemoveAll(made)
-	if err := writeJSONFile(filepath.Join(made, "manifest.json"), man); err != nil {
+	if _, err := writeManifestFile(filepath.Join(made, "manifest.json"), man); err != nil {
 		return err
 	}
 	if err := writeJSONFile(filepath.Join(made, "meta.json"), snap); err != nil {
