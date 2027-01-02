@@ -50,6 +50,8 @@ type session struct {
 	// live are those and the ones Kantel has closed that are still being written out.
 	live   map[*stream]struct{}
 	queued int
+	// openings are the streams Kantel has asked for that aren't open yet, by their ID.
+	openings map[uint32]*opening
 	// space is signalled as a stream takes some of what waits, for the reader waiting on a full queue.
 	space  chan struct{}
 	cancel context.CancelFunc
@@ -424,7 +426,7 @@ func (s *session) text(ctx context.Context, m proto.Message, update Updater) {
 			s.operation(ctx, m)
 			return
 		}
-		go s.call(ctx, m, update, s.host.toMake(m))
+		go s.call(ctx, m, update, s.host.toMake(m), s.beginOpening(ctx, m))
 	case "result":
 		// The answer to one of the host's own calls (secrets.fetch).
 		s.calls.deliver(m)
@@ -530,8 +532,9 @@ func protoError(err error) *proto.Error {
 	return &proto.Error{Code: proto.ErrInternal, Message: err.Error()}
 }
 
-// call does a call and answers it. made, from toMake, is called once what it makes is made, or won't be.
-func (s *session) call(ctx context.Context, m proto.Message, update Updater, made func()) {
+// call does a call and answers it. made, from toMake, is called once what it makes is made, or won't be. o, from
+// beginOpening, is the stream it opens, if it opens one.
+func (s *session) call(ctx context.Context, m proto.Message, update Updater, made func(), o *opening) {
 	if m.Method == proto.MethodTemplateBuild {
 		s.host.templateBuilds.Add(1)
 		defer s.host.templateBuilds.Add(-1)
@@ -556,10 +559,10 @@ func (s *session) call(ctx context.Context, m proto.Message, update Updater, mad
 	switch m.Method {
 	case proto.MethodPortOpen:
 		// The stream outlives the call, so it runs on the session's context.
-		result, err = s.openPort(ctx, m.Params)
+		result, err = s.openPort(ctx, o, m.Params)
 	case proto.MethodFileOpen:
 		// As a port's, the stream outlives the call: it runs on the session's context.
-		result, start, err = s.openFile(ctx, m.Params)
+		result, start, err = s.openFile(ctx, o, m.Params)
 	case proto.MethodHostUpdate:
 		var p proto.UpdateParams
 		if err = json.Unmarshal(m.Params, &p); err == nil {
@@ -581,18 +584,24 @@ func (s *session) call(ctx context.Context, m proto.Message, update Updater, mad
 }
 
 // openPort connects a stream the control plane named to a port of a sandbox; binary frames carry it both ways.
-func (s *session) openPort(ctx context.Context, raw json.RawMessage) (any, error) {
+func (s *session) openPort(ctx context.Context, o *opening, raw json.RawMessage) (any, error) {
+	defer o.cancel()
+	defer s.endOpening(o)
 	var p proto.PortParams
 	if err := json.Unmarshal(raw, &p); err != nil || p.Stream == 0 || p.Port <= 0 || p.Port > 65535 {
 		return nil, invalid("bad port.open")
 	}
-	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	dialCtx, cancel := context.WithTimeout(o.ctx, 15*time.Second)
 	defer cancel()
 	conn, err := s.host.DialPort(dialCtx, p.SandboxID, p.Port)
 	if err != nil {
 		return nil, err
 	}
 	st := s.addStream(p.Stream, conn)
+	if !s.endOpening(o) {
+		s.endStream(st)
+		return nil, errOpeningGivenUp
+	}
 	go func() {
 		frame := streamFrame(p.Stream, 32*1024)
 		buf := frame[streamFrameHead:]

@@ -204,7 +204,7 @@ const (
 // the reason "ok <size>", or "error <code>: <message>". Op "write": the call is answered {} once the host is ready;
 // Kantel sends the bytes, then an empty frame for the end; the host writes them beside the file, moves them over it once
 // all have arrived, and ends the stream with a stream.close as for a read. A stream.close from Kantel aborts either
-// (for a write, nothing is moved into place).
+// (for a write, nothing is moved into place), one still being opened too.
 type FileOpenParams struct {
 	SandboxID string `json:"sandboxId"`
 	Stream    uint32 `json:"stream"`
