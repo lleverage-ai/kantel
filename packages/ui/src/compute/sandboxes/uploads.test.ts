@@ -84,7 +84,12 @@ describe("files on their way into a sandbox", () => {
 		expect(sent[1]?.how.replace).toBe(false);
 		sent[1]?.fail(new TypeError("Failed to fetch"));
 		await vi.waitFor(() => expect(states()).toEqual(["a failed"]));
-		expect(uploads.list()[0]?.state).toMatchObject({ why: expect.stringContaining("may be there or not") });
+		const maybe = "It may be there all the same: look before you try again.";
+		expect(uploads.list()[0]?.state).toMatchObject({ why: `Kantel didn't answer. ${maybe}` });
+		uploads.retry(key("a"));
+		sent[2]?.fail(Object.assign(new Error("Its host went away"), { status: 503 }));
+		await vi.waitFor(() => expect(states()).toEqual(["a failed"]));
+		expect(uploads.list()[0]?.state).toMatchObject({ why: `Its host went away. ${maybe}` });
 	});
 
 	it("leave to the CLI a folder, which is never sent, and a file too big for here", async () => {

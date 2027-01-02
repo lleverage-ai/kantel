@@ -1,7 +1,7 @@
 // Files on their way into a sandbox from its Files tab, one after another: what becomes of each, with no view. One that
 // would take another's place waits to be told to, and holds none of the others up.
 
-import { gotNoAnswer } from "../../primitives/load.ts";
+import { mayBeDone } from "../../primitives/load.ts";
 import type { FileUpload } from "../compute-model.ts";
 import { FileThereError, FileTooLargeError, messageOf } from "../compute-model.ts";
 
@@ -52,11 +52,14 @@ export interface Uploads {
 export const TOO_BIG = "It's too big to upload here. Copy it with the CLI:";
 export const IS_FOLDER = "It's a folder, which can't be uploaded here. Copy it with the CLI:";
 
-/** Why one wasn't put there. With no answer it may have been: trying again finds it, and asks. */
-const uploadFailure = (error: unknown): string =>
-	gotNoAnswer(error) && !(error instanceof Object && "status" in error)
-		? "Kantel didn't answer, so it may be there or not. Look before you try again."
-		: messageOf(error, "Kantel couldn't upload it. Try again.");
+/** Why one wasn't put there, or may have been: trying again finds it, and asks. */
+const uploadFailure = (error: unknown): string => {
+	const why = messageOf(error, "Kantel couldn't upload it.");
+	if (!mayBeDone(error)) return why;
+	const said =
+		error instanceof Object && "status" in error ? `${why.replace(/[.\s]+$/, "")}.` : "Kantel didn't answer.";
+	return `${said} It may be there all the same: look before you try again.`;
+};
 
 /** Whether one goes on by itself. */
 export const underWay = ({ state }: Upload): boolean => state.is === "waiting" || state.is === "sending";
