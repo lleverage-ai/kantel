@@ -374,6 +374,35 @@ func TestARecordIsReadOnceAsTheHostStarts(t *testing.T) {
 	}
 }
 
+// What the host didn't make is left alone as it starts: another name of a healthy sandbox's directory, whose record isn't
+// that name's, ends nothing there, and a copy of a live fork's snapshot isn't deleted as the fork's own is.
+func TestAStartLeavesWhatTheHostDidntMake(t *testing.T) {
+	root := leftRunning(t, "sbx_a")
+	sandboxes, snapshots := filepath.Join(root, "sandboxes"), filepath.Join(root, "snapshots")
+	own, backup := filepath.Join(snapshots, "snap_fork"), filepath.Join(snapshots, "snap_fork.bak")
+	record, _ := json.Marshal(snapshotMeta{SnapshotInfo: proto.SnapshotInfo{ID: "snap_fork"}, Transient: true})
+	if err := errors.Join(
+		os.Symlink("sbx_a", filepath.Join(sandboxes, "backup")),
+		os.MkdirAll(own, 0o700), os.WriteFile(filepath.Join(own, "meta.json"), record, 0o600),
+		os.MkdirAll(backup, 0o700), os.WriteFile(filepath.Join(backup, "meta.json"), record, 0o600),
+	); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(Config{Root: root, Sizes: DefaultSizes, SpoolMaxMiB: -1, Network: dryNetwork(t), Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	raw, _ := os.ReadFile(filepath.Join(sandboxes, "sbx_a", "vm", fc.PidFile))
+	pid, err := strconv.Atoi(string(raw))
+	if info, gone := m.Get("sbx_a"); err != nil || gone != nil || info.State != proto.StateRunning || leftoverGone(pid) {
+		t.Errorf("the sandbox with another name: %+v %v, its VM gone %v (%v)", info, gone, leftoverGone(pid), err)
+	}
+	if fileExists(own) || !fileExists(backup) {
+		t.Errorf("the fork's snapshot there %v, its copy there %v", fileExists(own), fileExists(backup))
+	}
+}
+
 // Healthy VMs are taken on while those whose records can't be read are still being ended, which is done for all of them
 // together; and nothing new is given a slot until every one of them has gone.
 func TestEndingVMsHoldsUpNoHealthyOne(t *testing.T) {

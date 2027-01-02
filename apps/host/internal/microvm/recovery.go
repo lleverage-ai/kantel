@@ -18,7 +18,8 @@ import (
 )
 
 // leftovers are the sandboxes and snapshots a previous run of the host left, each record read once, as the host starts:
-// whatever the start does with one goes by that, so none is there for one step and not for another.
+// what the start takes on, ends or deletes goes by that, so none is there for one step and not for another. What it only
+// adds (a pinned base, a block map still to make) is worked out from what is there then.
 type leftovers struct {
 	sandboxes []leftover[meta]
 	snapshots []leftover[snapshotMeta]
@@ -28,7 +29,8 @@ type leftovers struct {
 // other error one that is there, whose directory is kept for an operator.
 type leftover[T any] struct {
 	dir string
-	// own is whether the directory is one the host made: a link, or a name no ID has, isn't the host's to remove.
+	// own is whether the directory is one the host made: a link, or a name no ID has, isn't the host's to remove, nor to
+	// end what runs there. It may be an operator's copy, or another name of a sandbox that is well.
 	own bool
 	rec T
 	err error
@@ -408,13 +410,13 @@ func (m *Manager) endUnread(left leftovers) (gone func()) {
 		m.log.Warn("a record that can't be read; leaving its directory for an operator", "dir", dir, "bytes", dirUsage(dir), "error", err)
 	}
 	for _, l := range left.snapshots {
-		if l.unread() {
+		if l.own && l.unread() {
 			kept(l.dir, l.err)
 		}
 	}
 	var ending sync.WaitGroup
 	for _, l := range left.sandboxes {
-		if !l.unread() {
+		if !l.own || !l.unread() {
 			continue
 		}
 		ending.Go(func() {
@@ -436,7 +438,7 @@ func (m *Manager) endUnread(left leftovers) (gone func()) {
 // disk. None is restored again.
 func (m *Manager) reapTransientSnapshots(left []leftover[snapshotMeta]) {
 	for _, l := range left {
-		if l.err == nil && l.rec.Transient {
+		if l.own && l.err == nil && l.rec.Transient {
 			if err := os.RemoveAll(l.dir); err != nil {
 				m.log.Warn("a live fork's leftover snapshot", "snapshot", l.rec.ID, "error", err)
 				continue
