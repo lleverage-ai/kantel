@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -459,8 +460,7 @@ func (p *Program) report(c *Context, err error, usage string) int {
 }
 
 // withoutValues is text, a failure's, with no value in it of a NAME=value the command was given, wherever it was given: a
-// command that refuses one of its arguments mostly repeats it. Those of a command to run stay, as its line has them. What
-// stands for a value means nothing to a shell, as it may end up in the middle of a word that is quoted.
+// command that refuses one of its arguments mostly repeats it. Those of a command to run stay, as its line has them.
 func (c *Context) withoutValues(text string) string {
 	if c.Command == nil || c.Parsed == nil {
 		return text
@@ -471,12 +471,43 @@ func (c *Context) withoutValues(text string) string {
 			_, said, _ = strings.Cut(said, "=")
 			given = value
 		}
-		if said != given && strings.Contains(given, "=") {
-			said = strings.ReplaceAll(said, "<value>", "…")
-			text = strings.ReplaceAll(strings.ReplaceAll(text, inQuotes.Replace(given), said), given, said)
+		if name, value, is := strings.Cut(given, "="); is && said != given {
+			text = withoutValueOf(text, name, value)
 		}
 	}
 	return text
+}
+
+// quotes are what a shell or Go quotes a word with, and what either has in a quoted word for one of them.
+const quotes = `'"\`
+
+// withoutValueOf is text with each name=value in it without its value, quoted in any way. Every quote stays where it is, the
+// value's own too, and what takes its place means nothing to a shell: the text may have a command line in it, whose other
+// words' quotes the same letters may run into.
+func withoutValueOf(text, name, value string) string {
+	isQuote := func(r rune) bool { return strings.ContainsRune(quotes, r) }
+	anyQuotes := "[" + regexp.QuoteMeta(quotes) + "]*"
+	quoted := func(s string) string {
+		parts := strings.FieldsFunc(s, isQuote)
+		for i := range parts {
+			parts[i] = regexp.QuoteMeta(parts[i])
+		}
+		return strings.Join(parts, anyQuotes)
+	}
+	hidden := quoted(value)
+	if hidden == "" {
+		return text
+	}
+	given := regexp.MustCompile("(" + quoted(name) + anyQuotes + "=)(" + anyQuotes + hidden + ")")
+	return given.ReplaceAllStringFunc(text, func(found string) string {
+		parts := given.FindStringSubmatch(found)
+		return parts[1] + "…" + strings.Map(func(r rune) rune {
+			if isQuote(r) {
+				return r
+			}
+			return -1
+		}, parts[2])
+	})
 }
 
 func (p *Program) movedText(r resolution) string {
@@ -590,7 +621,9 @@ func (p *Program) noCommand(words []string, guesses []Guess, listed string) *Err
 	for i, word := range words {
 		said[i] = withoutValue(word)
 	}
-	return UsageHint(`there is no command "`+strings.Join(said, " ")+`".`, strings.TrimSuffix(hint, "\n"))
+	refused := UsageHint(`there is no command "`+strings.Join(said, " ")+`".`, strings.TrimSuffix(hint, "\n"))
+	refused.clean = true
+	return refused
 }
 
 // flagsOf are the flags cmd takes.

@@ -420,10 +420,13 @@ func TestALineIsSafeToPasteWhateverItsValuesAre(t *testing.T) {
 			[]string{"exec", "--stdin", "--env=A=<value>", "--cwd", "keep /tmp/A=boutput.txt", "web", "--", "cat"}},
 		{[]string{"exec", "-i", "--env", "A=b'", "web", "--", "echo", "x A=b", " $(touch PWNED)"},
 			[]string{"exec", "--stdin", "--env", "A=<value>", "web", "--", "echo", "x A=b", " $(touch PWNED)"}},
+		{[]string{"help", "--", "run", "--env", "A=b'", "web", "--", "echo", "x A=b", " $(touch PWNED)"},
+			[]string{"exec", "--env", "A=<value>", "web", "--", "echo", "x A=b", " $(touch PWNED)"}},
 	} {
 		said := run(t, c.typed, opts{}).Stderr
 		_, line, _ := strings.Cut(said, "Did you mean: ")
 		line, _, _ = strings.Cut(line, "\nUsage: ")
+		line, _, _ = strings.Cut(line, "\n\"kantel help")
 		dir := t.TempDir()
 		for _, name := range []string{"value", "output.txt"} {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte("kept"), 0o600); err != nil {
