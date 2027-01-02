@@ -24,11 +24,16 @@ func envSetCommand() *cli.Command {
 		Check:   checkEnvSet,
 		Flags: []cli.Flag{
 			{Name: "env", Type: cli.String, Value: "<env>", Description: "The environment, instead of the first argument"},
-			{Name: "protected", Type: cli.Bool, Description: "Keep the value out of sandboxes: each gets a kph_… placeholder instead"},
-			{Name: "bind", Type: cli.String, Multiple: true, Value: "<domain>[/path][:METHOD,…]", Description: "Where a protected value may be sent; repeat it"},
-			{Name: "value-stdin", Type: cli.Bool, Description: "Read the value from stdin, which keeps it out of your shell history"},
+			{Name: "protected", Type: cli.Bool, TriedWith: "--bind <domain>",
+				Tried:       []string{"secret", "secrets", "private", "sensitive", "protect", "hidden", "hide", "encrypted", "encrypt", "masked", "mask", "secure"},
+				Description: "Keep the value out of sandboxes: each gets a kph_… placeholder instead"},
+			{Name: "bind", Type: cli.String, Multiple: true, Value: "<domain>[/path][:METHOD,…]", Tried: []string{"domain", "host", "to", "allow"},
+				Description: "Where a protected value may be sent; repeat it"},
+			{Name: "value-stdin", Type: cli.Bool, Tried: []string{"stdin", "from-stdin"},
+				Description: "Read the value from stdin, which keeps it out of your shell history"},
 			{Name: "keep-value", Type: cli.Bool, Description: "Change a protected variable's --bind without entering its value again"},
-			{Name: "plain", Type: cli.Bool, Description: "Make a protected variable plain: sandboxes then get its value"},
+			{Name: "plain", Type: cli.Bool, Tried: []string{"public", "no-secret"},
+				Description: "Make a protected variable plain: sandboxes then get its value"},
 		},
 		Details: "A protected variable's value never enters a sandbox. Each sandbox gets a kph_… placeholder in its place,\n" +
 			"which the host's egress proxy swaps for the value only in requests to a --bind destination:\n" +
@@ -51,8 +56,11 @@ func envSetCommand() *cli.Command {
 
 var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// checkEnvSet says whether the environment and the variable are both there.
+// checkEnvSet says whether the environment and the variable are both there, and that no two flags contradict each other.
 func checkEnvSet(c *cli.Context) error {
+	if c.Bool("plain") && (c.Bool("protected") || c.Bool("keep-value")) {
+		return cli.Usage("--plain makes the variable plain: leave out --protected and --keep-value")
+	}
 	if _, byFlag := c.Str("env"); byFlag {
 		if len(c.Args) != 1 {
 			return cli.Usage("give the variable once: kantel env set --env <env> NAME=value")
@@ -88,9 +96,6 @@ func runEnvSet(c *cli.Context) error {
 	}
 	if ways > 1 {
 		return cli.Usage("give the value one way: NAME=value, --value-stdin or --keep-value")
-	}
-	if plain && (asked || keep) {
-		return cli.Usage("--plain makes the variable plain: leave out --protected and --keep-value")
 	}
 	var parsed []api.DestinationBinding
 	for _, text := range c.List("bind") {
