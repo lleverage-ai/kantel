@@ -1,5 +1,5 @@
 /** Calls on a sandbox that isn't running. */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SandboxBackend } from "../src/backend.ts";
 import { portNotRunningText } from "../src/not-running.ts";
 import { SHARED_HOSTS_REFUSED } from "../src/sandbox-access.ts";
@@ -220,6 +220,65 @@ describe("calls on a sandbox that isn't running", () => {
 		expect(toms.items).toBeDefined();
 		expect(anns.code).toBe("forbidden");
 		expect(anns.message).toBe(SHARED_HOSTS_REFUSED);
+	});
+
+	it("consumes an unread terminal boot result published while a waiter's host check is in flight", async () => {
+		const raw = createMemoryStore();
+		const stub = createStubBackend();
+		let holdChecks = false;
+		let hostCheckCalls = 0;
+		let releaseSecondCheck: (() => void) | undefined;
+		let enterSecondCheck = () => {};
+		const secondCheckEntered = new Promise<void>((resolve) => {
+			enterSecondCheck = resolve;
+		});
+		const backend: SandboxBackend = {
+			...stub,
+			hostConnected: async (hostId: string) => {
+				if (holdChecks) {
+					hostCheckCalls++;
+					// Suspend the waiter's host check on the intermediate `starting` poll while the poller finishes.
+					if (hostCheckCalls === 2) {
+						enterSecondCheck();
+						await new Promise<void>((done) => {
+							releaseSecondCheck = done;
+						});
+					}
+				}
+				return stub.hostConnected(hostId);
+			},
+		};
+		const { tom } = setup(backend, {
+			store: raw,
+			startHoldMs: 120,
+			startPollMs: 15,
+		});
+		const sandbox = await tom.createSandbox({ wait: true });
+		const running = await raw.sandboxes.get(sandbox.id);
+		if (running === undefined) throw new Error("No record");
+		await raw.sandboxes.put({ ...running, state: "starting" });
+
+		// Detect when the shared poller has read `running` while the waiter's host check is suspended.
+		let sawRunning = false;
+		const originalGet = raw.sandboxes.get.bind(raw.sandboxes);
+		raw.sandboxes.get = async (id) => {
+			const got = await originalGet(id);
+			if (got !== undefined && got.id === sandbox.id && got.state === "running") sawRunning = true;
+			return got;
+		};
+
+		holdChecks = true;
+		const pending = tom.runCommand(sandbox.id, { command: "echo ok" });
+		await secondCheckEntered;
+		// Transition to running and wait for the shared poller to publish the terminal result while the check is held,
+		// and let the caller's hold timer expire before releasing the suspended check.
+		await raw.sandboxes.put(running);
+		await vi.waitFor(() => expect(sawRunning).toBe(true));
+		await new Promise((resolve) => setTimeout(resolve, 140));
+		releaseSecondCheck?.();
+
+		const result = await pending;
+		expect(result.stdout).toContain("ok");
 	});
 });
 

@@ -632,12 +632,30 @@ export function createSandboxAccess(options: SandboxAccessOptions): SandboxAcces
 					const [told = sandbox] = await withSources(store.snapshots, [sandbox]);
 					throw sandboxNotRunning(told, apiBasePath);
 				}
+				// Consume any unread publication on this wait (including a terminal snapshot or error published while
+				// awaiting `authorise` or `requireHostReachable`) before checking hold expiry or replacing a finished wait.
+				if (wait !== undefined && wait.version !== seenVersion) {
+					seenVersion = wait.version;
+					if (wait.error !== undefined) throw wait.error;
+					if (wait.latest !== undefined) {
+						latest = wait.latest;
+						continue;
+					}
+				}
 				if (held) throw sandboxNotRunning(latest, apiBasePath, startHoldMs);
 				// Share one start poller per sandbox on this gateway, woken by lifecycle events and queued work.
 				if (wait === undefined || wait.done) {
 					wait?.release();
 					wait = acquireStartWait(sandboxId, latest.accountId);
-					seenVersion = wait.version;
+					seenVersion = 0;
+					if (wait.version !== seenVersion) {
+						seenVersion = wait.version;
+						if (wait.error !== undefined) throw wait.error;
+						if (wait.latest !== undefined) {
+							latest = wait.latest;
+							continue;
+						}
+					}
 				}
 				const currentWait = wait;
 				if (currentWait.version === seenVersion && !currentWait.done && !held) {
