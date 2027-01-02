@@ -157,6 +157,12 @@ describe("KANTEL_OUTBOUND_ALLOW", () => {
 		for (const text of ["10.0.0.0/8", "::ffff:10.0.0.0/104", "64:ff9b::10.0.0.0/104"]) {
 			expect(parseOutboundAllow(text), text).toEqual(ten);
 		}
+		expect(parseOutboundAllow("64:ff9b::/96")).toEqual([{ range: { base: [0, 0, 0, 0], bits: 0 } }]);
+		// With the IPv4 range's own length it isn't that range, nor anything anyone meant.
+		for (const text of ["64:ff9b::10.0.0.0/8", "64:ff9b::/95", "::ffff:10.0.0.0/8"]) {
+			expect(() => parseOutboundAllow(text), text).toThrow(/KANTEL_OUTBOUND_ALLOW/);
+		}
+		expect(parseOutboundAllow("fd00::/8")).toEqual([{ range: { base: [0xfd, ...new Array(15).fill(0)], bits: 8 } }]);
 	});
 
 	it("stops on an entry that is none of these", () => {

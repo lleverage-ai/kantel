@@ -43,11 +43,14 @@ export function parseAddress(text: string): IpAddress | undefined {
 	return address !== undefined && inIpRange(address, NAT64) ? address.slice(12) : address;
 }
 
-/** A range as text (`parseIpRange`), a NAT64 one as the IPv4 range it reaches. */
+/**
+ * A range as text (`parseIpRange`), a NAT64 one as the IPv4 range it reaches. Undefined for one that begins there and is
+ * wider than all of them: an IPv4 range's length on a NAT64 address, which would allow far more than was meant.
+ */
 function parseRange(text: string): IpRange | undefined {
 	const range = parseIpRange(text);
-	if (range === undefined || range.bits < NAT64.bits || !inIpRange(range.base, NAT64)) return range;
-	return { base: range.base.slice(12), bits: range.bits - NAT64.bits };
+	if (range === undefined || !inIpRange(range.base, NAT64)) return range;
+	return range.bits < NAT64.bits ? undefined : { base: range.base.slice(12), bits: range.bits - NAT64.bits };
 }
 
 function range(text: string): IpRange {
