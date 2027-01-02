@@ -236,7 +236,6 @@ export function sandboxOf(sandbox: Sandbox, context: Context): UiSandbox {
 		hostname: `${sandbox.subdomain}.${context.domain()}`,
 		accountId: sandbox.accountId,
 		kind: sandbox.type,
-		// Isolates and shapes no size names have none: nothing stands in, since the page shows only the figures below.
 		// What it asked for, so one that is starting (a custom shape, or a fork) shows that rather than nothing.
 		...(sandbox.shape === undefined
 			? {}

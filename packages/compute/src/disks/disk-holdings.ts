@@ -6,6 +6,7 @@
 
 import { loggedAs } from "@kantel/contracts/failure-log";
 import { type ComputeStore, diskHolderId, type StoredDiskHolder, type StoredHost } from "../store.ts";
+import { inTurns, unique } from "../util.ts";
 import type { DiskFetches } from "./disk-fetches.ts";
 import { versionKey } from "./disk-objects.ts";
 import type { DiskSnapshotRecords } from "./disk-snapshot-records.ts";
@@ -40,35 +41,14 @@ async function byId<T extends { readonly id: string }>(
 	},
 	ids: readonly string[],
 ): Promise<Map<string, T>> {
-	const unique = [...new Set(ids)];
-	if (unique.length === 0) return new Map();
-	if (unique.length === 1) {
-		const id = unique[0];
-		if (id === undefined) return new Map();
-		const one = await collection.get(id);
+	const [first, ...rest] = unique(ids);
+	if (first === undefined) return new Map();
+	if (rest.length === 0) {
+		const one = await collection.get(first);
 		return one === undefined ? new Map() : new Map([[one.id, one]]);
 	}
-	const found = await collection.list(undefined, { id: unique });
+	const found = await collection.list(undefined, { id: [first, ...rest] });
 	return new Map(found.map((item) => [item.id, item]));
-}
-
-/** Runs `work` over `items` with at most `limit` in flight, answering results in input order. */
-async function mapLimited<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
-	if (items.length === 0) return [];
-	const out = new Array<R>(items.length);
-	let next = 0;
-	const workers = Math.min(Math.max(1, limit), items.length);
-	await Promise.all(
-		Array.from({ length: workers }, async () => {
-			while (next < items.length) {
-				const index = next++;
-				const item = items[index];
-				if (item === undefined) break;
-				out[index] = await work(item);
-			}
-		}),
-	);
-	return out;
 }
 
 /** A delete's error that says there was nothing to delete: a backend's `not_found`, or a host's. */
@@ -161,11 +141,11 @@ export function createDiskHoldings(options: DiskHoldingsOptions): DiskHoldings {
 
 	/** Reads what the catalogue has of `objectIds` on `hostId`: holders in one batch, records with bounded concurrency. */
 	async function readSnapshots(hostId: string, objectIds: readonly string[]): Promise<Map<string, SnapshotRead>> {
-		const unique = [...new Set(objectIds)];
-		if (unique.length === 0) return new Map();
+		const ids = unique(objectIds);
+		if (ids.length === 0) return new Map();
 		const holdersByObject = new Map<string, StoredDiskHolder[]>();
-		if (unique.length === 1) {
-			const objectId = unique[0];
+		if (ids.length === 1) {
+			const objectId = ids[0];
 			if (objectId !== undefined) {
 				holdersByObject.set(
 					objectId,
@@ -173,7 +153,7 @@ export function createDiskHoldings(options: DiskHoldingsOptions): DiskHoldings {
 				);
 			}
 		} else {
-			for (const holder of await store.diskHolders.list({ kind: "snapshot" }, { objectId: unique })) {
+			for (const holder of await store.diskHolders.list({ kind: "snapshot" }, { objectId: ids })) {
 				let list = holdersByObject.get(holder.objectId);
 				if (list === undefined) {
 					list = [];
@@ -182,14 +162,14 @@ export function createDiskHoldings(options: DiskHoldingsOptions): DiskHoldings {
 				list.push(holder);
 			}
 		}
-		const reads = await mapLimited(unique, SNAPSHOT_LOOKUP_CONCURRENCY, async (objectId): Promise<SnapshotRead> => {
+		const reads = await inTurns(ids, SNAPSHOT_LOOKUP_CONCURRENCY, async (objectId): Promise<SnapshotRead> => {
 			const holders = holdersByObject.get(objectId) ?? [];
 			// By a ref naming this host (it saved it) or another of its holders (this is a copy).
 			const found = await savedSnapshot(objectId, holders, hostId, "being saved");
 			if (found !== undefined) return found;
 			return (await anyRecord(objectId, holders, hostId)) ? "another record" : "no record";
 		});
-		return new Map(unique.map((objectId, index) => [objectId, reads[index] ?? "no record"]));
+		return new Map(ids.map((objectId, index) => [objectId, reads[index] ?? "no record"]));
 	}
 
 	/** What a report comes to, against the holders its host has (`current`). It only reads. */
