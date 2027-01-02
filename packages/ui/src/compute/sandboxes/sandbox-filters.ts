@@ -148,27 +148,57 @@ export function matchesSearch(box: Pick<Sandbox, "id" | "name" | "hostname">, se
 	return matchesNeedle(box, search.trim().toLowerCase());
 }
 
-/** Which options of a filter a sandbox counts under. */
-function optionsOf(box: Sandbox, key: "state" | "snapshot" | "type" | OptionalFilter, now: number): readonly unknown[] {
+const FILTER_KEYS = ["state", "snapshot", "type", "creator", "pool", "host", "label"] as const;
+export type SandboxFilterKey = (typeof FILTER_KEYS)[number];
+
+/** Whether a sandbox matches one active filter value (`value !== "all"`). */
+function matchesFilter(box: Sandbox, key: SandboxFilterKey, value: string, now: number): boolean {
 	switch (key) {
 		case "state":
-			return [stateBucket(box.state)];
+			return stateBucket(box.state) === value;
 		case "snapshot":
-			return [snapshotBucket(box, now)];
+			return snapshotBucket(box, now) === value;
 		case "type":
-			return [box.kind];
+			return box.kind === value;
 		case "creator":
-			return [box.creator?.id];
+			return box.creator?.id === value;
 		case "pool":
-			return [box.poolId];
+			return box.poolId === value;
 		case "host":
-			return [box.hostId];
+			return box.hostId === value;
 		case "label":
-			return labelsOf(box);
+			return labelsOf(box).includes(value);
 	}
 }
 
-const FILTER_KEYS = ["state", "snapshot", "type", "creator", "pool", "host", "label"] as const;
+/** Counts a sandbox under its options of one filter. "All" is every one there is, and no option of its own. */
+function countOption(box: Sandbox, key: SandboxFilterKey, now: number, counts: Map<string, number>): void {
+	const count = (option: string | undefined) => {
+		if (option !== undefined && option !== "all") counts.set(option, (counts.get(option) ?? 0) + 1);
+	};
+	switch (key) {
+		case "state":
+			count(stateBucket(box.state));
+			break;
+		case "snapshot":
+			count(snapshotBucket(box, now));
+			break;
+		case "type":
+			count(box.kind);
+			break;
+		case "creator":
+			count(box.creator?.id);
+			break;
+		case "pool":
+			count(box.poolId);
+			break;
+		case "host":
+			count(box.hostId);
+			break;
+		case "label":
+			for (const label of labelsOf(box)) count(label);
+	}
+}
 
 /** The sandboxes the filters and the search leave, in the order given. */
 export function sandboxesShown(
@@ -180,12 +210,12 @@ export function sandboxesShown(
 	const needle = filters.search.trim().toLowerCase();
 	if (set.length === 0 && needle === "") return sandboxes;
 	return sandboxes.filter(
-		(box) => set.every((key) => optionsOf(box, key, now).includes(filters[key])) && matchesNeedle(box, needle),
+		(box) => set.every((key) => matchesFilter(box, key, filters[key] ?? "all", now)) && matchesNeedle(box, needle),
 	);
 }
 
 /** How many sandboxes each option of a filter would leave, the other filters and the search as they are. */
-export function filterCounts<K extends (typeof FILTER_KEYS)[number]>(
+export function filterCounts<K extends SandboxFilterKey>(
 	sandboxes: readonly Sandbox[],
 	filters: SandboxFilters,
 	key: K,
@@ -198,11 +228,56 @@ export function filterCounts<K extends (typeof FILTER_KEYS)[number]>(
 		matched !== undefined && (filters[key] ?? "all") === "all"
 			? matched
 			: sandboxesShown(sandboxes, { ...filters, [key]: "all" }, now);
-	const counts = new Map<unknown, number>([["all", left.length]]);
-	for (const box of left)
-		for (const option of optionsOf(box, key, now))
-			if (option !== "all") counts.set(option, (counts.get(option) ?? 0) + 1);
+	const counts = new Map<string, number>([["all", left.length]]);
+	for (const box of left) countOption(box, key, now, counts);
 	return new Map(options.map((option) => [option.value, counts.get(option.value) ?? 0]));
+}
+
+/** A filter to count, by its options. */
+interface Counted {
+	readonly key: SandboxFilterKey;
+	readonly options: readonly { readonly value: string }[];
+}
+
+/** `filterCounts` of several filters at once, going over the sandboxes once. */
+export function allFilterCounts(
+	sandboxes: readonly Sandbox[],
+	filters: SandboxFilters,
+	requested: readonly Counted[],
+	now: number,
+	/** What the filters and the search leave, where the caller has it: all there is to count when none of these is set. */
+	matched?: readonly Sandbox[],
+): ReadonlyMap<SandboxFilterKey, ReadonlyMap<string, number>> {
+	const counts = new Map(requested.map(({ key }) => [key, new Map<string, number>()]));
+	/** How many pass every filter, and by filter, how many pass every other but not it. */
+	let pass = 0;
+	const failOnly = new Map<SandboxFilterKey, number>();
+	const isSet = (key: SandboxFilterKey) => (filters[key] ?? "all") !== "all";
+	const spares = matched !== undefined && !requested.some(({ key }) => isSet(key));
+	const set = spares ? [] : FILTER_KEYS.filter(isSet);
+	const needle = spares ? "" : filters.search.trim().toLowerCase();
+	for (const box of spares ? matched : sandboxes) {
+		if (!matchesNeedle(box, needle)) continue;
+		const fails = set.filter((key) => !matchesFilter(box, key, filters[key] ?? "all", now));
+		// One that fails a filter counts for that one alone, which is counted as if it weren't set; two, for none.
+		const [failed, another] = fails;
+		if (another !== undefined) continue;
+		if (failed === undefined) {
+			pass += 1;
+			for (const [key, of] of counts) countOption(box, key, now, of);
+		} else {
+			failOnly.set(failed, (failOnly.get(failed) ?? 0) + 1);
+			const of = counts.get(failed);
+			if (of !== undefined) countOption(box, failed, now, of);
+		}
+	}
+	return new Map(
+		requested.map(({ key, options }) => {
+			const all = pass + (failOnly.get(key) ?? 0);
+			const of = counts.get(key);
+			return [key, new Map(options.map(({ value }) => [value, value === "all" ? all : (of?.get(value) ?? 0)]))];
+		}),
+	);
 }
 
 /** Each filter's name in the address. */
