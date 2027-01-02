@@ -179,7 +179,7 @@ export function createRunnerLeases(options: RunnerLeasesOptions): RunnerLeases {
 					},
 				),
 			LEASE_RENEW_MS,
-			{ what: "renewing a runner lease", about: lease.integrationId, now },
+			{ what: "renewing a runner lease", about: lease.integrationId },
 		);
 		let result: T;
 		try {

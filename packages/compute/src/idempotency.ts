@@ -206,7 +206,7 @@ export function createIdempotency(options: IdempotencyOptions): Idempotency {
 					return renewed !== undefined;
 				},
 				IDEMPOTENCY_RENEW_MS,
-				{ what: "renewing an idempotency claim", about: operation, now },
+				{ what: "renewing an idempotency claim", about: operation },
 			);
 			let answer: T;
 			try {

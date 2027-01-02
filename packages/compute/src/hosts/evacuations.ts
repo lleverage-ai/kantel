@@ -100,7 +100,7 @@ export function createEvacuations(options: EvacuationsOptions): Evacuations {
 				return renewed !== undefined;
 			},
 			EVACUATION_HEARTBEAT_MS,
-			{ what: "renewing an evacuation lease", about: hostId, now },
+			{ what: "renewing an evacuation lease", about: hostId },
 		);
 		const moves = new Map<string, Promise<void>>();
 		try {

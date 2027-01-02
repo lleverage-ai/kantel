@@ -27,24 +27,18 @@ export const RENEWAL_LOG_AFTER_FAILURES = 2;
 export interface Renewal {
 	/** Whether a renewal has found the claim no longer the holder's (taken over, or its work ended by another call). */
 	lost(): boolean;
-	/** How many consecutive renewal attempts have failed since the last successful renewal. */
-	consecutiveFailures(): number;
-	/** When the claim was last renewed (`undefined` before the first successful renewal). */
-	lastRenewedAt(): number | undefined;
 	/** Stops renewing it. */
 	end(): void;
 	/** Does `work`, renewing the claim until it ends, however it ends. */
 	over<T>(work: () => Promise<T>): Promise<T>;
 }
 
-/** Optional observability and clock settings for `keepRenewed`. */
+/** What `keepRenewed` says of renewals that keep failing. */
 export interface KeepRenewedOptions {
 	/** Short description of the claim being renewed, used in the failure log. */
 	readonly what?: string;
 	/** Record ID being renewed, used in the failure log (must be a Kantel ID, never user input). */
 	readonly about?: string;
-	/** Clock used to stamp `lastRenewedAt` (default `Date.now`). */
-	readonly now?: () => number;
 	/** Called once per failure streak when consecutive failures reach `RENEWAL_LOG_AFTER_FAILURES`. */
 	readonly onFailure?: (error: unknown) => void;
 }
@@ -61,8 +55,6 @@ export function keepRenewed(renew: () => Promise<boolean>, everyMs: number, opti
 	let renewing = false;
 	let failures = 0;
 	let logged = false;
-	let renewedAt: number | undefined;
-	const now = options?.now ?? Date.now;
 	const onFailure = options?.onFailure ?? loggedAs(options?.what ?? "renewing a claim", options?.about);
 	const end = () => {
 		ended = true;
@@ -83,7 +75,6 @@ export function keepRenewed(renew: () => Promise<boolean>, everyMs: number, opti
 				if (mine) {
 					failures = 0;
 					logged = false;
-					renewedAt = now();
 					return;
 				}
 				lost = true;
@@ -102,8 +93,6 @@ export function keepRenewed(renew: () => Promise<boolean>, everyMs: number, opti
 	(timer as { unref?: () => void }).unref?.();
 	return {
 		lost: () => lost,
-		consecutiveFailures: () => failures,
-		lastRenewedAt: () => renewedAt,
 		end,
 		async over(work) {
 			try {
@@ -263,7 +252,6 @@ export function createSandboxClaims(options: {
 				...keepRenewed(() => renew(kind, began.id, mine, now()), UPGRADE_HEARTBEAT_MS, {
 					what: "renewing a sandbox claim",
 					about: began.id,
-					now,
 				}),
 				mine,
 			};
@@ -292,7 +280,7 @@ export function createSandboxClaims(options: {
 					return renewed;
 				},
 				UPGRADE_HEARTBEAT_MS,
-				{ what: "renewing a sandbox claim", about: read.id, now },
+				{ what: "renewing a sandbox claim", about: read.id },
 			);
 			return {
 				...renewal,

@@ -200,24 +200,16 @@ describe("keepRenewed", () => {
 	it("starts at most one renewal at a time when the store stalls across multiple intervals", async () => {
 		let calls = 0;
 		let resolveAttempt: ((mine: boolean) => void) | undefined;
-		const renewal = keepRenewed(
-			() => {
-				calls += 1;
-				return new Promise<boolean>((resolve) => {
-					resolveAttempt = resolve;
-				});
-			},
-			1_000,
-			{ now: () => Date.now() },
-		);
-		expect(renewal.lastRenewedAt()).toBeUndefined();
-		expect(renewal.consecutiveFailures()).toBe(0);
+		const renewal = keepRenewed(() => {
+			calls += 1;
+			return new Promise<boolean>((resolve) => {
+				resolveAttempt = resolve;
+			});
+		}, 1_000);
 		await vi.advanceTimersByTimeAsync(5_500);
 		expect(calls).toBe(1);
 		resolveAttempt?.(true);
 		await Promise.resolve();
-		expect(renewal.lastRenewedAt()).toBe(START + 5_500);
-		expect(renewal.consecutiveFailures()).toBe(0);
 		// Once the stalled call finishes, the next interval starts a new renewal.
 		await vi.advanceTimersByTimeAsync(1_000);
 		expect(calls).toBe(2);
@@ -234,22 +226,17 @@ describe("keepRenewed", () => {
 				return true;
 			},
 			1_000,
-			{ now: () => Date.now(), onFailure: (error) => logged.push(error) },
+			{ onFailure: (error) => logged.push(error) },
 		);
 		// First failure is not logged yet.
 		await vi.advanceTimersByTimeAsync(1_000);
-		expect(renewal.consecutiveFailures()).toBe(1);
 		expect(logged).toHaveLength(0);
 		// Reaching the threshold logs once, and subsequent failures in the same streak do not repeat it.
 		await vi.advanceTimersByTimeAsync(1_000 * (RENEWAL_LOG_AFTER_FAILURES + 2));
-		expect(renewal.consecutiveFailures()).toBe(RENEWAL_LOG_AFTER_FAILURES + 3);
 		expect(logged).toHaveLength(1);
-		expect(renewal.lastRenewedAt()).toBeUndefined();
 		// A successful renewal resets the failure count and re-arms the log for a later outage.
 		fail = false;
 		await vi.advanceTimersByTimeAsync(1_000);
-		expect(renewal.consecutiveFailures()).toBe(0);
-		expect(renewal.lastRenewedAt()).toBe(START + 1_000 * (RENEWAL_LOG_AFTER_FAILURES + 4));
 		fail = true;
 		await vi.advanceTimersByTimeAsync(1_000 * RENEWAL_LOG_AFTER_FAILURES);
 		expect(logged).toHaveLength(2);
@@ -271,7 +258,6 @@ describe("keepRenewed", () => {
 			{ onFailure: loggedAfter },
 		);
 		await vi.advanceTimersByTimeAsync(1_000);
-		expect(second.consecutiveFailures()).toBe(1);
 		await vi.advanceTimersByTimeAsync(1_000);
 		expect(step).toBe(2);
 		second.end();
