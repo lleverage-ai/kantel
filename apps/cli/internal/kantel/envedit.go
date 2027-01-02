@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"path"
 	"regexp"
 	"strings"
 
@@ -213,11 +212,7 @@ func fileIn(raw json.RawMessage, p string) *savedFile {
 	if json.Unmarshal(raw, &answer) != nil {
 		return nil
 	}
-	rel := strings.TrimPrefix(p, "~/")
-	resolved := path.Clean(rel)
-	if !strings.HasPrefix(rel, "/") {
-		resolved = path.Join("/home/user", rel)
-	}
+	resolved := underHome(microvmHome, strings.TrimPrefix(p, "~/"))
 	for _, f := range answer.Files {
 		if (f.Path == p || f.Path == resolved) && f.Mode != nil && f.SizeBytes != nil {
 			return &savedFile{*f.Mode, *f.SizeBytes}

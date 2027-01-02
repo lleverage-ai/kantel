@@ -739,7 +739,7 @@ kantel scp sbx_123:out.zip .                      download one (relative paths a
 kantel scp -r ./site sbx_123:/srv/site            upload a directory
 ```
 
-It goes through Kantel's files API, so it works on isolates too, and copies files of any size. A directory goes to a microVM as one gzipped tar, and the small files of one come back as one; to and from an isolate it goes file by file. Links in a directory aren't copied.
+It goes through Kantel's files API, so it works on isolates too, and copies files of any size. A directory goes to a microVM as one gzipped tar, and the small files of one come back as one; to and from an isolate, and for a few small files to a microVM, they go one by one, and those already copied stay if it fails part way. Links in a directory aren't copied.
 
 | Flag | What it does |
 | --- | --- |
@@ -761,7 +761,7 @@ Copy a local directory into a sandbox (in git, the files git would commit).
 kantel push <sandbox> [dir] [flags]
 ```
 
-In a git repository it sends the files git tracks and the new ones .gitignore doesn't leave out, so node_modules, build output and .git stay here. Elsewhere it sends everything but .git. Into a microVM it goes as one gzipped tar that the microVM's tar extracts; into an isolate, file by file. Files already there are replaced; files you deleted here stay there. Executable bits are kept. It leaves out, at any depth, .ssh, .gnupg, .aws, .azure, .kube, .netrc, .pypirc and .docker/config.json, and, unless git tracks them, .claude, .codex, .cursor, .npmrc and .env files (not .env.example), naming each on stderr; --no-default-excludes sends them. Links to outside the directory stay here. It refuses your home directory, or a directory holding it or Kantel's config, without --allow-home, and a directory inside one it leaves out, such as ~/.ssh, without --no-default-excludes.
+In a git repository it sends the files git tracks and the new ones .gitignore doesn't leave out, so node_modules, build output and .git stay here. Elsewhere it sends everything but .git. Files already there are replaced; files you deleted here stay there. Executable bits are kept. Into a microVM it goes as one gzipped tar, unpacked aside before any of it is put in place, so one that doesn't all arrive changes nothing there. Up to 6 files, of at most 1 MiB together, go one by one instead, as does anything into an isolate or where the sandbox can't unpack it: if that fails part way, the files already sent stay. It leaves out, at any depth, .ssh, .gnupg, .aws, .azure, .kube, .netrc, .pypirc and .docker/config.json, and, unless git tracks them, .claude, .codex, .cursor, .npmrc and .env files (not .env.example), naming each on stderr; --no-default-excludes sends them. Links to outside the directory stay here. It refuses your home directory, or a directory holding it or Kantel's config, without --allow-home, and a directory inside one it leaves out, such as ~/.ssh, without --no-default-excludes.
 
 | Flag | What it does |
 | --- | --- |

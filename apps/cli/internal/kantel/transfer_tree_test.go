@@ -852,7 +852,7 @@ func TestUploadTreeSharesUnsupportedProbesAcrossLargeFiles(t *testing.T) {
 		},
 	})
 	client := &api.Client{BaseURL: f.server.URL + "/v1", HTTP: f.server.Client(), RetryDelays: []time.Duration{}}
-	done, err := uploadTree(context.Background(), client, "sbx_1", dir, names, "/work", nil)
+	done, _, err := uploadTree(context.Background(), client, "sbx_1", dir, names, "/work", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -897,7 +897,7 @@ func TestUploadTreeKeepsTryingSignedURLsAfterTransientPutFailure(t *testing.T) {
 		},
 	})
 	client := &api.Client{BaseURL: f.server.URL + "/v1", HTTP: f.server.Client(), RetryDelays: []time.Duration{}}
-	done, err := uploadTree(context.Background(), client, "sbx_1", dir, names, "/work", nil)
+	done, _, err := uploadTree(context.Background(), client, "sbx_1", dir, names, "/work", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

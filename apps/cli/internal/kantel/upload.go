@@ -352,30 +352,36 @@ func modeFromInfo(info fs.FileInfo) string {
 
 // uploadFile copies a local file into the sandbox, reading from the file as it goes and answering its size.
 func uploadFile(ctx context.Context, client *api.Client, sandboxID, local, remote string) (int64, error) {
-	return uploadFileWith(ctx, client, sandboxID, local, remote, nil)
+	size, _, err := uploadFileWith(ctx, client, sandboxID, local, remote, nil)
+	return size, err
 }
 
-func uploadFileWith(ctx context.Context, client *api.Client, sandboxID, local, remote string, probes *uploadProbes) (int64, error) {
+// uploadFileWith is uploadFile, which answers where the file is too: its absolute path in the sandbox, as a file sent in one
+// call is answered with, or "" for a larger one.
+func uploadFileWith(ctx context.Context, client *api.Client, sandboxID, local, remote string, probes *uploadProbes) (size int64, at string, err error) {
 	// It may be a pipe, as <(command) is: both opening and reading one wait for whoever writes it.
 	f, err := untilStopped(ctx, func() (*os.File, error) { return os.Open(local) })
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	size := info.Size()
+	size = info.Size()
 	mode := modeFromInfo(info)
 	if size <= maxFile {
 		content, err := untilStopped(ctx, func() ([]byte, error) { return io.ReadAll(io.LimitReader(f, maxFile+1)) })
 		if err != nil {
-			return 0, err
+			return 0, "", err
 		}
 		if len(content) <= maxFile {
-			_, err = client.WriteFile(ctx, sandboxID, writeBody(remote, content, mode))
-			return int64(len(content)), err
+			written, err := client.WriteFile(ctx, sandboxID, writeBody(remote, content, mode))
+			if err != nil {
+				return 0, "", err
+			}
+			return int64(len(content)), written.Path, nil
 		}
 		// More came than its size says: a pipe, a file under /proc, one still being written. What it holds is what is read
 		// from it, once, so that is kept and sent.
@@ -383,41 +389,42 @@ func uploadFileWith(ctx context.Context, client *api.Client, sandboxID, local, r
 			return io.Copy(w, io.MultiReader(bytes.NewReader(content), f))
 		})
 		if err != nil {
-			return 0, err
+			return 0, "", err
 		}
 		defer kept.discard()
 		f, size = kept.File, kept.size
 	}
 	if probes == nil || !probes.noSignedURL.Load() {
 		if done, err := putBySignedURLWith(ctx, client, sandboxID, remote, f, size, mode, probes); done || err != nil {
-			return size, err
+			return size, "", err
 		}
 	}
 	if probes == nil || !probes.noRawParts.Load() {
 		if err := putPartsFile(ctx, client, sandboxID, remote, f, size, mode); !errors.Is(err, errPartsUnsupported) {
-			return size, err
+			return size, "", err
 		}
 		if probes != nil {
 			probes.noRawParts.Store(true)
 		}
 	}
-	return size, putFileBase64Parts(ctx, client, sandboxID, remote, f, size, mode)
+	return size, "", putFileBase64Parts(ctx, client, sandboxID, remote, f, size, mode)
 }
 
 // uploadTree copies files (relative to root) into target in the sandbox, file by file. Deleted local files are left
-// out quietly.
-func uploadTree(ctx context.Context, client *api.Client, sandboxID, root string, files []string, target string, onFile func(string)) (copied, error) {
+// out quietly. It answers how much went, where it failed part way too, and where to: target's absolute path, where a file's
+// write said it, else target as it is.
+func uploadTree(ctx context.Context, client *api.Client, sandboxID, root string, files []string, target string, onFile func(string)) (done copied, to string, err error) {
 	var mu sync.Mutex
-	var done copied
 	var probes uploadProbes
-	err := eachLimited(files, transferConcurrency, func(file string) error {
+	to = target
+	err = eachLimited(files, transferConcurrency, func(file string) error {
 		local := filepath.Join(root, file)
 		info, err := os.Stat(local)
 		if err != nil || !info.Mode().IsRegular() {
 			return nil // Tracked by git but deleted here.
 		}
 		remote := remoteJoin(target, file)
-		size, err := uploadFileWith(ctx, client, sandboxID, local, remote, &probes)
+		size, at, err := uploadFileWith(ctx, client, sandboxID, local, remote, &probes)
 		if err != nil {
 			return err
 		}
@@ -425,12 +432,15 @@ func uploadTree(ctx context.Context, client *api.Client, sandboxID, root string,
 		defer mu.Unlock()
 		done.Files++
 		done.Bytes += size
+		if dir, ok := strings.CutSuffix(at, "/"+filepath.ToSlash(file)); ok && strings.HasPrefix(dir, "/") {
+			to = dir
+		}
 		if onFile != nil {
 			onFile(remote)
 		}
 		return nil
 	})
-	return done, err
+	return done, to, err
 }
 
 // smallTree reports whether existing regular files in files fit in one parallel wave of single-call writes (at most
@@ -456,58 +466,17 @@ func smallTree(root string, files []string) (small, hasFiles bool) {
 	return true, count > 0
 }
 
-// uploadTreeTo copies files into target as the sandbox takes it best: file by file for a few small files or into an
-// isolate, one tar into a microVM for larger trees. It answers where they went too: target made absolute from the
-// sandbox's home (a microVM's /home/user, an isolate's /workspace), or target as it is when the key may not read the
-// sandbox to tell.
+// uploadTreeTo copies files into target as the sandbox takes it best: one by one for a few small files or into an isolate,
+// one tar into a microVM for larger trees. It answers where they went too: target made absolute, or as it is where neither
+// a write nor the sandbox, which the key may not read, says under which home.
 func uploadTreeTo(c *cli.Context, client *api.Client, sandboxID, root string, files []string, target string, onFile func(string)) (copied, string, error) {
 	ctx := c.Ctx
 	small, hasFiles := smallTree(root, files)
 	if small && hasFiles {
-		if strings.HasPrefix(target, "/") {
-			done, err := uploadTree(ctx, client, sandboxID, root, files, target, onFile)
-			return done, target, err
-		}
-		// Resolve the sandbox's home alongside the file writes so relative targets keep their full path in the
-		// summary without adding a round trip.
-		type homeResult struct {
-			to  string
-			err error
-		}
-		lookupCtx, cancelLookup := context.WithCancel(ctx)
-		defer cancelLookup()
-		home := make(chan homeResult, 1)
-		go func() {
-			sandbox, err := client.GetSandbox(lookupCtx, sandboxID)
-			if err != nil {
-				var apiErr *api.Error
-				if errors.As(err, &apiErr) && apiErr.Code == "forbidden" {
-					home <- homeResult{to: target}
-					return
-				}
-				home <- homeResult{err: err}
-				return
-			}
-			dir := "/workspace"
-			if sandbox.Type == api.SandboxTypeMicrovm {
-				dir = "/home/user"
-			}
-			home <- homeResult{to: remoteJoin(dir, target)}
-		}()
-		done, err := uploadTree(ctx, client, sandboxID, root, files, target, onFile)
-		if err != nil {
-			cancelLookup()
-			<-home
-			return copied{}, "", err
-		}
-		res := <-home
-		if res.err != nil {
-			return copied{}, "", res.err
-		}
-		return done, res.to, nil
+		// Whatever the sandbox is, so it isn't asked for.
+		return uploadTree(ctx, client, sandboxID, root, files, target, onFile)
 	}
-	microvm := false
-	to := target
+	microvm, to := false, target
 	sandbox, err := client.GetSandbox(ctx, sandboxID)
 	if err != nil {
 		// A key that may write files but not read the sandbox (no sandboxes:read) still pushes, one file at a time.
@@ -516,14 +485,7 @@ func uploadTreeTo(c *cli.Context, client *api.Client, sandboxID, root string, fi
 			return copied{}, "", err
 		}
 	} else {
-		microvm = sandbox.Type == api.SandboxTypeMicrovm
-		if !strings.HasPrefix(target, "/") {
-			home := "/home/user"
-			if !microvm {
-				home = "/workspace"
-			}
-			to = remoteJoin(home, target)
-		}
+		microvm, to = sandbox.Type == api.SandboxTypeMicrovm, underHome(homeOf(sandbox), target)
 	}
 	if !small && microvm && archiveFits(ctx, client, sandboxID, target) {
 		done, err := uploadTreeArchive(ctx, client, sandboxID, root, files, target, onFile)
@@ -538,6 +500,9 @@ func uploadTreeTo(c *cli.Context, client *api.Client, sandboxID, root string, fi
 		}
 		c.Note("kantel: the archive couldn't be extracted (" + cliErr.Message + "); sending file by file")
 	}
-	done, err := uploadTree(ctx, client, sandboxID, root, files, target, onFile)
+	done, at, err := uploadTree(ctx, client, sandboxID, root, files, target, onFile)
+	if !strings.HasPrefix(to, "/") {
+		to = at
+	}
 	return done, to, err
 }

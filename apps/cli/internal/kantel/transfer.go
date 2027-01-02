@@ -5,8 +5,8 @@ package kantel
 // down in one stream from a signed URL, or in 1 MiB ranged reads, and is at its path here only once whole. It goes up
 // read from disk as it is sent: in one stream to a signed URL, or in raw parts (files/parts) checked by their SHA-256 on
 // the way in, or where those aren't taken, in 768 KiB base64 parts that one command joins, which needs a shell. A
-// directory is copied file by file, a few at a time, to and from an isolate; to a microVM it goes as one gzipped tar, and
-// from one its files of up to 1 MiB come as one.
+// directory is copied file by file, a few at a time, to and from an isolate; to a microVM it goes as one gzipped tar, but
+// for a few small files, which go one by one too, and from one its files of up to 1 MiB come as one.
 
 import (
 	"context"
@@ -67,6 +67,29 @@ func remotePath(p string) string {
 		return ""
 	}
 	return strings.TrimPrefix(p, "~/")
+}
+
+// The sandbox user's home, which relative paths are under, in a microVM and in an isolate.
+const (
+	microvmHome = "/home/user"
+	isolateHome = "/workspace"
+)
+
+// homeOf is the home of a sandbox's user.
+func homeOf(sandbox *api.Sandbox) string {
+	if sandbox.Type == api.SandboxTypeMicrovm {
+		return microvmHome
+	}
+	return isolateHome
+}
+
+// underHome is a sandbox path as the files API resolves it: under home unless absolute, then cleaned as text. A command
+// given this one never walks a .. through a link to somewhere the files API, which drops it first, wouldn't.
+func underHome(home, p string) string {
+	if strings.HasPrefix(p, "/") {
+		return path.Clean(p)
+	}
+	return path.Join(home, p)
 }
 
 // orHome is a sandbox path for a call that defaults to the home when it has none.

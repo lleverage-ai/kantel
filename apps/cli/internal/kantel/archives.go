@@ -31,16 +31,6 @@ const placeScript = `top=$0; id=$1; shift; for d; do mkdir -p "$top/$d" && t="$t
 	`find "$d" -maxdepth 1 ! -type d -print0 | xargs -0 -r mv -f -t "$t" && ` +
 	`find "$t" -mindepth 1 -maxdepth 1 -print0 | xargs -0 -r mv -f -t "$top/$d"; s=$?; rm -rf "$t"; [ $s -eq 0 ]; } || exit 1; done`
 
-// archiveTargetPath is a sandbox path as the files API resolves it (under /home/user unless absolute, then cleaned
-// as text), for a shell. Cleaned here too, so the shell never walks a .. through a link to somewhere the files API,
-// which drops it first, wouldn't: every way in uses this one path.
-func archiveTargetPath(target string) string {
-	if strings.HasPrefix(target, "/") {
-		return path.Clean(target)
-	}
-	return path.Join("/home/user", target)
-}
-
 var errStopPacking = errors.New("stopped")
 
 // packTree writes files (relative to root) to w as a gzipped tar, each read as it goes, and answers what went. Deleted
@@ -221,8 +211,8 @@ func uploadTreeArchive(ctx context.Context, client *api.Client, sandboxID, root 
 	var sent []string
 	var done copied
 	glob := ShellQuote(staging) + "-*"
-	into := ShellQuote(archiveTargetPath(target))
-	stage := ShellQuote(path.Join(archiveTargetPath(target), ".kantel-push-"+id))
+	into := ShellQuote(underHome(microvmHome, target))
+	stage := ShellQuote(path.Join(underHome(microvmHome, target), ".kantel-push-"+id))
 	ended := true
 	defer func() {
 		// The command that puts the files in place takes everything away as it ends. It never got to where it was cut short
@@ -293,7 +283,7 @@ func uploadTreeArchive(ctx context.Context, client *api.Client, sandboxID, root 
 // write /tmp. A key without exec, or a destination under a directory only root may write (which the files API, as
 // root, can), goes file by file instead.
 func archiveFits(ctx context.Context, client *api.Client, sandboxID, target string) bool {
-	into := ShellQuote(archiveTargetPath(target))
+	into := ShellQuote(underHome(microvmHome, target))
 	_, err := runIn(ctx, client, sandboxID, "mkdir -p "+into+" && test -w "+into+
 		" && test -w /tmp && command -v tar >/dev/null && mv --help 2>&1 | grep -q -- --target-directory", 120_000)
 	return err == nil
@@ -330,7 +320,7 @@ func downloadTreeArchive(ctx context.Context, client *api.Client, sandboxID, p, 
 	// files, so find's failing fails the command. A file with several names in the tree goes under each, not as a link to
 	// the first. It answers the archive's size on a line of its own, where there are small files to make one of, and then
 	// the large ones' names.
-	pack := "umask 077 && cd " + ShellQuote(archiveTargetPath(p)) + " && find . -type f ! -path '*/" + path.Base(staging) + "/*'" +
+	pack := "umask 077 && cd " + ShellQuote(underHome(microvmHome, p)) + " && find . -type f ! -path '*/" + path.Base(staging) + "/*'" +
 		" \\( -size +" + strconv.Itoa(maxFile) + "c -fprint0 " + large + " -o -fprint0 " + small + " \\)" +
 		" && if test -s " + small + "; then tar -I 'gzip -1' -cf " + archive + " --hard-dereference --null -T " + small +
 		" && stat -c %s " + archive + "; fi && base64 -w0 " + large

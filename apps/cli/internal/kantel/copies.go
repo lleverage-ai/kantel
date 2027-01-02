@@ -44,8 +44,9 @@ func scpCommand() *cli.Command {
 			"  kantel scp sbx_123:out.zip .                      download one (relative paths are under a microVM's /home/user, an isolate's /workspace)\n" +
 			"  kantel scp -r ./site sbx_123:/srv/site            upload a directory\n" +
 			"It goes through Kantel's files API, so it works on isolates too, and copies files of any size. A directory\n" +
-			"goes to a microVM as one gzipped tar, and the small files of one come back as one; to and from an isolate it\n" +
-			"goes file by file. Links in a directory aren't copied.",
+			"goes to a microVM as one gzipped tar, and the small files of one come back as one; to and from an isolate, and\n" +
+			"for a few small files to a microVM, they go one by one, and those already copied stay if it fails part way.\n" +
+			"Links in a directory aren't copied.",
 		Examples: []cli.Example{
 			{What: "A file into a sandbox", Line: "kantel scp ./data.csv sbx_4kq9x2mt:/home/user/"},
 			{What: "A directory out of one", Line: "kantel scp -r sbx_4kq9x2mt:/home/user/app/dist ./dist"},
@@ -186,9 +187,12 @@ func pushCommand() *cli.Command {
 			noDefaultExcludesFlag("Send credentials, agents' sign-ins and .env files too"),
 		},
 		Details: "In a git repository it sends the files git tracks and the new ones .gitignore doesn't leave out, so\n" +
-			"node_modules, build output and .git stay here. Elsewhere it sends everything but .git. Into a microVM it\n" +
-			"goes as one gzipped tar that the microVM's tar extracts; into an isolate, file by file. Files already\n" +
+			"node_modules, build output and .git stay here. Elsewhere it sends everything but .git. Files already\n" +
 			"there are replaced; files you deleted here stay there. Executable bits are kept.\n" +
+			"Into a microVM it goes as one gzipped tar, unpacked aside before any of it is put in place, so one that\n" +
+			"doesn't all arrive changes nothing there. Up to 6 files, of at most 1 MiB together, go one by one\n" +
+			"instead, as does anything into an isolate or where the sandbox can't unpack it: if that fails part way, the\n" +
+			"files already sent stay.\n" +
 			"It leaves out, at any depth, .ssh, .gnupg, .aws, .azure, .kube, .netrc, .pypirc and .docker/config.json,\n" +
 			"and, unless git tracks them, .claude, .codex, .cursor, .npmrc and .env files (not .env.example),\n" +
 			"naming each on stderr; --no-default-excludes sends them. Links to outside the directory stay here.\n" +

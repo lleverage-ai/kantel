@@ -709,7 +709,7 @@ func syncGit(ctx context.Context, client *api.Client, sandboxID string, o syncOp
 // defaultCheckout is where sync puts a checkout by default, as push does a directory: /home/user/<the repository's
 // name>.
 func defaultCheckout(top string) string {
-	return path.Join("/home/user", path.Base(strings.ReplaceAll(top, `\`, "/")))
+	return path.Join(microvmHome, path.Base(strings.ReplaceAll(top, `\`, "/")))
 }
 
 // checkoutPath is a --to path as the sandbox's shell takes it: relative ones under the sandbox user's home.
@@ -720,8 +720,5 @@ func checkoutPath(to string) string {
 	case strings.HasPrefix(to, "~/"):
 		to = to[2:]
 	}
-	if strings.HasPrefix(to, "/") {
-		return path.Clean(to)
-	}
-	return path.Join("/home/user", to)
+	return underHome(microvmHome, to)
 }
