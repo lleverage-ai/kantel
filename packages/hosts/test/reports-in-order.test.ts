@@ -167,6 +167,22 @@ describe.each([
 		expect(await states(id)).toEqual({ placed: "running", is: "error" });
 	});
 
+	it("that its machine ended is newer than what was said before it, however late that was written", async () => {
+		const { create, hold, says, settled, states } = await setup(stamps);
+		const { id, running, ended } = await create();
+		says({ ...running, state: "stopped" } as HostSandbox);
+		await settled();
+		const slow = hold("updatePlacement");
+		says(running);
+		await slow.entered;
+		says(ended);
+		says(running);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		slow.open();
+		await settled();
+		expect(await states(id)).toEqual({ placed: "running", is: "error" });
+	});
+
 	it("that its machine ended counts against no run begun while it waited its turn", async () => {
 		const { root, host, create, hold, says, settled, states } = await setup(stamps);
 		const { id, running, ended } = await create();
