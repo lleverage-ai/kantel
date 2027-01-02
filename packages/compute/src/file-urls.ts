@@ -47,6 +47,78 @@ function endingOnce(body: ReadableStream<Uint8Array>, mayEnd: () => Promise<void
 	);
 }
 
+/** How often whoever made a download's URL is asked about again while it is sent. */
+export const DOWNLOAD_ASK_MS = 5_000;
+/**
+ * How many times in a row that may go untold before the download ends: a minute's, as long as an open connection to a
+ * port goes on (`RELAY_RENEW_WITHIN_MS`), so a database's restart cuts nobody off.
+ */
+export const DOWNLOAD_UNTOLD = 12;
+
+/**
+ * `body`, which fails as soon as `may` refuses it (a `KantelError`), whatever is being read or waited for then. That is
+ * asked every `DOWNLOAD_ASK_MS` beside the bytes, which wait for no answer, and only as they are taken: a reader that has
+ * stopped is sent nothing, and its pause counts for nothing.
+ */
+function whileAllowed(
+	body: ReadableStream<Uint8Array>,
+	may: () => Promise<unknown>,
+	now: () => number,
+): ReadableStream<Uint8Array> {
+	const reader = body.getReader();
+	let askedAt = now();
+	let asking = false;
+	/** How many times it came to be asked since the last yes. */
+	let untold = 0;
+	let ended = false;
+	const fail = (controller: ReadableStreamDefaultController, why: KantelError) => {
+		if (ended) return;
+		ended = true;
+		controller.error(why);
+		void reader.cancel(why).catch(() => undefined);
+	};
+	const failUntold = (controller: ReadableStreamDefaultController) =>
+		fail(controller, new KantelError("unavailable", "Access to this file couldn't be checked: download it again"));
+	const ask = async (controller: ReadableStreamDefaultController) => {
+		askedAt = now();
+		untold++;
+		// The last question has had no answer yet: it is asked no second time beside it.
+		if (asking) {
+			if (untold > DOWNLOAD_UNTOLD) failUntold(controller);
+			return;
+		}
+		asking = true;
+		try {
+			await may();
+			untold = 0;
+		} catch (error) {
+			if (error instanceof KantelError) fail(controller, error);
+			else if (untold >= DOWNLOAD_UNTOLD) failUntold(controller);
+		} finally {
+			asking = false;
+		}
+	};
+	return new ReadableStream<Uint8Array>(
+		{
+			async pull(controller) {
+				if (now() - askedAt >= DOWNLOAD_ASK_MS) void ask(controller);
+				if (ended) return;
+				const { done, value } = await reader.read();
+				// Refused meanwhile: what came since isn't sent, nor is the end of it taken for the file's.
+				if (ended) return;
+				ended = done;
+				if (done) controller.close();
+				else controller.enqueue(value);
+			},
+			cancel(reason) {
+				ended = true;
+				return reader.cancel(reason);
+			},
+		},
+		{ highWaterMark: 0 },
+	);
+}
+
 /** What file URLs need of the service. */
 export interface FileUrlsDeps {
 	readonly store: ComputeStore;
@@ -198,7 +270,12 @@ export function createFileUrls(deps: FileUrlsDeps) {
 			const streams = offered(backend.fileStreams, CANT_STREAM);
 			if (request.method === "HEAD") return answer(null, await streams.size(sandbox.id, grant.path));
 			const file = await streams.read(sandbox.id, grant.path);
-			return answer(file.body, file.size);
+			// A large file takes a while to send, so its URL's maker is asked about again as it goes. Not its URL's time, as
+			// for an upload.
+			return answer(
+				whileAllowed(file.body, () => makerMay(grant), now),
+				file.size,
+			);
 		},
 	};
 }
