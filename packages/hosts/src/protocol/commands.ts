@@ -66,12 +66,16 @@ export interface HostExecRef {
 /** The event of a `sandbox.exec.get`'s call with `tell`: `HostEvent.stdoutBytes` and `stderrBytes`, never the output. */
 export const HOST_EVENT_EXEC_MORE = "exec.more";
 
-/** `sandbox.exec.output`'s params: at most `length` bytes (at most `HOST_EXEC_OUTPUT_MAX_READ`) of a stream from `offset`. */
+/**
+ * `sandbox.exec.output`'s params: at most `length` bytes (at most `HOST_EXEC_OUTPUT_MAX_READ`) of a stream from
+ * `offset`, or when `last` is given (`HOST_FEATURES.execOutputTail`), the stream's last `last` bytes.
+ */
 export interface HostExecOutputParams {
 	readonly commandId: string;
 	readonly stream: "stdout" | "stderr";
 	readonly offset?: number;
 	readonly length?: number;
+	readonly last?: number;
 }
 
 /** The most of a stream one `sandbox.exec.output` answers (the Go side's `ExecOutputMaxRead`). */
