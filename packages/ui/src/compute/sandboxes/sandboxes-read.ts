@@ -3,7 +3,13 @@
 
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLoad } from "../../primitives/load.ts";
-import { type Sandbox, type SandboxesSource, sandboxesPollMs, sandboxMoving } from "../compute-model.ts";
+import {
+	FOLLOWED_LIST_POLL_MS,
+	type Sandbox,
+	type SandboxesSource,
+	sandboxesPollMs,
+	sandboxMoving,
+} from "../compute-model.ts";
 import { keepSame } from "../list-groups.ts";
 import {
 	keepSandboxes,
@@ -156,6 +162,7 @@ export function useSandboxes(
 	// Read again on a timer, the backstop to the live feed. Then forget what this page changed: the list has it now.
 	useReadOnTimer(source, accountId, reload, {
 		wait: sandboxes === undefined || pending ? undefined : sandboxesPollMs(sandboxes, pollMs, fixed),
+		followedWait: FOLLOWED_LIST_POLL_MS,
 		read: listed,
 		answered: [...local.values()].some(({ box }) => box !== null && sandboxMoving(box.state)),
 	});

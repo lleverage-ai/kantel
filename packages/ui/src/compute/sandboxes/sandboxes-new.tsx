@@ -1,6 +1,6 @@
 // Making a sandbox from the Sandboxes page: at once with the defaults, or as New sandbox is set.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CreateSandboxInput, Sandbox, SandboxesSource } from "../compute-model.ts";
 import { placeholderId } from "../live-sandboxes.ts";
 import { messageOf } from "../parts.tsx";
@@ -86,7 +86,11 @@ export function useNewSandbox(
 	// Which New sandbox shows now, for a create's answer to tell whether it is still the one it came from, closed.
 	const dialog = useRef({ open, like });
 	dialog.current = { open, like };
-	const create = async (input: CreateSandboxInput, refused?: (why: string) => boolean) => {
+	const close = useCallback(() => setOpen(false), []);
+	const createLatest = useRef<(input: CreateSandboxInput, refused?: (why: string) => boolean) => Promise<void>>(
+		async () => {},
+	);
+	createLatest.current = async (input: CreateSandboxInput, refused?: (why: string) => boolean) => {
 		setOpen(false);
 		onNotice(undefined);
 		onCreate();
@@ -103,12 +107,17 @@ export function useNewSandbox(
 			else onNotice({ level: "error", text });
 		}
 	};
-	return { open, like, likes, openNew, close: () => setOpen(false), create };
+	const create = useCallback(
+		(input: CreateSandboxInput, refused?: (why: string) => boolean) => createLatest.current(input, refused),
+		[],
+	);
+	return { open, like, likes, openNew, close, create };
 }
 
 /** The New sandbox dialog, offering what the page's account has. */
 export function NewSandbox({
-	making: { open, like, likes, close, create },
+	making: { open: wantsOpen, like, likes, close, create },
+	canMake = true,
 	source,
 	account,
 	hosting,
@@ -121,11 +130,30 @@ export function NewSandbox({
 	now,
 }: {
 	making: ReturnType<typeof useNewSandbox>;
+	canMake?: boolean;
 	now: number;
 } & Pick<
 	SandboxesPageProps,
 	"source" | "account" | "hosting" | "snapshots" | "environments" | "templates" | "template" | "pool" | "from"
 >) {
+	const open = wantsOpen && canMake;
+	const loaders = useMemo(
+		() => ({
+			shapes: source.shapes?.bind(source, account.id),
+			hosts: source.hosts?.bind(source, account.id),
+			pools: source.pools?.bind(source, account.id),
+			savedSnapshots: snapshots?.saved.bind(snapshots, account.id),
+			environments: environments?.bind(undefined, account.id),
+			templates: templates?.bind(undefined, account.id),
+		}),
+		[source, snapshots, environments, templates, account.id],
+	);
+	const handleCreate = useCallback(
+		(input: CreateSandboxInput, refused: (why: string) => boolean) => {
+			void create(input, refused);
+		},
+		[create],
+	);
 	return (
 		<NewSandboxDialog
 			// A form of its own each time it starts like a sandbox, so it's set as that one is, whatever was made before.
@@ -134,18 +162,19 @@ export function NewSandbox({
 			like={like}
 			account={account}
 			hosting={hosting}
-			shapes={source.shapes?.bind(source, account.id)}
-			hosts={source.hosts?.bind(source, account.id)}
-			pools={source.pools?.bind(source, account.id)}
+			shapes={loaders.shapes}
+			hosts={loaders.hosts}
+			pools={loaders.pools}
 			pool={pool}
 			from={from}
-			savedSnapshots={snapshots?.saved.bind(snapshots, account.id)}
-			environments={environments?.bind(undefined, account.id)}
-			templates={templates?.bind(undefined, account.id)}
+			savedSnapshots={loaders.savedSnapshots}
+			environments={loaders.environments}
+			templates={loaders.templates}
 			template={template}
-			now={now}
+			// Do not pass the 1 s page clock while closed, so `memo(NewSandboxDialog)` skips every tick.
+			now={open ? now : 0}
 			onClose={close}
-			onCreate={(input, refused) => void create(input, refused)}
+			onCreate={handleCreate}
 		/>
 	);
 }
