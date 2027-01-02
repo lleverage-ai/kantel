@@ -18,7 +18,7 @@ import {
 } from "./sandbox-records.ts";
 import { after, allPages, type Context, historyPage, isCode, LIST_PAGE, type UiSandbox } from "./shared.ts";
 
-/** Every sandbox of the account, `show` getting what is read so far as each page comes. */
+/** Every sandbox of the account, `show` getting the first page at once while any further pages load. */
 async function listSandboxes(
 	context: Context,
 	accountId: string,
@@ -27,10 +27,12 @@ async function listSandboxes(
 ): Promise<UiSandbox[]> {
 	const { api } = context;
 	const view = (sandbox: Sandbox) => sandboxOf(sandbox, context);
-	// Each page is shown as it comes, and its names are asked for while the next is read: only where some were is the
-	// list mapped again, once they are known.
+	// The first page is shown at once so rows appear without waiting on the rest; later pages gather and land together
+	// rather than sorting and filtering every page so far again. Names are asked for while pages are read: only where
+	// some were is the final list mapped again, once they are known.
 	const shown: UiSandbox[] = [];
 	const showSoFar = () => show?.([...shown]);
+	let firstShown = false;
 	let asked = false;
 	let names = Promise.resolve();
 	const sandboxes = await allPages(
@@ -41,7 +43,10 @@ async function listSandboxes(
 			),
 		(page, more) => {
 			shown.push(...page.map(view));
-			if (more) showSoFar();
+			if (more && !firstShown) {
+				firstShown = true;
+				showSoFar();
+			}
 			const waiting = () => {
 				asked = true;
 				if (!more) showSoFar();

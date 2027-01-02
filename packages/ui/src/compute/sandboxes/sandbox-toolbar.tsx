@@ -86,7 +86,7 @@ export function filtersOffered(
 	const offered: readonly (readonly [Filter, boolean])[] = [
 		[filter("state", "State", STATE_FILTERS), true],
 		[filter("creator", "Created by", creatorFilters(sandboxes, viewerId)), creatorCount(sandboxes) > 1],
-		[filter("type", "Type", TYPE_FILTERS), new Set(sandboxes.map((box) => box.kind)).size > 1],
+		[filter("type", "Type", TYPE_FILTERS), sandboxes.some((box) => box.kind !== sandboxes[0]?.kind)],
 		[filter("snapshot", "Snapshot", SNAPSHOT_FILTERS), true],
 		[filter("pool", "Pool", pools), pools.length > 2],
 		[filter("host", "Host", hosts), hosts.length > 2],

@@ -1,6 +1,6 @@
 // The ticked sandboxes of the list, and stopping or deleting them together. The rules are sandbox-selection.ts's.
 
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { Button, IconButton } from "../../primitives/button.tsx";
 import { keepingFocus } from "../../primitives/focus.ts";
 import { numberText, plural } from "../../primitives/format.ts";
@@ -15,11 +15,17 @@ import { DeleteDialog } from "./sandbox-dialogs.tsx";
 import type { RowCalls } from "./sandbox-row-actions.tsx";
 import { failuresText, keepShown, retryTargets, settledInTurns, stillToDo } from "./sandbox-selection.ts";
 
+const NO_SELECTED: readonly Sandbox[] = [];
+
 /** Which of the `sandboxes` shown are ticked, `initial` at first. */
 export function useSelection(sandboxes: readonly Sandbox[], initial: readonly string[]) {
 	// The sandboxes ticked, by ID. One a search, a filter or a delete hides is dropped, so it can't come back ticked.
 	const [ticked, setTicked] = useState<ReadonlySet<string>>(() => new Set(initial));
-	const selectable = sandboxes.filter((box) => !isPlaceholder(box.id));
+	const selectable = useMemo(
+		() =>
+			sandboxes.some((box) => isPlaceholder(box.id)) ? sandboxes.filter((box) => !isPlaceholder(box.id)) : sandboxes,
+		[sandboxes],
+	);
 	useEffect(
 		() =>
 			setTicked((current) =>
@@ -32,7 +38,10 @@ export function useSelection(sandboxes: readonly Sandbox[], initial: readonly st
 			),
 		[sandboxes],
 	);
-	const selected = selectable.filter((box) => ticked.has(box.id));
+	const selected = useMemo(
+		() => (ticked.size === 0 ? NO_SELECTED : selectable.filter((box) => ticked.has(box.id))),
+		[selectable, ticked],
+	);
 	const all = selectable.length > 0 && selected.length === selectable.length;
 	const some = selected.length > 0 && !all;
 	const tickAll = (on: boolean) => setTicked(on ? new Set(selectable.map((box) => box.id)) : new Set());

@@ -178,7 +178,10 @@ export function SandboxesPage(props: SandboxesPageProps) {
 		[sandboxes, filters, snapshotNow],
 	);
 	// Who made each one tells apart only where others can make them too.
-	const saysCreator = sandboxes !== undefined && (account.kind === "organisation" || creatorCount(sandboxes) > 1);
+	const saysCreator = useMemo(
+		() => sandboxes !== undefined && (account.kind === "organisation" || creatorCount(sandboxes) > 1),
+		[sandboxes, account.kind],
+	);
 	const creatorOf = useMemo(
 		() => (saysCreator ? (box: Sandbox) => creatorText(box, viewerId) : undefined),
 		[saysCreator, viewerId],
