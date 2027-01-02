@@ -109,7 +109,9 @@ type shSandbox struct {
 	labels  map[string]string
 	typ     string
 	rewrite func(string) string
-	mu      sync.Mutex
+	// tmp is where what kantel puts in its /tmp goes instead, for a test that looks at what is left there.
+	tmp string
+	mu  sync.Mutex
 	// commands, stdins and written are what it was asked to run and write.
 	commands, stdins, written []string
 }
@@ -136,7 +138,7 @@ func (s *shSandbox) routesFor(id string) routes {
 			s.mu.Lock()
 			s.written = append(s.written, w.Path)
 			s.mu.Unlock()
-			_ = os.WriteFile(w.Path, decoded(w), 0o644)
+			_ = os.WriteFile(s.inTmp(w.Path), decoded(w), 0o644)
 			return map[string]any{"path": w.Path, "size": 1}
 		},
 		"POST /v1/sandboxes/" + id + "/commands": func(c call) any {
@@ -151,7 +153,7 @@ func (s *shSandbox) routesFor(id string) routes {
 			if s.rewrite != nil {
 				line = s.rewrite(line)
 			}
-			cmd := exec.Command("sh", "-c", line)
+			cmd := exec.Command("sh", "-c", s.inTmp(line))
 			if stdin != "" {
 				cmd.Stdin = strings.NewReader(stdin)
 			}
@@ -163,11 +165,21 @@ func (s *shSandbox) routesFor(id string) routes {
 				if !errors.As(err, &exit) {
 					return kantelError(500, "internal", err.Error())
 				}
-				code = exit.ExitCode()
+				if code = exit.ExitCode(); code < 0 {
+					return command(map[string]any{"state": "timed_out", "exitCode": nil}) // A signal ended it.
+				}
 			}
 			return command(map[string]any{"exitCode": code, "stdout": stdout.String(), "stderr": stderr.String()})
 		},
 	}
+}
+
+// inTmp is text with kantel's files in /tmp in tmp.
+func (s *shSandbox) inTmp(text string) string {
+	if s.tmp == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, "/tmp/.kantel-", s.tmp+"/.kantel-")
 }
 
 // client is a client of a fake Kantel with s's routes.
@@ -497,6 +509,76 @@ func TestSyncFallsBackToPartsForLargePatchOrMissingBase64(t *testing.T) {
 	eq(t, "no-base64 tree", gitIn(t, sandboxDir2, "write-tree"), got2.Tree)
 }
 
+// A sync leaves nothing of the patch in the sandbox's /tmp, which its snapshots and forks would have too, however it ends.
+func TestASyncCutShortLeavesNoneOfThePatch(t *testing.T) {
+	killed := func(c string) string { return strings.Replace(c, "git apply", "kill -9 $$; git apply", 1) }
+	noBase64 := func(c string) string { return strings.Replace(c, "command -v base64", "command -v no-such-base64", 1) }
+	for name, rewrite := range map[string]func(string) string{
+		"inline":   killed,
+		"in parts": func(c string) string { return noBase64(killed(c)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, local, sandboxDir, _ := repositories(t)
+			edit(t, local)
+			s := &shSandbox{tmp: t.TempDir(), rewrite: rewrite}
+			_, err := syncInto(t, s, syncOptions{Top: local, To: sandboxDir, DefaultExcludes: true})
+			wantError(t, err, "^a command in sbx_1 ended timed_out: no output$")
+			eq(t, "left", namesIn(t, s.tmp), "")
+		})
+	}
+	t.Run("stopped as its parts go up", func(t *testing.T) {
+		_, local, sandboxDir, _ := repositories(t)
+		edit(t, local)
+		s := &shSandbox{tmp: t.TempDir(), rewrite: noBase64}
+		ctx, stop := context.WithCancel(context.Background())
+		r := s.routesFor("sbx_1")
+		put := r["PUT /v1/sandboxes/sbx_1/files"]
+		r["PUT /v1/sandboxes/sbx_1/files"] = func(c call) any {
+			defer stop()
+			return put(c)
+		}
+		f := newFake(t, r)
+		client := &api.Client{BaseURL: f.server.URL + "/v1", HTTP: f.server.Client(), RetryDelays: []time.Duration{}}
+		if _, err := syncGit(ctx, client, "sbx_1", syncOptions{Top: local, To: sandboxDir, DefaultExcludes: true}); !errors.Is(err, context.Canceled) {
+			t.Errorf("err %v", err)
+		}
+		eq(t, "sent", len(s.written), 1)
+		eq(t, "left", namesIn(t, s.tmp), "")
+	})
+}
+
+func namesIn(t *testing.T, dir string) string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return strings.Join(names, " ")
+}
+
+// A patch whose last bytes don't arrive is no patch, though all it says can still be unpacked.
+func TestASyncAppliesNoneOfAPatchThatCameShort(t *testing.T) {
+	_, local, sandboxDir, base := repositories(t)
+	edit(t, local)
+	for name, rewrite := range map[string]func(string) string{
+		"inline": func(c string) string { return strings.ReplaceAll(c, "base64 -d |", "base64 -d | head -c -4 |") },
+		"in parts": func(c string) string {
+			c = strings.Replace(c, "command -v base64", "command -v no-such-base64", 1)
+			return strings.ReplaceAll(c, "| gzip -dc", "| head -c -4 | gzip -dc")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := syncInto(t, &shSandbox{rewrite: rewrite}, syncOptions{Top: local, To: sandboxDir, DefaultExcludes: true})
+			wantError(t, err, `(?s)^the patch didn't apply to .*gzip.*It's left at `+base[:10]+`, with nothing applied$`)
+			eq(t, "status", gitIn(t, sandboxDir, "status", "--porcelain"), "")
+		})
+	}
+}
+
 func TestASyncWithNothingNewSendsNothing(t *testing.T) {
 	_, local, sandboxDir, base := repositories(t)
 	write(t, filepath.Join(sandboxDir, "scratch.txt"), "untracked\n")
@@ -542,7 +624,7 @@ func TestSyncsIntoOneCheckoutTakeTurns(t *testing.T) {
 	write(t, filepath.Join(other, "theirs.ts"), "2\n")
 	// Each sync's apply waits a moment after its reset, so without the lock both resets come before either apply.
 	slow := &shSandbox{rewrite: func(c string) string {
-		return strings.Replace(c, "base64 -d | gzip -dc >", "sleep 0.5; base64 -d | gzip -dc >", 1)
+		return strings.Replace(c, "patch=$(cat)", "sleep 0.5; patch=$(cat)", 1)
 	}}
 	o := syncOptions{To: sandboxDir, Base: base, DefaultExcludes: true}
 	var mine, theirs *synced
@@ -673,7 +755,7 @@ func TestSyncSaysWhenThePatchDoesntApplyOrTheTreesDiffer(t *testing.T) {
 	_, local, sandboxDir, base := repositories(t)
 	write(t, filepath.Join(local, "src", "a.ts"), "export const a = 3;\n")
 	// A patch cut short on the way.
-	cut := &shSandbox{rewrite: func(c string) string { return strings.Replace(c, "gzip -dc >", "gzip -dc | head -c 120 >", 1) }}
+	cut := &shSandbox{rewrite: func(c string) string { return strings.Replace(c, "| git apply", "| head -c 120 | git apply", 1) }}
 	_, err := syncInto(t, cut, syncOptions{Top: local, To: sandboxDir, DefaultExcludes: true})
 	wantError(t, err, `(?s)^the patch didn't apply to `+regexp.QuoteMeta(sandboxDir)+` in sbx_1: .*It's left at `+base[:10]+`, with nothing applied$`)
 	for _, p := range cut.written {
@@ -729,19 +811,17 @@ func TestSendingThePatchStopsAfterAFailedPart(t *testing.T) {
 }
 
 func TestTheSandboxSide(t *testing.T) {
-	script := applyScript("/home/user/my app", strings.Repeat("b", 40), strings.Repeat("t", 40), "/tmp/.kantel-sync-abc-*", "/tmp/.kantel-sync-abc.patch", false)
+	script := applyScript("/home/user/my app", strings.Repeat("b", 40), strings.Repeat("t", 40), "/tmp/.kantel-sync-abc-*", false)
 	contains(t, "cd", script, "cd '/home/user/my app' || exit 1; ")
-	contains(t, "no lock", script, "command -v flock >/dev/null || { rm -f /tmp/.kantel-sync-abc-* /tmp/.kantel-sync-abc.patch; exit 47; }")
-	contains(t, "busy", script, "flock -w 300 9 || { rm -f /tmp/.kantel-sync-abc-* /tmp/.kantel-sync-abc.patch; exit 46; }")
+	contains(t, "no lock", script, "command -v flock >/dev/null || { rm -f /tmp/.kantel-sync-abc-*; exit 47; }")
+	contains(t, "busy", script, "flock -w 300 9 || { rm -f /tmp/.kantel-sync-abc-*; exit 46; }")
 	contains(t, "reset", script, "git clean -fdq -e /.kantel-base-sha && git reset -q --hard "+strings.Repeat("b", 40))
-	contains(t, "apply", script, "cat /tmp/.kantel-sync-abc-* | gzip -dc > /tmp/.kantel-sync-abc.patch && git apply --index --whitespace=nowarn /tmp/.kantel-sync-abc.patch")
+	contains(t, "apply", script, "cat /tmp/.kantel-sync-abc-* | gzip -dc | git apply --index --whitespace=nowarn -")
 	contains(t, "tree", script, `[ "$t" = `+strings.Repeat("t", 40)+` ]`)
-	eq(t, "clean-ups", strings.Count(script, "rm -f /tmp/.kantel-sync-abc-* /tmp/.kantel-sync-abc.patch"), 6)
+	eq(t, "clean-ups", strings.Count(script, "rm -f /tmp/.kantel-sync-abc-*;"), 6)
 
-	inlineScript := applyScript("/home/user/my app", strings.Repeat("b", 40), strings.Repeat("t", 40), "", "/tmp/.kantel-sync-abc.patch", true)
-	contains(t, "inline apply", inlineScript, "base64 -d | gzip -dc > /tmp/.kantel-sync-abc.patch && git apply --index --whitespace=nowarn /tmp/.kantel-sync-abc.patch")
-	if strings.Contains(inlineScript, "cat /tmp/") {
-		t.Errorf("inline script should not read part files: %s", inlineScript)
+	if inline := applyScript("/home/user/my app", strings.Repeat("b", 40), strings.Repeat("t", 40), "", true); strings.Contains(inline, "/tmp/") {
+		t.Errorf("an inline patch has no files: %s", inline)
 	}
 }
 
