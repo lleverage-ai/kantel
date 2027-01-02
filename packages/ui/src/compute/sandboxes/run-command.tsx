@@ -3,7 +3,7 @@
 // its own, so a `cd` in one says nothing of the next, and the folder is a field. There is no terminal here, and nothing
 // to type into one as it runs. Up in an empty field goes back through the last ones, each with the folder it ran in.
 
-import { type KeyboardEvent, useRef, useSyncExternalStore } from "react";
+import { type KeyboardEvent, type RefObject, useRef, useSyncExternalStore } from "react";
 import { Button } from "../../primitives/button.tsx";
 import { TextAreaField, TextField } from "../../primitives/controls.tsx";
 import { PlayIcon } from "../../primitives/lucide.tsx";
@@ -15,6 +15,7 @@ const MOST_ROWS = 8;
 
 export function RunCommand({
 	runs,
+	field,
 	run,
 	available,
 	starting,
@@ -24,7 +25,9 @@ export function RunCommand({
 	narrow,
 }: {
 	/** Keeps what is typed, so that it outlasts this box, and empties it once the command has started. */
-	runs: Pick<CommandRuns, "typed" | "type" | "subscribe">;
+	runs: Pick<CommandRuns, "typed" | "type" | "putBack" | "subscribe">;
+	/** The command's own field, for the list around this to give focus to. */
+	field: RefObject<HTMLTextAreaElement | null>;
 	/** Starts a command, and is done once it has started or hasn't. The list under the box says why it hasn't. */
 	run: (line: CommandLine) => Promise<void>;
 	/** One can be run now. What was typed while it could is kept until it can again, and shown meanwhile. */
@@ -41,11 +44,10 @@ export function RunCommand({
 	narrow: boolean;
 }) {
 	// Read here and not in the list around it: a key pressed then draws this box again, and not every row under it.
-	const { command: draft, folder } = useSyncExternalStore(runs.subscribe, runs.typed, runs.typed);
+	const { command: draft, folder, filled } = useSyncExternalStore(runs.subscribe, runs.typed, runs.typed);
 	const onDraft = (command: string) => runs.type({ command });
 	const onFolder = (to: string | undefined) => runs.type({ folder: to });
 	const form = useRef<HTMLFormElement>(null);
-	const field = useRef<HTMLTextAreaElement>(null);
 	/** What Up has gone back through, as it was when it began, and the folder there was. None once anything is typed. */
 	const recalled = useRef<{ lines: readonly CommandLine[]; at: number; folder: string | undefined }>(undefined);
 	const ready = available && draft.trim() !== "" && !busy;
@@ -63,7 +65,14 @@ export function RunCommand({
 	};
 	/** Goes `by` one back, or forward again; past the newest is the empty field it began in. Whether there was any to. */
 	const recall = (by: 1 | -1): boolean => {
-		const from = draft !== "" ? recalled.current : by === 1 ? { lines: recent, at: -1, folder } : undefined;
+		const from =
+			draft !== ""
+				? filled === undefined
+					? recalled.current
+					: undefined
+				: by === 1
+					? { lines: recent, at: -1, folder }
+					: undefined;
 		if (from === undefined || from.lines.length === 0) return false;
 		const at = Math.min(from.at + by, from.lines.length - 1);
 		const line = from.lines[at];
@@ -133,11 +142,26 @@ export function RunCommand({
 					label="Run a command"
 					hideLabel
 					hint={
-						!available
-							? "It can be run once the sandbox can be reached and runs."
-							: starting
-								? "It starts once the sandbox is up, and runs on if you leave."
-								: undefined
+						!available ? (
+							"It can be run once the sandbox can be reached and runs."
+						) : filled !== undefined ? (
+							<span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+								It was run elsewhere, and may have had variables, input or a time limit. Look it over, then press Run.
+								{filled.replaced === undefined ? null : (
+									<Button
+										size="xs"
+										onClick={() => {
+											runs.putBack();
+											field.current?.focus();
+										}}
+									>
+										Put back what I typed
+									</Button>
+								)}
+							</span>
+						) : starting ? (
+							"It starts once the sandbox is up, and runs on if you leave."
+						) : undefined
 					}
 					className="min-w-0 flex-1"
 					mono

@@ -130,6 +130,7 @@ export function Overview({
 	narrow,
 	onNotice,
 	onChanged,
+	runHere,
 	environmentHref,
 	environments,
 }: {
@@ -141,13 +142,18 @@ export function Overview({
 	onNotice: (notice: SandboxNotice | undefined) => void;
 	/** After a change to its environments: the sandbox is read again. */
 	onChanged: () => void;
+	/** The Run box in its Logs: its address, and going there. */
+	runHere: { readonly href: string; readonly onOpen: () => void };
 	environmentHref?: (environmentId: string) => string;
 	/** Its account's environments, for Attach. */
 	environments?: () => Promise<readonly Environment[]>;
 }) {
 	const windows = hasWaysIn(sandbox);
+	const runs = source.runCommand !== undefined && sandbox.noCommands !== true;
 	// No screen is shown here, so nothing streams until Desktop (or Browser) opens one in a tab of its own.
-	const ssh = isReachable(sandbox) ? <SandboxSsh source={source} sandbox={sandbox} now={now} /> : null;
+	const ssh = isReachable(sandbox) ? (
+		<SandboxSsh source={source} sandbox={sandbox} now={now} runHere={runs ? runHere : undefined} />
+	) : null;
 
 	const usage = showsCpu(sandbox) ? <Usage source={source} sandbox={sandbox} /> : null;
 	const image = sandbox.image === undefined ? null : <ImageSection image={sandbox.image} />;

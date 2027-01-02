@@ -702,9 +702,13 @@ page is closed. There is no terminal: each command has a shell of its own, and n
 the folder it runs in is a field beside it, which starts at the home folder. Up in an empty field goes back through the
 last commands in the list, each with its folder, and Down forward again.
 
-An opened command says which folder it ran in, and once it has ended has Run again, which runs the same line there at
-once and goes to its row. What was being typed stays. Its environment variables and input, where it was given any from the
-API, aren't in its record, so they aren't given again.
+An opened command says which folder it ran in. Once it has ended, one run from here has Run again, which runs the same
+line there at once and goes to its row, and leaves what was being typed. One run elsewhere (the CLI, the API, an agent, or
+before this console was opened) has Edit and run, which puts it in the box for a look: it may have had environment
+variables, input or a time limit, and its record doesn't say. What was typed there is
+back once that has started, or at a press.
+
+A sandbox's Overview has Run a command here, beside SSH, which opens Logs with the box ready.
 
 What someone typed, sent and hasn't been answered is the sandbox's, not the tab's (`command-runs.ts`): the command and
 folder in the box, a start or a stop on its way, a refusal, and a run that may have started are all there again after

@@ -203,6 +203,8 @@ export function SandboxPage(props: SandboxPageProps) {
 		hasWaysIn(sandbox) && isScreen(view) ? view : undefined,
 	);
 	const uploads = useUploads(source.files, sandboxId);
+	/** Someone went to Logs by Overview's link to run a command, and not by its tab to read them. */
+	const [toRun, setToRun] = useState(false);
 	const newLike = newLikeHref === undefined || navigate === undefined ? undefined : () => navigate(newLikeHref);
 	const calls: SandboxMenuCalls = {
 		source,
@@ -320,7 +322,10 @@ export function SandboxPage(props: SandboxPageProps) {
 			<PageTabs
 				label={sandbox.name}
 				tabs={tabs.map((tab) => ({ id: tab, label: TAB_LABELS[tab], href: href(tab), selected: tab === view }))}
-				onSelect={(id) => go(id as SandboxView)}
+				onSelect={(id) => {
+					setToRun(false);
+					go(id as SandboxView);
+				}}
 			/>
 			{view === "overview" ? (
 				<Overview
@@ -331,6 +336,13 @@ export function SandboxPage(props: SandboxPageProps) {
 					narrow={narrow}
 					onNotice={setNotice}
 					onChanged={reload}
+					runHere={{
+						href: href("logs"),
+						onOpen: () => {
+							setToRun(true);
+							go("logs");
+						},
+					}}
 					{...(environmentHref === undefined ? {} : { environmentHref })}
 					{...(environments === undefined ? {} : { environments: () => environments(sandbox.accountId) })}
 				/>
@@ -342,6 +354,7 @@ export function SandboxPage(props: SandboxPageProps) {
 					sandbox={sandbox}
 					now={now}
 					narrow={narrow}
+					toRun={toRun}
 				/>
 			) : view === "egress" && egress !== undefined ? (
 				<EgressPage
