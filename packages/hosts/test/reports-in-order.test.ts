@@ -429,6 +429,29 @@ it("a hello still being taken says no more once the host has said another", asyn
 	expect((await now(other.id)).state).toBe("error");
 });
 
+it("an end in a hello still being taken counts against no run booted once the host has said another", async () => {
+	const { api, root, host, create, settled, states } = await setup(false);
+	// As many as are told at once, and one that waits behind them.
+	const slow = [await create(), await create(), await create(), await create()];
+	const last = await create();
+	const real = api.service.reportExit;
+	const telling = barrier();
+	const told = vi.spyOn(api.service, "reportExit").mockImplementation(async (...report) => {
+		if (report[1] !== last.id) await telling.pass();
+		return real(...report);
+	});
+	host.connect([...slow.map(({ ended }) => ended), last.ended]);
+	await vi.waitFor(() => expect(told).toHaveBeenCalledTimes(4));
+	host.connect([{ ...last.running, state: "stopped" } as HostSandbox]);
+	await vi.waitFor(() => expect(host.sent.filter(({ type }) => type === "welcome")).toHaveLength(2));
+	await root.stopSandbox(last.id, { wait: true });
+	expect((await root.startSandbox(last.id, { wait: true })).state).toBe("running");
+	telling.open();
+	await settled();
+	expect(await states(last.id)).toEqual({ placed: "running", is: "running" });
+	expect((await states(slow[0]?.id ?? "")).is).toBe("error");
+});
+
 it("one sandbox's slow write holds up no other's", async () => {
 	const { create, hold, says, settled, states } = await setup();
 	const [slow, other] = [await create(), await create()];
