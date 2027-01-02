@@ -33,10 +33,13 @@ export function hostExitReason(reported: string | undefined): string {
 	return `${why}. Start it again to boot it from its disk, which is kept`;
 }
 
-/** Why a running sandbox whose host connects without it (`ComputeService.reportGone`) is in `error`. */
+/**
+ * Why a running sandbox whose host connects without it (`ComputeService.reportGone`) is in `error`. Its next step stays a
+ * resume (`nextStepOf`): that works once the host has it again, as when what the host couldn't read of it is put right.
+ */
 export const GONE_FROM_HOST_REASON =
-	"Its host no longer has it, so there is nothing there to start. Whoever runs the host may find why in its log. " +
-	"A snapshot of it, if it has one, starts a new sandbox";
+	"Its host no longer has it. It can be resumed once whoever runs the host has put that right: the host's log says more. " +
+	"Until then, a snapshot of it, if it has one, can start a new sandbox";
 
 export interface HostReportsOptions {
 	readonly store: ComputeStore;
