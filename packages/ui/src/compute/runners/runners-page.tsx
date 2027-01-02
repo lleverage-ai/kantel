@@ -26,8 +26,6 @@ export interface RunnersPageProps {
 	readonly back?: GithubReturn;
 	/** The App is connected, in the account it was begun in, or couldn't be: the host forgets `back`. */
 	readonly onBackDone?: (accountId?: string) => void;
-	/** A phone, inside Settings. */
-	readonly narrow?: boolean;
 	/** A fixed time, for stories, which also stops the page reading again by itself. */
 	readonly now?: number;
 	/** The dialog open when the page opens, for stories. */
@@ -86,7 +84,6 @@ export function RunnersPage({
 	templatesHref,
 	back,
 	onBackDone,
-	narrow = false,
 	now: fixedNow,
 	initialDialog,
 }: RunnersPageProps) {
@@ -132,7 +129,6 @@ export function RunnersPage({
 		<div className={computePage}>
 			<SettingsPageHeader
 				title="Runners"
-				narrow={narrow}
 				{...(read === undefined || read.connections.length === 0 ? {} : { actions: connect("secondary") })}
 			/>
 			{secret === undefined ? null : (

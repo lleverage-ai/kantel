@@ -330,7 +330,6 @@ const RunnersRoute: PageRoute<"runners"> = (props) =>
 			account={props.account}
 			sandboxHref={(id) => sandboxPath(props.base, id)}
 			templatesHref={computePath("templates", props.base)}
-			narrow={props.narrow}
 			{...(props.githubReturn === undefined ? {} : { back: props.githubReturn })}
 			onBackDone={(accountId) => {
 				props.onGithubReturnDone?.();
@@ -404,15 +403,9 @@ const ROUTES: { readonly [K in Exclude<ComputeChunkKey, "first-run" | "account-d
 	telemetry: (props) => accountPage(props.mod.TelemetryPage, props.source.telemetry, props),
 	organisation: OrganisationRoute,
 	profile: ProfileRoute,
-	billing: ({ mod, source, account, narrow, timing }) =>
+	billing: ({ mod, source, account, timing }) =>
 		source.billing === undefined ? null : (
-			<mod.BillingPage
-				source={source.billing}
-				shapes={source.sandboxes.shapes}
-				account={account}
-				narrow={narrow}
-				{...timing}
-			/>
+			<mod.BillingPage source={source.billing} shapes={source.sandboxes.shapes} account={account} {...timing} />
 		),
 	mounts: (props) => accountPage(props.mod.MountsPage, props.source.mounts, props),
 	disks: (props) => accountPage(props.mod.StickyDisksPage, props.source.stickyDisks, props),

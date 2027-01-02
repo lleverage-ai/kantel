@@ -128,7 +128,7 @@ export function ComputeApiKeysPage({
 
 	return (
 		<div className={computePage}>
-			<SettingsPageHeader title="API keys" actions={empty ? undefined : newKey} narrow={narrow} />
+			<SettingsPageHeader title="API keys" actions={empty ? undefined : newKey} />
 			{notice === undefined ? null : (
 				<Notice
 					level={notice.level}
