@@ -1090,24 +1090,33 @@ for (const kind of testDatabaseKinds()) {
 			let seed = 0x5eed1234;
 			const nextInt = (max: number): number => {
 				seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-				return seed % max;
+				// Use high bits: the low bits of a power-of-2 LCG cycle with short period.
+				return (seed >>> 16) % max;
 			};
 
 			const ids = ["tpl_0", "tpl_1", "tpl_2", "tpl_3", "tpl_4"];
 			const names = ["alpha", "beta", "gamma", "delta"];
 			const accounts = ["acc_1", "acc_2", "acc_closed"];
+			const seen = {
+				inserted: 0,
+				dupInsert: 0,
+				metaUpdated: 0,
+				versionUpdated: 0,
+				uniqueViolations: 0,
+				closedRefusals: 0,
+			};
 
 			const outcomeOf = async <T>(work: () => Promise<T>): Promise<string> => {
 				try {
 					return JSON.stringify({ ok: await work() });
 				} catch (error) {
 					if (error instanceof UniqueViolation) return "UniqueViolation";
-					if (error instanceof Error && error.message.includes("closed")) return "AccountClosed";
+					if (error instanceof Error && error.message.includes("being deleted")) return "AccountClosed";
 					return `Error:${error instanceof Error ? error.message : String(error)}`;
 				}
 			};
 
-			for (let step = 0; step < 60; step += 1) {
+			for (let step = 0; step < 80; step += 1) {
 				const op = nextInt(4);
 				const id = ids[nextInt(ids.length)]!;
 				const accountId = accounts[nextInt(accounts.length)]!;
@@ -1118,6 +1127,10 @@ for (const kind of testDatabaseKinds()) {
 					const memOut = await outcomeOf(() => memory.templateWrites.insert(tpl, ver));
 					const sqlOut = await outcomeOf(() => sql.templateWrites.insert(tpl, ver));
 					expect(sqlOut, `step ${step} insert ${id}`).toBe(memOut);
+					if (sqlOut === '{"ok":true}') seen.inserted += 1;
+					else if (sqlOut === '{"ok":false}') seen.dupInsert += 1;
+					else if (sqlOut === "UniqueViolation") seen.uniqueViolations += 1;
+					else if (sqlOut === "AccountClosed") seen.closedRefusals += 1;
 				} else if (op === 1) {
 					// Metadata-only update (no new version), possibly renaming into a conflict.
 					const desc = `desc-${step}`;
@@ -1127,6 +1140,8 @@ for (const kind of testDatabaseKinds()) {
 					const memOut = await outcomeOf(() => memory.templateWrites.update(id, change));
 					const sqlOut = await outcomeOf(() => sql.templateWrites.update(id, change));
 					expect(sqlOut, `step ${step} meta update ${id}`).toBe(memOut);
+					if (sqlOut.startsWith('{"ok":{')) seen.metaUpdated += 1;
+					else if (sqlOut === "UniqueViolation") seen.uniqueViolations += 1;
 				} else if (op === 2) {
 					// Spec update making a new version (and occasionally reusing an existing version ID).
 					const reuse = nextInt(5) === 0;
@@ -1147,6 +1162,8 @@ for (const kind of testDatabaseKinds()) {
 					const memOut = await outcomeOf(() => memory.templateWrites.update(id, change));
 					const sqlOut = await outcomeOf(() => sql.templateWrites.update(id, change));
 					expect(sqlOut, `step ${step} version update ${id}`).toBe(memOut);
+					if (sqlOut.startsWith('{"ok":{')) seen.versionUpdated += 1;
+					else if (sqlOut === "UniqueViolation") seen.uniqueViolations += 1;
 				} else {
 					// No-op update returning undefined.
 					const memOut = await outcomeOf(() => memory.templateWrites.update(id, () => undefined));
@@ -1155,14 +1172,23 @@ for (const kind of testDatabaseKinds()) {
 				}
 			}
 
+			expect(seen.inserted).toBeGreaterThan(0);
+			expect(seen.dupInsert).toBeGreaterThan(0);
+			expect(seen.metaUpdated).toBeGreaterThan(0);
+			expect(seen.versionUpdated).toBeGreaterThan(0);
+			expect(seen.uniqueViolations).toBeGreaterThan(0);
+			expect(seen.closedRefusals).toBeGreaterThan(0);
+
 			const sortById = <T extends { readonly id: string }>(rows: readonly T[]) =>
 				[...rows].sort((a, b) => a.id.localeCompare(b.id));
-			expect(sortById(await sql.templates.list())).toEqual(sortById(await memory.templates.list()));
+			const finalTemplates = sortById(await sql.templates.list());
+			const finalVersions = sortById(await sql.templateVersions.list());
+			expect(finalTemplates.length).toBeGreaterThan(0);
+			expect(finalVersions.length).toBeGreaterThan(finalTemplates.length);
+			expect(finalTemplates).toEqual(sortById(await memory.templates.list()));
 			const stripWriteId = (rows: readonly { readonly id: string; readonly writeId?: string }[]) =>
 				sortById(rows).map(({ writeId: _writeId, ...rest }) => rest);
-			expect(stripWriteId(await sql.templateVersions.list())).toEqual(
-				stripWriteId(await memory.templateVersions.list()),
-			);
+			expect(stripWriteId(finalVersions)).toEqual(stripWriteId(await memory.templateVersions.list()));
 		});
 	});
 }
