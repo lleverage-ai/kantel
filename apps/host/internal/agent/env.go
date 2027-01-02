@@ -145,6 +145,12 @@ var _, _ fenceKeeper = (*microvm.Manager)(nil), (*isolate.Manager)(nil)
 // with the call (a cancelled call would leave it running unordered): it runs to its own end, up to fencedWriteTimeout,
 // with the path's lock held, so the next write of the path waits for it. The fence is kept with the sandbox's record before
 // the write is answered, for an agent that restarts and for the sandbox's next host.
+//
+// With it is kept the piece of set-up the write was for: the same piece's write again leaves the file as it is, and is
+// answered as the first was. So a gateway that went before it could record the write, or never heard its answer, costs the
+// sandbox nothing it has made of the file since. What the record says is all that counts here, never what this run
+// remembers: a sandbox made again under its ID has a new record, and a new disk. Only an agent that goes between the write
+// and its record writes it twice.
 func (h *Host) fencedWrite(ctx context.Context, t Tier, p proto.FileParams, data []byte) (map[string]bool, error) {
 	f := h.fences.of(p.SandboxID, p.Path)
 	f.mu.Lock()
@@ -152,23 +158,28 @@ func (h *Host) fencedWrite(ctx context.Context, t Tier, p proto.FileParams, data
 	now := time.Now()
 	since := now.Add(-fencesKept).UnixMilli()
 	keeper, keeps := t.(fenceKeeper)
+	written := false
 	if keeps {
+		kept := keeper.SetUpFence(p.SandboxID, p.Path)
 		// One from too long ago holds back no write that may still come.
-		if kept := keeper.SetUpFence(p.SandboxID, p.Path); kept.At >= since {
+		if kept.At >= since {
 			f.highest = max(f.highest, kept.Fence)
 		}
+		written = p.Piece != "" && kept.Piece == p.Piece
 	}
 	if p.Fence < f.highest {
 		return map[string]bool{"ok": true, "fenced": true}, nil
 	}
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fencedWriteTimeout)
-	defer cancel()
-	if err := t.WriteFile(writeCtx, p, data); err != nil {
-		return nil, err
+	if !written {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fencedWriteTimeout)
+		defer cancel()
+		if err := t.WriteFile(writeCtx, p, data); err != nil {
+			return nil, err
+		}
 	}
 	f.highest = p.Fence
 	if keeps {
-		if err := keeper.TakeSetUpFence(p.SandboxID, p.Path, proto.SetUpFence{Fence: p.Fence, At: now.UnixMilli()}, since); err != nil {
+		if err := keeper.TakeSetUpFence(p.SandboxID, p.Path, proto.SetUpFence{Fence: p.Fence, At: now.UnixMilli(), Piece: p.Piece}, since); err != nil {
 			// Answered as a failure, though the file is written and this run has its fence: the set-up's work stays pending, so
 			// a write that a restarted agent lets past is put right by the next.
 			h.logf("the set-up fence of a file of %s couldn't be kept: %v", p.SandboxID, err)
@@ -185,9 +196,9 @@ var errFenceUnsaved = &proto.Error{Code: proto.ErrUnavailable, Message: "the fil
 // is at most 1 MiB, so this is far past any healthy write.
 const fencedWriteTimeout = 2 * time.Minute
 
-// fencesKept is how long a fence is kept after a write last asked for it. Kantel sends no write of a set-up that began
-// over a day ago (SET_UP_WRITES_MS in packages/compute/src/environments/environment-setup.ts), and one sent before then has come
-// within endedAdmissionsKept, or never will.
+// fencesKept is how long a fence is kept after a write last asked for it. Kantel sends a set-up's write only within
+// minutes of finding that no newer set-up has begun (begins in packages/compute/src/environments/environment-setup.ts), or, from before
+// it did, within a day of the set-up's start, and one sent has come within endedAdmissionsKept, or never will.
 const fencesKept = 24*time.Hour + endedAdmissionsKept
 
 // fencesSweptEvery is how often the fences no write has asked for in fencesKept are looked for, all of them each time.

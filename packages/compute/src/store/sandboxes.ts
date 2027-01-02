@@ -63,20 +63,50 @@ export interface OOMPending {
 	readonly at: number;
 }
 
-/** One piece of a sandbox's environment set-up (`StoredSandbox.pendingProvision`). */
-export interface ProvisionWork {
+/** What every piece of a sandbox's environment set-up has (`StoredSandbox.pendingProvision`). */
+interface PieceOfSetUp {
+	/** Its own, and kept by whatever is left of it: the host that has written its files, and the guest its clones, know it. */
 	readonly id: string;
 	/**
-	 * `files`: the environment's secret files at the paths it wins. `repos`: its repositories, cloned (only by a set-up a
-	 * caller who may run commands started). `paths`: whatever file wins each of `paths` now (a move changed the winner).
+	 * The run (its `startedAt`) in which a set-up left it for the sandbox's next start, having failed at it for now or not
+	 * been allowed it. In any other run, or absent, one is at it or about to be.
 	 */
-	readonly kind: "files" | "repos" | "paths";
-	readonly environmentId?: string;
-	readonly paths?: readonly string[];
+	readonly leftIn?: number;
+}
+
+/** What secret files still to be written have. */
+interface FilesToWrite extends PieceOfSetUp {
 	/**
-	 * `repos` given to a running sandbox: cloned once its host has its rules as of `revision`, which a private one's
-	 * credential needs, by whichever gateway finds that first, and only in the run begun at `startedAt` (`waiting-clones.ts`).
-	 * `repos`: those the caller who gave it, who may run commands, authorised. `claim`: the set-up making them, and until when.
+	 * In a running sandbox: when the gateway at them is taken to have gone, and any other writes them, where that is later
+	 * than soon after its start (`takenUpDue`). Said as they are given to one that runs, and by the set-up at them before
+	 * each step that may outlast it.
+	 */
+	readonly lateAt?: number;
+}
+
+/** An environment's secret files, at the paths it wins. */
+export interface FilesWork extends FilesToWrite {
+	readonly kind: "files";
+	readonly environmentId: string;
+}
+
+/** Whatever file wins each of `paths` now: a move changed the winner, or they are all that is left of a `files` piece. */
+export interface PathsWork extends FilesToWrite {
+	readonly kind: "paths";
+	readonly paths: readonly string[];
+	/** The environment whose `files` piece it is what is left of. */
+	readonly environmentId?: string;
+}
+
+/** An environment's repositories, cloned only as a caller who may run commands authorised. */
+export interface ReposWork extends PieceOfSetUp {
+	readonly kind: "repos";
+	readonly environmentId: string;
+	/**
+	 * Where a running sandbox's may be cloned: by whichever gateway first finds its host to have its rules as of `revision`,
+	 * which a private one's credential needs, and only in the run begun at `startedAt`. Written as they are given to one
+	 * that runs, and as a start's set-up takes them (`pending-set-up.ts`). `repos`: those the caller who gave them, or
+	 * started it, authorised. `claim`: the set-up making them, and until when.
 	 */
 	readonly waits?: {
 		readonly revision: number;
@@ -84,18 +114,10 @@ export interface ProvisionWork {
 		readonly repos: readonly computeSchema.EnvironmentRepo[];
 		readonly claim?: { readonly by: string; readonly until: number };
 	};
-	/**
-	 * The run (its `startedAt`) in which a set-up left it for the sandbox's next start, having failed at it for now or not
-	 * been allowed it. In any other run, or absent, one is at it or about to be.
-	 */
-	readonly leftIn?: number;
-	/**
-	 * `files` and `paths` of a running sandbox: when the gateway at them is taken to have gone, and any other writes them,
-	 * where that is later than soon after its start (`takenUpDue`). Said as they are given to one that runs, and by each
-	 * set-up as it begins, for as long as its clones may take. A write twice over does no harm, as each has its fence.
-	 */
-	readonly lateAt?: number;
 }
+
+/** One piece of a sandbox's environment set-up. One of a kind from a later version is left as it is. */
+export type ProvisionWork = FilesWork | PathsWork | ReposWork;
 
 /**
  * A sandbox: its wire shape (but its cost and usage, worked out when answered) and what the service keeps besides. Which

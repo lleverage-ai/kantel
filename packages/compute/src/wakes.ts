@@ -6,7 +6,7 @@
 import type { Activity } from "./activity.ts";
 import type { SandboxBackend } from "./backend.ts";
 import { NEVER, type SandboxDue, SWEEP_AGAIN_MS, sandboxDue, soonestWake } from "./due.ts";
-import { takenUpDue } from "./environments/waiting-clones.ts";
+import { takenUpDue } from "./environments/pending-set-up.ts";
 import type { ComputeServiceOptions } from "./service-types.ts";
 import { type StoredSandbox, type SweepSandboxSummary, sweepSummaryOf } from "./store.ts";
 import type { WatchedStore } from "./watched-store.ts";

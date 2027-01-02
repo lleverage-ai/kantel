@@ -76,7 +76,7 @@ carries out what it says.
 | Files, processes, ports, SSH, desktop, browser | `guest-calls.ts` | `guest-calls.ts`, `file-urls.ts` |
 | Snapshots | `snapshots/snapshot-outcomes.ts`, `snapshots/snapshot-pools.ts`, `snapshots/snapshot-copies.ts`, `snapshots/snapshot-expiry.ts` | `snapshots/snapshots.ts` |
 | Egress and Git signing | `egress/egress-resolution.ts`, `egress/egress-enforcement.ts`, `egress/egress-delivery.ts` | `egress/egress-routes.ts`, `egress/proxy-settings.ts` |
-| Environments | `environments/environment-resolution.ts`, `environments/environment-forms.ts`, `environments/environment-setup.ts`, `environments/waiting-clones.ts` | `environments/environment-routes.ts`, `environments/environment-contents.ts`, `environments/environment-git-signing.ts`, `environments/sandbox-environments.ts` |
+| Environments | `environments/environment-resolution.ts`, `environments/environment-forms.ts`, `environments/environment-setup.ts`, `environments/pending-set-up.ts` | `environments/environment-routes.ts`, `environments/environment-contents.ts`, `environments/environment-git-signing.ts`, `environments/sandbox-environments.ts` |
 | Hosts | `hosts/host-eligibility.ts`, `hosts/host-access.ts`, `hosts/host-registry.ts` | `hosts/host-admin.ts` |
 | Moving every sandbox off a host | `hosts/evacuation-outcomes.ts`, `hosts/evacuations.ts`, `hosts/evacuation-moves.ts` | `hosts/evacuation-routes.ts` |
 | What hosts report and ask | `hosts/host-reports.ts`, `hosts/host-answers.ts` | none: over the host's link |
