@@ -1522,6 +1522,101 @@ describe("snapshots", () => {
 		expect(await survivor()).toBeUndefined();
 	});
 
+	it("checks every page of saved snapshots before saying none survived, and fails on an incomplete check", async () => {
+		const { fetchApi } = setup();
+		const accountId = await personalAccount(await open(fetchApi));
+		const record = (id: string, hosts: readonly string[] | undefined, at: number) => ({
+			id,
+			accountId,
+			kind: "saved",
+			name: id,
+			sandboxId: "sbx_lost",
+			sandboxType: "microvm",
+			state: "ready",
+			memory: false,
+			createdAt: 10_000 - at,
+			...(hosts === undefined ? {} : { hosts: hosts.map((hostId) => ({ hostId, state: "held", memory: false })) }),
+		});
+		type MockPage = { items: ReturnType<typeof record>[]; nextCursor?: string };
+		let pages: Record<string, MockPage> = {};
+		let details: Record<string, ReturnType<typeof record>> = {};
+		let failCursor: string | undefined;
+		const asked: string[] = [];
+		const source = await open(async (input, init) => {
+			const url = new URL(String(input instanceof Request ? input.url : input), ORIGIN);
+			if (!url.pathname.startsWith("/v1/snapshots")) return fetchApi(input, init);
+			asked.push(`${url.pathname}${url.search}`);
+			const detail = url.pathname.startsWith("/v1/snapshots/")
+				? details[url.pathname.slice("/v1/snapshots/".length)]
+				: undefined;
+			if (detail !== undefined) return Response.json(detail);
+			const cursor = url.searchParams.get("cursor") ?? "";
+			if (failCursor !== undefined && cursor === failCursor) {
+				return new Response("upstream error", { status: 502 });
+			}
+			return Response.json(pages[cursor] ?? { items: [] });
+		});
+		const survivor = (signal?: AbortSignal) =>
+			source.snapshots.survivor({ id: "sbx_lost", accountId, hostId: "host_lost" }, signal);
+
+		// Survivor on page 2 (beyond the first 100): found without fetching page 3.
+		const page1Lost = Array.from({ length: 100 }, (_, at) => record(`snap_p1_${at}`, ["host_lost"], at));
+		const page2Found = [record("snap_p2_lost", ["host_lost"], 100), record("snap_p2_ok", ["host_other"], 101)];
+		pages = {
+			"": { items: page1Lost, nextCursor: "c1" },
+			c1: { items: page2Found, nextCursor: "c2" },
+			c2: { items: [record("snap_p3_ok", ["host_other"], 200)] },
+		};
+		asked.length = 0;
+		expect(await survivor()).toMatchObject({ id: "snap_p2_ok", name: "snap_p2_ok" });
+		expect(asked).toHaveLength(2);
+		expect(asked[1]).toContain("cursor=c1");
+
+		// Exhausts every page before answering undefined when no copy survives.
+		pages = {
+			"": { items: page1Lost, nextCursor: "c1" },
+			c1: { items: [record("snap_p2_lost", ["host_lost"], 100)] },
+		};
+		asked.length = 0;
+		expect(await survivor()).toBeUndefined();
+		expect(asked).toHaveLength(2);
+
+		// Failure on a later page rejects rather than reporting no survivor.
+		failCursor = "c1";
+		await expect(survivor()).rejects.toThrow();
+		failCursor = undefined;
+
+		// A repeated cursor rejects rather than looping forever.
+		pages = {
+			"": { items: page1Lost, nextCursor: "c1" },
+			c1: { items: page1Lost, nextCursor: "c1" },
+		};
+		await expect(survivor()).rejects.toThrow("checked");
+
+		// Older gateway (list omits hosts) paged across multiple pages: follows up to 6 details, then rejects when more remain.
+		const p1Old = Array.from({ length: 4 }, (_, at) => record(`snap_old_${at}`, undefined, at));
+		const p2Old = Array.from({ length: 4 }, (_, at) => record(`snap_old_${at + 4}`, undefined, at + 4));
+		details = Object.fromEntries(
+			[...p1Old, ...p2Old].map((item) => [
+				item.id,
+				{ ...item, hosts: [{ hostId: "host_lost", state: "held", memory: false }] },
+			]),
+		);
+		pages = {
+			"": { items: p1Old, nextCursor: "c1" },
+			c1: { items: p2Old },
+		};
+		asked.length = 0;
+		await expect(survivor()).rejects.toThrow("newest");
+		// 2 list pages + 6 detail calls.
+		expect(asked).toHaveLength(8);
+
+		// Gateway that omits hosts even on getSnapshot for a ready snapshot rejects rather than claiming none survived.
+		details = { snap_old_0: record("snap_old_0", undefined, 0) };
+		pages = { "": { items: [record("snap_old_0", undefined, 0)] } };
+		await expect(survivor()).rejects.toThrow("checked");
+	});
+
 	it("has the saved snapshots' sandboxes' names with the list, asking for none, not even one it may not read", async () => {
 		const { api, fetchApi } = setup();
 		const made = await open(fetchApi);
