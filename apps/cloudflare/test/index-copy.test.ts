@@ -406,6 +406,12 @@ describe("copying a large compute store to its new indexes", () => {
 		// Nothing is left to do for the store itself.
 		expect(await alarm(store)()).toBeUndefined();
 		expect(tables(store)).toContain("compute_api_records_old");
+		// A later version's index is missing: no copy is begun beside that table, whose name its own old one would need.
+		store.db.exec(`DROP INDEX ${LATER[0]}_2; DROP INDEX ${LATER[0]}`);
+		const left = tables(store);
+		const looked = at;
+		expect(await alarm(store)()).toBe(looked + LOOK_AGAIN_MS);
+		expect(tables(store)).toEqual(left);
 		await alarm(store, { off: true })();
 		await finish(alarm(store, { onPart: store.writes }));
 		const [mine, theirs] = store.records();
