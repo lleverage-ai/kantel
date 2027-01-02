@@ -7,10 +7,10 @@
 // let in until they ask.
 
 import { type ReactNode, useState } from "react";
-import { Button } from "../../primitives/button.tsx";
+import { Button, buttonClass, buttonLabelClass } from "../../primitives/button.tsx";
 import { CopyButton, Disclosure, TextAreaField } from "../../primitives/controls.tsx";
 import { clockTime } from "../../primitives/format.ts";
-import { DownloadIcon } from "../../primitives/lucide.tsx";
+import { DownloadIcon, PlayIcon } from "../../primitives/lucide.tsx";
 import { CommandBlock } from "../../primitives/one-time-secret.tsx";
 import { plainClick } from "../../primitives/plain-click.ts";
 import { Notice } from "../../primitives/surface.tsx";
@@ -208,7 +208,7 @@ export function SandboxSsh({
 				actions={
 					runHere === undefined ? undefined : (
 						<a
-							className="text-sm text-accent-text"
+							className={`${buttonClass("ghost", "sm")} -mr-3 no-underline`}
 							href={runHere.href}
 							onClick={(event) => {
 								if (!plainClick(event)) return;
@@ -216,7 +216,8 @@ export function SandboxSsh({
 								runHere.onOpen();
 							}}
 						>
-							Run a command here
+							<PlayIcon size="sm" />
+							<span className={buttonLabelClass}>Run a command</span>
 						</a>
 					)
 				}

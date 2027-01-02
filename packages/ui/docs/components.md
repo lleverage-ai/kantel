@@ -708,7 +708,7 @@ before this console was opened) has Edit and run, which puts it in the box for a
 variables, input or a time limit, and its record doesn't say. What was typed there is
 back once that has started, or at a press.
 
-A sandbox's Overview has Run a command here, beside SSH, which opens Logs with the box ready.
+A sandbox's Overview has Run a command, beside SSH, which opens Logs with the box ready.
 
 What someone typed, sent and hasn't been answered is the sandbox's, not the tab's (`command-runs.ts`): the command and
 folder in the box, a start or a stop on its way, a refusal, and a run that may have started are all there again after

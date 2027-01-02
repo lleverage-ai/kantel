@@ -1065,11 +1065,11 @@ const FLOWS: readonly Flow[] = [
 		},
 	},
 	{
-		name: "Overview's Run a command here opens Logs with the Run box ready, and the Logs tab leaves focus alone",
+		name: "Overview's Run a command opens Logs with the Run box ready, and the Logs tab leaves focus alone",
 		story: "compute--sandbox-page--overview",
 		run: async (page) => {
 			const field = page.getByRole("textbox", { name: "Run a command" });
-			await page.getByRole("link", { name: "Run a command here" }).press("Enter");
+			await page.getByRole("link", { name: "Run a command" }).press("Enter");
 			await field.waitFor();
 			await settles("focus", () => field.evaluate((element) => element === document.activeElement), true);
 			await toTab(page, "Overview");

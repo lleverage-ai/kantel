@@ -146,7 +146,7 @@ export function RunCommand({
 							"It can be run once the sandbox can be reached and runs."
 						) : filled !== undefined ? (
 							<span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-								It was run elsewhere, and may have had variables, input or a time limit. Look it over, then press Run.
+								It may have run with variables, input or a time limit. Look it over, then press Run.
 								{filled.replaced === undefined ? null : (
 									<Button
 										size="xs"
