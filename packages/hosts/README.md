@@ -19,7 +19,7 @@ It doesn't decide who may use which sandbox, which is `@kantel/compute`'s, only 
 | `cluster.ts` | Several gateway replicas: a call for a host connected to another goes to that one |
 | `held-hosts.ts`, `held-link.ts`, `link-holder.ts` | A host's connection held somewhere other than the control plane, as on Cloudflare |
 | `tunnel.ts`, `ports.ts`, `desktop.ts`, `relay-access.ts` | Ways into a sandbox from outside, and ending them when access does |
-| `store.ts`, `relay-store.ts` | The records, in SQL or in memory |
+| `store.ts`, `store/`, `relay-store.ts` | The records, in SQL or in memory: `store.ts` is the way in, with each kind of record's two stores in `store/` |
 | `http.ts` | The routes hosts call (registration, bundles) and the operator's for hosts |
 | `join-compute.ts` | What hosts ask of the compute service, joined the same way on both gateways |
 | `protocol.ts`, `protocol/` | The protocol with `kantel-host`, in TypeScript: a map of it, and a file for each subject |
