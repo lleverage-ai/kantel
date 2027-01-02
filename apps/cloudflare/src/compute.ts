@@ -212,13 +212,19 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 			: async (userId: string) =>
 					(await roleOf(systemContext("compute"), { kind: "human", userId }, deploymentOrganisation)) === "admin";
 	const settings = { ...options, now };
-	/** When `runDuties()` is next due in this object; undefined until the first alarm runs (e.g. after a reset). */
+	/**
+	 * When `runDuties()` is next due in this object, undefined until a pass of it has ended (as after a reset). While one
+	 * runs, it is the soonest of what was asked for meanwhile, which that pass may have gone by already.
+	 */
 	let dutiesDueAt: number | undefined;
+	const dutiesBy = (at: number) => {
+		if (dutiesDueAt !== undefined && at < dutiesDueAt) dutiesDueAt = at;
+	};
 	const dutyWakeAt =
 		options.wakeAt === undefined
 			? undefined
 			: (at: number) => {
-					if (dutiesDueAt !== undefined && at < dutiesDueAt) dutiesDueAt = at;
+					dutiesBy(at);
 					return options.wakeAt!(at);
 				};
 	const { api, baseImages } = createGatewayApi(settings, {
@@ -296,6 +302,8 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 					return;
 				}
 				connectedHosts.add(hostId);
+				// With no host here, the last pass may have asked for none, or for one far off.
+				dutiesBy(now() + STEADY_CHECK_MS);
 				sweepReturned(hostId);
 			},
 			// The readings are exported while they come, with no request coming either.
@@ -369,16 +377,22 @@ export async function createStackCompute(options: StackComputeOptions): Promise<
 				const next = Math.min(dutiesDueAt, returnedAt ?? Number.POSITIVE_INFINITY);
 				return Number.isFinite(next) ? next : undefined;
 			}
-			const next = await api.service.runDuties({ settleMs: options.alarmSettleMs ?? ALARM_SETTLE_MS });
+			dutiesDueAt = Number.POSITIVE_INFINITY;
+			let next: number | undefined;
+			try {
+				next = await api.service.runDuties({ settleMs: options.alarmSettleMs ?? ALARM_SETTLE_MS });
+			} catch (error) {
+				dutiesDueAt = undefined;
+				throw error;
+			}
 			// For a moment after one goes it is still counted as here (`reconnectWaitMs`), so when it would be lost isn't in
 			// `next` yet.
 			const steady =
 				connectedHosts.size === 0 && now() - lastWentAt >= 2 * STEADY_CHECK_MS
 					? Number.POSITIVE_INFINITY
 					: now() + STEADY_CHECK_MS;
-			const due = Math.min(next ?? Number.POSITIVE_INFINITY, steady);
-			dutiesDueAt = due;
-			const soonest = Math.min(due, returnedAt ?? Number.POSITIVE_INFINITY);
+			dutiesBy(Math.min(next ?? Number.POSITIVE_INFINITY, steady));
+			const soonest = Math.min(dutiesDueAt, returnedAt ?? Number.POSITIVE_INFINITY);
 			return Number.isFinite(soonest) ? soonest : undefined;
 		},
 		waitingSummaries: () => api.service.waitingSummaries(),

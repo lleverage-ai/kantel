@@ -258,4 +258,57 @@ describe("hosts connecting again together", () => {
 		await fresh.alarm();
 		expect(stops(host)).toBe(stopsBefore + 1);
 	});
+
+	it("has everything due looked over within a minute of a host connecting to an object that had nothing to do", async () => {
+		const db = new DatabaseSync(":memory:");
+		let clock = Date.now();
+		const first = await stack(db, () => ++clock);
+		const host = await join(first);
+		await first.close();
+
+		clock += 10 * 60_000;
+		const idle = await stack(db, () => clock, { wakeAt: () => undefined });
+		const duties = vi.spyOn(idle.api.service, "runDuties").mockResolvedValue(undefined);
+		// With no host there and nothing owed, it asks for no wake at all.
+		expect(await idle.alarm()).toBeUndefined();
+
+		const connectedAt = clock;
+		await connect(idle, host);
+		clock = connectedAt + SWEEP_AFTER_CONNECT_MS;
+		expect(await idle.alarm()).toBe(connectedAt + STEADY_CHECK_MS);
+		expect(duties).toHaveBeenCalledTimes(1);
+		clock = connectedAt + STEADY_CHECK_MS;
+		expect(await idle.alarm()).toBe(clock + STEADY_CHECK_MS);
+		expect(duties).toHaveBeenCalledTimes(2);
+	});
+
+	it("does what was asked for while everything due was being done, though a host coming back wakes it first", async () => {
+		const db = new DatabaseSync(":memory:");
+		let clock = Date.now();
+		const first = await stack(db, () => ++clock);
+		const host = await join(first);
+		await connect(first, host);
+		await call(first, "POST", "/v1/sandboxes", { type: "microvm", autoStopMinutes: 1, wait: true });
+		const [stored] = await first.api.store.sandboxes.list({ hostId: host.hostId });
+		if (stored?.stopsAt === undefined) throw new Error("The sandbox stops by itself");
+		await first.close();
+
+		// A second before it is due to stop.
+		clock = stored.stopsAt - 1000;
+		const busy = await stack(db, () => clock, { wakeAt: () => undefined });
+		const startedAt = clock;
+		vi.spyOn(busy.api.service, "sweepHost").mockResolvedValue(undefined);
+		const duties = vi.spyOn(busy.api.service, "runDuties").mockImplementationOnce(async () => {
+			// Written once the pass has gone by it, which asks for a wake when it is due.
+			await call(busy, "PATCH", `/v1/sandboxes/${stored.id}`, { name: "renamed" });
+			await connect(busy, host);
+			return undefined;
+		});
+		expect(await busy.alarm()).toBeLessThanOrEqual(startedAt + SWEEP_AFTER_CONNECT_MS);
+		clock = startedAt + SWEEP_AFTER_CONNECT_MS;
+		duties.mockResolvedValue(undefined);
+		// What was asked for has been done: the next is a minute away, not at once.
+		expect(await busy.alarm()).toBe(clock + STEADY_CHECK_MS);
+		expect(duties).toHaveBeenCalledTimes(2);
+	});
 });
