@@ -120,17 +120,18 @@ func attachCommand() *cli.Command {
 func logsCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "logs",
-		Summary: "A command's output, the newest one's by default, following it while it runs",
+		Summary: "A command's output, by default the newest one",
 		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "command", Optional: true}},
 		Flags:   outputFlags,
-		Details: "kantel ps lists a sandbox's commands. As kantel attach does, it prints the output from the start and exits with the\n" +
-			"command's code, or 125 for a failure of kantel's own; Ctrl-C stops following, and the command carries on.\n\n" +
+		Details: "kantel ps lists a sandbox's commands. As kantel attach does, it prints the output from the start, follows it\n" +
+			"while the command runs and exits with its code, or 125 for a failure of kantel's own; Ctrl-C stops following,\n" +
+			"and the command carries on.\n\n" +
 			outputFlagsDetails,
 		PassesCode: always,
 		Examples: []cli.Example{
-			{What: "What the newest command has written, and what it writes next", Line: "kantel logs sbx_4kq9x2mt"},
-			{What: "Its last 50 lines, without waiting for more", Line: "kantel logs sbx_4kq9x2mt --tail 50 --no-follow"},
-			{What: "An earlier one's", Line: "kantel logs sbx_4kq9x2mt cmd_9a8b7c"},
+			{What: "What the newest command has written, and what it writes next", Line: "kantel logs web"},
+			{What: "Its last 50 lines, without waiting for more", Line: "kantel logs web --tail 50 --no-follow"},
+			{What: "An earlier one's", Line: "kantel logs web cmd_9a8b7c"},
 		},
 		Run: func(c *cli.Context) error {
 			o, err := outputOptions(c)
@@ -352,8 +353,8 @@ func filesGetCommand() *cli.Command {
 		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "remote"}, {Name: "local", Optional: true}},
 		Details: "The local path defaults to the file's name here; - writes it to stdout.",
 		Examples: []cli.Example{
-			{What: "Print a file", Line: "kantel files get sbx_4kq9x2mt /home/user/app/out.log -"},
-			{What: "Copy one here", Line: "kantel files get sbx_4kq9x2mt /home/user/app/report.json"},
+			{What: "Print a file", Line: "kantel files get web /home/user/app/out.log -"},
+			{What: "Copy one here", Line: "kantel files get web /home/user/app/report.json"},
 		},
 		Run: interruptible(func(c *cli.Context) error {
 			remote := c.Arg(1)

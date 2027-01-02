@@ -524,8 +524,8 @@ func orgUsageCommand() *cli.Command {
 
 func orgLeaveCommand() *cli.Command {
 	return &cli.Command{
-		Name: "org leave", Summary: "Leave the organisation (needs --yes)",
-		Flags:   []cli.Flag{{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, leave it"}},
+		Name: "org leave", Summary: "Leave the organisation",
+		Flags:   []cli.Flag{yesFlag("leave it")},
 		Details: "Your private sandboxes there stay, stopped, for its admins. You need an invite to come back.",
 		Run: func(c *cli.Context) error {
 			client, err := Client(c)
@@ -536,8 +536,9 @@ func orgLeaveCommand() *cli.Command {
 			if err != nil {
 				return err
 			}
-			if !c.Bool("yes") {
-				return cli.Usage(fmt.Sprintf("to leave %s (%s), run: kantel org leave --account %s --yes", account.Name, account.ID, account.ID))
+			if err := confirm(c, fmt.Sprintf("Leave %s (%s)? You need an invite to come back.", account.Name, account.ID),
+				cli.Usage(fmt.Sprintf("to leave %s (%s), run: kantel org leave --account %s --yes", account.Name, account.ID, account.ID))); err != nil {
+				return err
 			}
 			caller, err := client.GetCaller(c.Ctx)
 			if err != nil {
@@ -560,8 +561,8 @@ func orgLeaveCommand() *cli.Command {
 
 func orgDeleteCommand() *cli.Command {
 	return &cli.Command{
-		Name: "org delete", Summary: "Delete the organisation for good (needs --yes; owners only)",
-		Flags:   []cli.Flag{{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, delete it: this can't be undone"}},
+		Name: "org delete", Summary: "Delete the organisation for good (owners only)",
+		Flags:   []cli.Flag{yesFlag("delete it: this can't be undone")},
 		Details: "It is refused while it has sandboxes or saved snapshots. Its members, invites, API keys and webhooks go too.",
 		Run: func(c *cli.Context) error {
 			client, err := Client(c)
@@ -572,8 +573,9 @@ func orgDeleteCommand() *cli.Command {
 			if err != nil {
 				return err
 			}
-			if !c.Bool("yes") {
-				return cli.Usage(fmt.Sprintf("deleting %s (%s) is permanent. To delete it, run: kantel org delete --account %s --yes", account.Name, account.ID, account.ID))
+			if err := confirm(c, fmt.Sprintf("Delete %s (%s) for good, with its members, invites, API keys and webhooks?", account.Name, account.ID),
+				cli.Usage(fmt.Sprintf("deleting %s (%s) is permanent. To delete it, run: kantel org delete --account %s --yes", account.Name, account.ID, account.ID))); err != nil {
+				return err
 			}
 			if err := client.DeleteOrganisation(c.Ctx, account.ID); err != nil {
 				return err

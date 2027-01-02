@@ -66,20 +66,62 @@ func flagRows(flags []Flag) []Field {
 	return rows
 }
 
-func indent(text string) string {
-	lines := strings.Split(text, "\n")
-	for i, l := range lines {
-		lines[i] = "  " + l
+// leastRoom is the least a list's second column is wrapped to, however narrow the terminal.
+const leastRoom = 30
+
+// wrap is text in lines of at most room columns, broken between words, the ones after the first indented by hang. A room
+// of 0 or less is no limit.
+func wrap(text string, room, hang int) string {
+	if room <= 0 {
+		return text
 	}
-	return strings.Join(lines, "\n")
+	var lines []string
+	line := ""
+	for i, word := range strings.Split(text, " ") {
+		switch {
+		case i == 0:
+			line = word
+		case Width(line)+1+Width(word) > room:
+			lines = append(lines, line)
+			line = word
+		default:
+			line += " " + word
+		}
+	}
+	return strings.Join(append(lines, line), "\n"+strings.Repeat(" ", hang))
 }
 
-func (p *Program) commandList(commands []*Command, width int) string {
-	var lines []string
-	for _, c := range commands {
-		lines = append(lines, "  "+Pad(p.synopsis(c), width)+"  "+c.Summary)
+// list is rows indented two columns, what each is of beside it in a second column that starts after the longest of all,
+// wrapped to a terminal of columns columns (0: it isn't one, and a script's or an agent's lines stay whole).
+func list(columns int, all ...[]Field) []string {
+	width := 0
+	for _, rows := range all {
+		for _, row := range rows {
+			width = max(width, Width(row[0]))
+		}
 	}
-	return strings.Join(lines, "\n")
+	hang, room := 2+width+2, 0
+	if columns > 0 {
+		room = max(columns-hang, leastRoom)
+	}
+	lists := make([]string, len(all))
+	for i, rows := range all {
+		lines := make([]string, len(rows))
+		for j, row := range rows {
+			lines[j] = "  " + Pad(row[0], width) + "  " + wrap(row[1], room, hang)
+		}
+		lists[i] = strings.Join(lines, "\n")
+	}
+	return lists
+}
+
+// commandRows is commands as a list has them, without where their flags go: the help says that of them all.
+func (p *Program) commandRows(commands []*Command) []Field {
+	var rows []Field
+	for _, c := range commands {
+		rows = append(rows, Field{strings.Replace(p.synopsis(c), " [flags]", "", 1), c.Summary})
+	}
+	return rows
 }
 
 func visible(commands []*Command) []*Command {
@@ -93,59 +135,60 @@ func visible(commands []*Command) []*Command {
 }
 
 // mainHelp is the help a program opens with: its everyday commands and its groups, where it names some, else all of it.
-func (p *Program) mainHelp(s Styler) string {
+func (p *Program) mainHelp(s Styler, columns int) string {
 	if len(p.Everyday) == 0 {
-		return p.allHelp(s)
+		return p.allHelp(s, columns)
 	}
 	var everyday []*Command
-	width := 0
 	for _, name := range p.Everyday {
-		c := p.byName(name)
-		everyday = append(everyday, c)
-		width = max(width, Width(p.synopsis(c)))
+		everyday = append(everyday, p.byName(name))
 	}
-	var groups []string
+	var groups []Field
 	for _, g := range p.Groups {
 		if g.Name != p.SandboxGroup {
-			groups = append(groups, "  "+Pad(g.Name, width)+"  "+g.Summary)
+			groups = append(groups, Field{g.Name, g.Summary})
 		}
 	}
+	lists := list(columns, p.commandRows(everyday), groups)
 	return strings.Join([]string{
-		fmt.Sprintf("%s %s: %s", p.Name, p.Version, p.Tagline), "",
+		p.heading(columns), "",
 		s.Paint(Bold, "Usage:") + " " + p.Name + " <command> [flags]", "",
-		s.Paint(Bold, "Everyday commands:"), p.commandList(everyday, width), "",
-		s.Paint(Bold, "Groups of commands:"), strings.Join(groups, "\n"), "",
-		fmt.Sprintf(`"%s help <command>" shows a command's flags and examples, or a group's commands.`, p.Name),
-		fmt.Sprintf(`"%s help --all" lists every command, and the flags they all take.`, p.Name),
+		s.Paint(Bold, "Everyday commands:"), lists[0], "",
+		s.Paint(Bold, "Groups of commands:"), lists[1], "",
+		wrap(fmt.Sprintf(`"%s help <command>" shows a command's flags and examples, or a group's commands.`, p.Name), columns, 0),
+		wrap(fmt.Sprintf(`"%s help --all" lists every command, and the flags they all take.`, p.Name), columns, 0),
 	}, "\n")
 }
 
-func (p *Program) allHelp(s Styler) string {
-	width := 0
-	for _, c := range visible(p.Commands()) {
-		width = max(width, Width(p.synopsis(c)))
-	}
-	var sections []string
+func (p *Program) heading(columns int) string {
+	return wrap(fmt.Sprintf("%s %s: %s", p.Name, p.Version, p.Tagline), columns, 0)
+}
+
+func (p *Program) allHelp(s Styler, columns int) string {
+	var titles []string
+	var rows [][]Field
 	for _, sec := range p.Sections {
-		shown := visible(sec.Commands)
-		if len(shown) == 0 {
-			continue
+		if shown := visible(sec.Commands); len(shown) > 0 {
+			titles, rows = append(titles, sec.Title), append(rows, p.commandRows(shown))
 		}
-		heading := ""
-		if sec.Title != "" {
-			heading = s.Paint(Bold, sec.Title+":") + "\n"
+	}
+	sections := list(columns, rows...)
+	for i, title := range titles {
+		if title != "" {
+			sections[i] = s.Paint(Bold, title+":") + "\n" + sections[i]
 		}
-		sections = append(sections, heading+p.commandList(shown, width))
 	}
 	lines := []string{
-		fmt.Sprintf("%s %s: %s", p.Name, p.Version, p.Tagline), "",
+		p.heading(columns), "",
 		s.Paint(Bold, "Usage:") + " " + p.Name + " <command> [flags]", "",
 		strings.Join(sections, "\n\n"), "",
-		s.Paint(Bold, "Flags on every command:") + "\n" + indent(PlainFields(flagRows(p.GlobalFlags))),
+		s.Paint(Bold, "Flags on every command:") + "\n" + list(columns, flagRows(p.GlobalFlags))[0],
 	}
 	if len(p.Footer) > 0 {
 		lines = append(lines, "")
-		lines = append(lines, p.Footer...)
+		for _, line := range p.Footer {
+			lines = append(lines, wrap(line, columns, 0))
+		}
 	}
 	return strings.Join(lines, "\n")
 }
@@ -175,23 +218,18 @@ func (p *Program) groupCommands(group string) []*Command {
 	return commands
 }
 
-func (p *Program) groupHelp(group string, s Styler) string {
+func (p *Program) groupHelp(group string, s Styler, columns int) string {
 	g, _ := p.group(group)
-	commands := p.groupCommands(group)
-	width := 0
-	for _, c := range commands {
-		width = max(width, Width(p.synopsis(c)))
-	}
 	return strings.Join([]string{
-		s.Paint(Bold, p.Name+" "+group+":") + " " + g.Summary + ".", "",
-		p.commandList(commands, width), "",
-		fmt.Sprintf(`"%s help %s <command>" shows a command's flags.`, p.Name, group),
+		wrap(s.Paint(Bold, p.Name+" "+group+":")+" "+g.Summary+".", columns, 0), "",
+		list(columns, p.commandRows(p.groupCommands(group)))[0], "",
+		wrap(fmt.Sprintf(`"%s help %s <command>" shows a command's flags.`, p.Name, group), columns, 0),
 	}, "\n")
 }
 
 // commandHelp is a command's help: how it is typed, by example and flag, then the rest of what there is to know of it.
-func (p *Program) commandHelp(c *Command, s Styler) string {
-	lines := []string{s.Paint(Bold, "Usage:") + " " + p.usageLine(c), "", c.Summary + "."}
+func (p *Program) commandHelp(c *Command, s Styler, columns int) string {
+	lines := []string{s.Paint(Bold, "Usage:") + " " + p.usageLine(c), "", wrap(c.Summary+".", columns, 0)}
 	if len(c.Examples) > 0 {
 		var shown []string
 		for _, e := range c.Examples {
@@ -200,12 +238,12 @@ func (p *Program) commandHelp(c *Command, s Styler) string {
 		lines = append(lines, "", s.Paint(Bold, "Examples:")+"\n"+strings.Join(shown, "\n\n"))
 	}
 	if own := flagRows(c.Flags); len(own) > 0 {
-		lines = append(lines, "", s.Paint(Bold, "Flags:")+"\n"+indent(PlainFields(own)))
+		lines = append(lines, "", s.Paint(Bold, "Flags:")+"\n"+list(columns, own)[0])
 	}
 	if c.Details != "" {
 		lines = append(lines, "", s.Paint(Bold, "Details:")+"\n"+c.Details)
 	}
-	lines = append(lines, "", s.Paint(Bold, "Flags on every command:")+"\n"+indent(PlainFields(flagRows(p.GlobalFlags))))
+	lines = append(lines, "", s.Paint(Bold, "Flags on every command:")+"\n"+list(columns, flagRows(p.GlobalFlags))[0])
 	return strings.Join(lines, "\n")
 }
 
@@ -357,9 +395,9 @@ func HelpCommand(p *Program) *Command {
 				case c.JSON:
 					c.Out(IndentJSON(nil, p.SchemaOf()))
 				case c.Bool("all"):
-					c.Out(p.allHelp(c.Style))
+					c.Out(p.allHelp(c.Style, c.IO.Columns))
 				default:
-					c.Out(p.mainHelp(c.Style))
+					c.Out(p.mainHelp(c.Style, c.IO.Columns))
 				}
 				return nil
 			}
@@ -368,7 +406,7 @@ func HelpCommand(p *Program) *Command {
 			case r.kind == "command" && c.JSON:
 				c.Out(IndentJSON(nil, p.CommandSchemaOf(r.command)))
 			case r.kind == "command":
-				c.Out(p.commandHelp(r.command, c.Style))
+				c.Out(p.commandHelp(r.command, c.Style, c.IO.Columns))
 			case r.kind == "group" && r.unknown == "" && c.JSON:
 				g, _ := p.group(r.group)
 				schema := GroupSchema{Name: g.Name, Summary: g.Summary, Commands: []CommandSchema{}}
@@ -377,7 +415,7 @@ func HelpCommand(p *Program) *Command {
 				}
 				c.Out(IndentJSON(nil, schema))
 			case r.kind == "group" && r.unknown == "":
-				c.Out(p.groupHelp(r.group, c.Style))
+				c.Out(p.groupHelp(r.group, c.Style, c.IO.Columns))
 			case r.kind == "moved" && !c.JSON:
 				c.Out(p.movedText(r))
 			default:

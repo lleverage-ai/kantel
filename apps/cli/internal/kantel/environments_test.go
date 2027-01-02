@@ -690,12 +690,10 @@ func TestEnvGitSigning(t *testing.T) {
 
 func TestEnvDeleteNeedsYes(t *testing.T) {
 	r := envRoutes(routes{"DELETE /v1/environments/env_work1": func(call) any { return nil }})
-	for _, tty := range []bool{false, true} {
-		asked := run(t, []string{"env", "delete", "work"}, opts{routes: r, tty: tty, stdinTTY: tty})
-		eq(t, "exit", asked.Code, 2)
-		contains(t, "says", asked.Stderr, "kantel env delete work --yes")
-		eq(t, "calls", len(asked.Calls), 0)
-	}
+	asked := run(t, []string{"env", "delete", "work"}, opts{routes: r})
+	eq(t, "exit", asked.Code, 2)
+	contains(t, "says", asked.Stderr, "kantel env delete work --yes")
+	eq(t, "calls", len(asked.Calls), 0)
 	eq(t, "by name", run(t, []string{"env", "delete", "work", "--yes"}, opts{routes: r}).Stdout, "Deleted env_work1 (work).\n")
 	eq(t, "by ID", run(t, []string{"env", "rm", "env_work1", "-y", "--json"}, opts{routes: r}).Stdout, "{\n  \"deleted\": \"env_work1\"\n}\n")
 }

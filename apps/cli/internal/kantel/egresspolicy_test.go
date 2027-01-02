@@ -2,6 +2,7 @@ package kantel
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -17,14 +18,17 @@ func proxyOf(fields map[string]any) map[string]any {
 
 func TestEgressPolicyShowsWhatTheConsoleDoes(t *testing.T) {
 	for want, settings := range map[string]map[string]any{
-		"may reach  allowed domains\nallowed    github.com\n": nil,
-		"may reach  anything\ndenied     example.com\n":       {"defaultAction": "allow", "allow": []any{}, "deny": []any{"example.com"}},
-		"may reach  nothing\n":                                {"allow": []any{}},
-		"may reach  anything: the proxy is off, so the rules here don't apply\nallowed    github.com\n": {"enabled": false},
+		"may reach     allowed domains\nallowed       github.com\n":                                           nil,
+		"may reach     anything\ndenied        example.com\n":                                                 {"defaultAction": "allow", "allow": []any{}, "deny": []any{"example.com"}},
+		"may reach     nothing\n":                                                                             {"allow": []any{}},
+		"may reach     anything: the proxy is off, so the rules here don't apply\nallowed       github.com\n": {"enabled": false},
 	} {
 		r := run(t, []string{"egress", "policy"}, opts{routes: routes{"GET /v1/proxy": func(call) any { return proxyOf(settings) }}})
 		eq(t, "exit", r.Code, 0)
-		eq(t, "says", r.Stdout, want)
+		// What it can't change itself, it gives the address of: the console's page, where this Kantel is.
+		says, page, _ := strings.Cut(r.Stdout, "change it at  ")
+		eq(t, "says", says, want)
+		matches(t, "page", page, `^http://127\.0\.0\.1:\d+/egress\n$`)
 	}
 }
 
@@ -81,7 +85,7 @@ func TestEgressPolicyListsSayWhatTheyCameTo(t *testing.T) {
 
 	r, _ = edit(map[string]any{"enabled": false}, "deny", "example.com")
 	eq(t, "off", r.Stdout, "Denied for every sandbox: example.com.\n")
-	contains(t, "off", r.Stderr, "The proxy is off, so this doesn't apply yet.")
+	contains(t, "off", r.Stderr, "The proxy is off, so this doesn't apply yet. Turn it on at http://127.0.0.1:")
 
 	r, _ = edit(map[string]any{"deny": []any{"*.example.com"}}, "allow", "api.example.com")
 	contains(t, "denied too", r.Stderr, "deny wins: *.example.com.")

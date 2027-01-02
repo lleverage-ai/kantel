@@ -57,7 +57,7 @@ func envListCommand() *cli.Command {
 			sandboxEnvironmentsDetails,
 		Examples: []cli.Example{
 			{What: "The account's environments", Line: "kantel env list"},
-			{What: "A sandbox's, in order", Line: "kantel env list sbx_4kq9x2mt"},
+			{What: "A sandbox's, in order", Line: "kantel env list web"},
 		},
 		Run: func(c *cli.Context) error {
 			_, asArg := c.Optional(0)
@@ -164,26 +164,31 @@ func envShowCommand() *cli.Command {
 
 func envDeleteCommand() *cli.Command {
 	return &cli.Command{
-		Name: "env delete", Summary: "Delete an environment for good, with its sealed values and files (needs --yes)",
+		Name: "env delete", Summary: "Delete an environment for good, with its sealed values and files",
 		Args:  []cli.Arg{envArg},
-		Flags: []cli.Flag{{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, delete it: this can't be undone"}},
+		Flags: []cli.Flag{yesFlag("delete it: this can't be undone")},
 		Run: func(c *cli.Context) error {
-			if wanted := c.Arg(0); !c.Bool("yes") {
-				return cli.Usage(fmt.Sprintf("deleting an environment is permanent: it erases %s, its sealed values and its files. "+
-					"To delete it, run: %s", wanted, commandFor("kantel env delete", []string{wanted}, "--yes")))
+			wanted := c.Arg(0)
+			refusal := cli.Usage(fmt.Sprintf("deleting an environment is permanent: it erases %s, its sealed values and its files. "+
+				"To delete it, run: %s", wanted, commandFor("kantel env delete", []string{wanted}, "--yes")))
+			if err := refusedUnasked(c, refusal); err != nil {
+				return err
 			}
 			client, err := Client(c)
 			if err != nil {
 				return err
 			}
-			id, err := environmentIDOf(c, client, c.Arg(0))
+			id, err := environmentIDOf(c, client, wanted)
 			if err != nil {
+				return err
+			}
+			if err := confirm(c, "Delete "+idAndName(id, wanted)+" for good, with its sealed values and files?", refusal); err != nil {
 				return err
 			}
 			if err := client.DeleteEnvironment(c.Ctx, id); err != nil {
 				return err
 			}
-			c.Emit(nil, map[string]string{"deleted": id}, func() string { return "Deleted " + idAndName(id, c.Arg(0)) + "." })
+			c.Emit(nil, map[string]string{"deleted": id}, func() string { return "Deleted " + idAndName(id, wanted) + "." })
 			return nil
 		},
 	}
@@ -418,13 +423,14 @@ func envGrantRmCommand() *cli.Command {
 
 func egressCommand() *cli.Command {
 	return &cli.Command{
-		Name: "egress", Summary: "A sandbox's outbound requests: allowed or refused, and which protected variables were swapped in",
+		Name: "egress", Summary: "A sandbox's outbound requests, refused ones too",
 		Args: []cli.Arg{{Name: "sandbox"}},
 		Flags: []cli.Flag{
 			{Name: "denied", Type: cli.Bool, Description: "Only the refused requests, of all Kantel keeps"},
 			{Name: "limit", Type: cli.String, Value: "<n>", Description: "At most this many, newest first (default 100, or with --denied all; Kantel keeps 1000)"},
 		},
-		Details: "CODE/RULE is the X-Kantel-Proxy-Error code the sandbox saw, and the grant or setting that decided.\n" +
+		Details: "It says whether each was allowed, and which protected variables were swapped in. CODE/RULE is the\n" +
+			"X-Kantel-Proxy-Error code the sandbox saw, and the grant or setting that decided.\n" +
 			"Paths are kept without their query. An HTTPS tunnel the proxy doesn't open shows as one CONNECT, with no\n" +
 			"status: an HTTP error inside it (a 503, say) is the site's. The proxy's own failures show as upstream-failed.\n" +
 			"kantel egress policy shows what the account's sandboxes may reach.",
@@ -479,7 +485,7 @@ func grantCommand() *cli.Command {
 		Name: "grant", Summary: "Allow or refuse one sandbox's requests to a domain, by method and path",
 		Args:  []cli.Arg{{Name: "sandbox"}, {Name: "allow|deny"}, {Name: "domain"}},
 		Flags: grantFlags,
-		Details: grantDetails + "\n  kantel grant sbx_123 deny api.github.com --method DELETE --path '/repos/**'\n" +
+		Details: grantDetails + "\n  kantel grant web deny api.github.com --method DELETE --path '/repos/**'\n" +
 			"A running sandbox has it once this answers, or is said to get it shortly where its host is slow or away.\n" +
 			"kantel egress <sandbox> shows its grants.",
 		Run: func(c *cli.Context) error {

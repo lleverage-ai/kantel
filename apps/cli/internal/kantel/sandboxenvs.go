@@ -117,8 +117,8 @@ func envAttachCommand() *cli.Command {
 			"has at most 10. An API key needs the exec scope.\n\n" +
 			sandboxEnvironmentsDetails,
 		Examples: []cli.Example{
-			{What: "Add npm last, so it wins over the others", Line: "kantel env attach sbx_4kq9x2mt npm"},
-			{What: "Add backend first, so the others win over it", Line: "kantel env attach sbx_4kq9x2mt backend --position 0"},
+			{What: "Add npm last, so it wins over the others", Line: "kantel env attach web npm"},
+			{What: "Add backend first, so the others win over it", Line: "kantel env attach web backend --position 0"},
 		},
 		Run: func(c *cli.Context) error {
 			position, err := Whole(c, "position", 0)
@@ -156,7 +156,7 @@ func envDetachCommand() *cli.Command {
 		Details: "Its variables are worked out again without it. Its protected variables stop resolving and its grants go\n" +
 			"once this answers, or shortly after, as it says, where the sandbox's host is slow or away. The secret\n" +
 			"files it wrote and the repos it cloned stay in the sandbox. An API key needs the exec scope.",
-		Examples: []cli.Example{{What: "Take npm off a sandbox", Line: "kantel env detach sbx_4kq9x2mt npm"}},
+		Examples: []cli.Example{{What: "Take npm off a sandbox", Line: "kantel env detach web npm"}},
 		Run: func(c *cli.Context) error {
 			client, err := Client(c)
 			if err != nil {

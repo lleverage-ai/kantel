@@ -381,6 +381,33 @@ func TestCommandHelpOpensWithExamplesAndFlags(t *testing.T) {
 	}
 }
 
+// Help fits the terminal it is read in, and what is used every day takes a line each at 80 columns.
+func TestHelpFitsTheTerminal(t *testing.T) {
+	p := Program()
+	pages := [][]string{{"help"}, {"help", "--all"}}
+	for _, g := range p.Groups {
+		pages = append(pages, []string{"help", g.Name})
+	}
+	for _, columns := range []int{80, 120} {
+		for _, argv := range pages {
+			for _, line := range strings.Split(run(t, argv, opts{tty: true, columns: columns}).Stdout, "\n") {
+				if cli.Width(line) > columns {
+					t.Errorf("%v at %d columns: a line of %d: %q", argv, columns, cli.Width(line), line)
+				}
+			}
+		}
+		help := cli.Plain(run(t, []string{"help"}, opts{tty: true, columns: columns}).Stdout)
+		_, everyday, _ := strings.Cut(help, "Everyday commands:\n")
+		everyday, _, _ = strings.Cut(everyday, "\n\n")
+		eq(t, "a line for each everyday command", len(strings.Split(everyday, "\n")), len(p.Everyday))
+	}
+	flags := cli.Plain(run(t, []string{"help", "delete"}, opts{tty: true, columns: 80}).Stdout)
+	contains(t, "a flag's second line, under its first", flags, "\n             terminal, and refused anywhere else")
+	// A script or an agent gets each command whole on a line.
+	contains(t, "not a terminal", run(t, []string{"help"}, opts{}).Stdout,
+		"  env                            Environments: variables, secrets, files, repos and grants for new sandboxes\n")
+}
+
 // The help opens with what people use every day and the groups; --all has every command.
 func TestHelpOpensShort(t *testing.T) {
 	short := run(t, nil, opts{}).Stdout

@@ -132,6 +132,8 @@ type opts struct {
 	tty            bool
 	// stdinTTY is stdin a terminal, as when a person types the command and pipes nothing in.
 	stdinTTY bool
+	// columns is how wide the terminal is.
+	columns int
 	// configDir is the config directory; default a temporary one.
 	configDir string
 	// home and cwd are the home and working directories; default the config directory.
@@ -179,7 +181,7 @@ func run(t *testing.T, argv []string, o opts) result {
 	var sleptMu sync.Mutex
 	code := cli.Run(Program(), argv, &cli.IO{
 		Stdout: out, Stderr: errs, Stdin: in,
-		StdoutTTY: o.tty, StderrTTY: o.tty, StdinTTY: o.stdinTTY, Env: env, Home: home, ConfigDir: dir, Cwd: cwd,
+		StdoutTTY: o.tty, StderrTTY: o.tty, StdinTTY: o.stdinTTY, Columns: o.columns, Env: env, Home: home, ConfigDir: dir, Cwd: cwd,
 		HTTP: f.server.Client(), Now: time.Now,
 		Sleep: func(_ context.Context, d time.Duration) error {
 			sleptMu.Lock()

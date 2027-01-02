@@ -52,7 +52,7 @@ With --json a failure is the last line on stderr, as JSON: {"error": {"code", "m
 
 ### kantel login
 
-Sign in in the browser, or with a token or API key, and save it for the commands after.
+Sign in in the browser, or with a token.
 
 ```sh
 kantel login [flags]
@@ -246,7 +246,7 @@ Also: `kantel sandbox rename`.
 
 ```sh
 # Call it lab, which then names it in any command
-kantel rename sbx_4kq9x2mt lab
+kantel rename web lab
 ```
 
 ### kantel start
@@ -279,21 +279,23 @@ All four keep its ID and its files.
 
 ```sh
 # Boot a stopped sandbox
-kantel start sbx_4kq9x2mt
+kantel start web
 
 # Boot a paused one afresh, letting go of the memory it was paused with
-kantel start sbx_4kq9x2mt --drop-memory
+kantel start web --drop-memory
 ```
 
 ### kantel stop
 
-Stop sandboxes, keeping their disks; they then cost nothing to run.
+Stop sandboxes, keeping their disks.
 
 ```sh
 kantel stop <sandbox…> [flags]
 ```
 
 Also: `kantel sandbox stop`.
+
+A stopped sandbox costs nothing to run; kantel resume gets it running again.
 
 | Flag | What it does |
 | --- | --- |
@@ -303,18 +305,18 @@ Also: `kantel sandbox stop`.
 
 ```sh
 # Stop it, keeping its disk
-kantel stop sbx_4kq9x2mt
+kantel stop web
 
 # Stop several
 kantel stop web api worker
 
 # Pause a microVM, keeping its memory too
-kantel stop sbx_4kq9x2mt --pause
+kantel stop web --pause
 ```
 
 ### kantel resume
 
-Carry on a paused or stopped sandbox, or try one in error again.
+Carry on a paused or stopped sandbox.
 
 ```sh
 kantel resume <sandbox…> [flags]
@@ -341,7 +343,7 @@ All four keep its ID and its files.
 
 ### kantel recover
 
-Restart a sandbox that isn't answering or that resume couldn't start: its files stay, its memory goes.
+Restart a sandbox that isn't answering.
 
 ```sh
 kantel recover <sandbox…> [flags]
@@ -367,7 +369,7 @@ All four keep its ID and its files.
 
 ```sh
 # Restart one that stopped answering (one in error: try kantel resume first, which keeps its memory)
-kantel recover sbx_4kq9x2mt
+kantel recover web
 ```
 
 ### kantel restart
@@ -398,16 +400,16 @@ All four keep its ID and its files.
 
 | Flag | What it does |
 | --- | --- |
-| `--latest` | On the latest base image, with its security fixes (needs --yes) |
-| `-y, --yes` | Yes, move it to the latest base image: its programs end and its memory is lost |
+| `--latest` | On the latest base image, with its security fixes: asks first, or needs --yes |
+| `-y, --yes` | Yes, move it to the latest base image: its programs end and its memory is lost. Without it you're asked at a terminal, and refused anywhere else |
 | `--no-wait` | Answer at once rather than once it runs |
 
 ```sh
 # Restart a sandbox
-kantel restart sbx_4kq9x2mt
+kantel restart web
 
 # Move a sandbox to the latest base image
-kantel restart sbx_4kq9x2mt --latest --yes
+kantel restart web --latest --yes
 ```
 
 ### kantel upgrade
@@ -436,13 +438,13 @@ Upgrade when a command says it needs a microVM, or before work an isolate can't 
 
 ```sh
 # Make an isolate a microVM of the default size
-kantel upgrade sbx_4kq9x2mt
+kantel upgrade web
 
 # A bigger one
-kantel upgrade sbx_4kq9x2mt --vcpus 8 --memory 16
+kantel upgrade web --vcpus 8 --memory 16
 
 # One from a saved snapshot with the project in it
-kantel upgrade sbx_4kq9x2mt --from monorepo-ci
+kantel upgrade web --from monorepo-ci
 ```
 
 ### kantel move
@@ -469,16 +471,16 @@ A running or paused one keeps its memory where both hosts' CPU and runtime match
 
 ```sh
 # Move a sandbox to whichever host the scheduler picks, with its memory where it can
-kantel move sbx_4kq9x2mt
+kantel move web
 
 # See where it may go, and whether each keeps its memory
-kantel move sbx_4kq9x2mt --dry-run
+kantel move web --dry-run
 
 # To a host of your choosing
-kantel move sbx_4kq9x2mt --to box-b
+kantel move web --to box-b
 
 # Move a running sandbox, restarting it on the new host
-kantel move sbx_4kq9x2mt --drop-memory
+kantel move web --drop-memory
 ```
 
 ### kantel fork
@@ -500,12 +502,12 @@ Also: `kantel sandbox fork`.
 
 ```sh
 # Three copies of a sandbox as it is now
-kantel fork sbx_4kq9x2mt --count 3
+kantel fork web --count 3
 ```
 
 ### kantel delete
 
-Delete sandboxes for good (needs --yes).
+Delete sandboxes for good.
 
 ```sh
 kantel delete <sandbox…> [flags]
@@ -517,19 +519,19 @@ It erases the sandbox and its automatic snapshots; saved snapshots of it stay.
 
 | Flag | What it does |
 | --- | --- |
-| `-y, --yes` | Yes, delete it: this can't be undone |
+| `-y, --yes` | Yes, delete it: this can't be undone. Without it you're asked at a terminal, and refused anywhere else |
 
 ```sh
 # Delete a sandbox for good
-kantel delete sbx_4kq9x2mt --yes
+kantel delete web
 
-# Delete several
+# Delete several, without being asked
 kantel delete web api worker --yes
 ```
 
 ### kantel extend
 
-Move a sandbox's auto-stop to this long from now, or turn it off; or change its idle stop.
+Change when a sandbox stops by itself.
 
 ```sh
 kantel extend <sandbox> [time|never] [flags]
@@ -545,10 +547,10 @@ A time is in minutes, or as 30m, 2h or 1d: kantel extend &lt;sandbox&gt; 2h move
 
 ```sh
 # Stop two hours from now
-kantel extend sbx_4kq9x2mt 2h
+kantel extend web 2h
 
 # Run until it is stopped, or has gone 30 minutes unused
-kantel extend sbx_4kq9x2mt never --idle-stop 30m
+kantel extend web never --idle-stop 30m
 ```
 
 ### kantel usage
@@ -567,7 +569,7 @@ The peaks are its highest single readings since it was made, kept after the read
 
 ### kantel exec
 
-Run a command in a sandbox, with its output and exit code.
+Run a command, with its output and exit code.
 
 ```sh
 kantel exec <sandbox> [flags] -- <command…>
@@ -588,16 +590,16 @@ One word is a shell command line: kantel exec &lt;sandbox&gt; 'make &amp;&amp; m
 
 ```sh
 # Run a shell command line
-kantel exec sbx_4kq9x2mt 'cd my-app && npm test'
+kantel exec web 'cd my-app && npm test'
 
 # A command with flags of its own, after --
-kantel exec sbx_4kq9x2mt --cwd my-app -- npm run lint -- --fix
+kantel exec web --cwd my-app -- npm run lint -- --fix
 
 # A dev server, left running; attach follows it
-kantel exec sbx_4kq9x2mt -d -- npm run dev
+kantel exec web -d -- npm run dev
 
 # Tests that may hang, killed after five minutes
-kantel exec sbx_4kq9x2mt --timeout 5m -- npm test
+kantel exec web --timeout 5m -- npm test
 ```
 
 ### kantel attach
@@ -619,13 +621,13 @@ Ctrl-C stops following; the command carries on. Its output from the start, or it
 
 ### kantel logs
 
-A command's output, the newest one's by default, following it while it runs.
+A command's output, by default the newest one.
 
 ```sh
 kantel logs <sandbox> [command] [flags]
 ```
 
-kantel ps lists a sandbox's commands. As kantel attach does, it prints the output from the start and exits with the command's code, or 125 for a failure of kantel's own; Ctrl-C stops following, and the command carries on.
+kantel ps lists a sandbox's commands. As kantel attach does, it prints the output from the start, follows it while the command runs and exits with its code, or 125 for a failure of kantel's own; Ctrl-C stops following, and the command carries on.
 
 --no-follow exits with the code of a command that has ended, and 0 for one still running, which it says on stderr. For a script, --no-follow --json has its state and exitCode.
 
@@ -636,13 +638,13 @@ kantel ps lists a sandbox's commands. As kantel attach does, it prints the outpu
 
 ```sh
 # What the newest command has written, and what it writes next
-kantel logs sbx_4kq9x2mt
+kantel logs web
 
 # Its last 50 lines, without waiting for more
-kantel logs sbx_4kq9x2mt --tail 50 --no-follow
+kantel logs web --tail 50 --no-follow
 
 # An earlier one's
-kantel logs sbx_4kq9x2mt cmd_9a8b7c
+kantel logs web cmd_9a8b7c
 ```
 
 ### kantel ps
@@ -707,10 +709,10 @@ The local path defaults to the file's name here; - writes it to stdout.
 
 ```sh
 # Print a file
-kantel files get sbx_4kq9x2mt /home/user/app/out.log -
+kantel files get web /home/user/app/out.log -
 
 # Copy one here
-kantel files get sbx_4kq9x2mt /home/user/app/report.json
+kantel files get web /home/user/app/report.json
 ```
 
 ### kantel files rm
@@ -727,16 +729,16 @@ kantel files rm <sandbox> <path> [flags]
 
 ### kantel scp
 
-Copy files to or from a sandbox: &lt;sandbox&gt;:&lt;path&gt; names a path in it.
+Copy files to or from &lt;sandbox&gt;:&lt;path&gt;.
 
 ```sh
 kantel scp <from> <to> [flags]
 ```
 
 ```sh
-kantel scp ./report.txt sbx_123:/home/user/      upload a file into a directory
-kantel scp sbx_123:out.zip .                      download one (relative paths are under a microVM's /home/user, an isolate's /workspace)
-kantel scp -r ./site sbx_123:/srv/site            upload a directory
+kantel scp ./report.txt web:/home/user/      upload a file into a directory
+kantel scp web:out.zip .                      download one (relative paths are under a microVM's /home/user, an isolate's /workspace)
+kantel scp -r ./site web:/srv/site            upload a directory
 ```
 
 It goes through Kantel's files API, so it works on isolates too, and copies files of any size. A directory goes to a microVM as one gzipped tar, and the small files of one come back as one; to and from an isolate it goes file by file. Links in a directory aren't copied.
@@ -747,15 +749,15 @@ It goes through Kantel's files API, so it works on isolates too, and copies file
 
 ```sh
 # A file into a sandbox
-kantel scp ./data.csv sbx_4kq9x2mt:/home/user/
+kantel scp ./data.csv web:/home/user/
 
 # A directory out of one
-kantel scp -r sbx_4kq9x2mt:/home/user/app/dist ./dist
+kantel scp -r web:/home/user/app/dist ./dist
 ```
 
 ### kantel push
 
-Copy a local directory into a sandbox (in git, the files git would commit).
+Copy a local directory into a sandbox.
 
 ```sh
 kantel push <sandbox> [dir] [flags]
@@ -771,15 +773,15 @@ In a git repository it sends the files git tracks and the new ones .gitignore do
 
 ```sh
 # This repository's files (what git would commit), to /home/user/<its name>
-kantel push sbx_4kq9x2mt .
+kantel push web .
 
 # Somewhere else in the sandbox
-kantel push sbx_4kq9x2mt ./web --to /srv/web
+kantel push web ./site --to /srv/site
 ```
 
 ### kantel sync
 
-Bring a git checkout in a microVM to this working tree, sending only a patch.
+Bring a microVM's git checkout to match yours.
 
 ```sh
 kantel sync <sandbox> [dir] [flags]
@@ -796,14 +798,14 @@ For a sandbox that already has a clone of this repository, such as one made from
 
 ```sh
 # Bring the sandbox's clone to this working tree, sending only a patch
-kantel sync sbx_4kq9x2mt
+kantel sync web
 ```
 
 ## Ports, SSH, desktop and browser
 
 ### kantel port expose
 
-Give a port in a sandbox an HTTPS URL, and print it.
+Give a port an HTTPS URL, and print it.
 
 ```sh
 kantel port expose <sandbox> <port> [flags]
@@ -819,10 +821,10 @@ The URL carries a token unless --public: anyone holding the whole URL can open i
 
 ```sh
 # A private HTTPS URL for port 3000 (it carries a token)
-kantel port expose sbx_4kq9x2mt 3000
+kantel port expose web 3000
 
 # One anyone may open
-kantel port expose sbx_4kq9x2mt 8080 --public
+kantel port expose web 8080 --public
 ```
 
 ### kantel port list
@@ -843,7 +845,7 @@ kantel port hide <sandbox> <port> [flags]
 
 ### kantel ssh
 
-A shell in a sandbox: SSH into a microVM, a pseudo-shell in an isolate; or run one command.
+A shell in a sandbox, or one command run there.
 
 ```sh
 kantel ssh <sandbox> [-- <command…>] [flags]
@@ -859,27 +861,27 @@ Connects in this terminal, through the control plane's relay when the sandbox is
 
 ```sh
 # A shell
-kantel ssh sbx_4kq9x2mt
+kantel ssh web
 
 # One command
-kantel ssh sbx_4kq9x2mt -- docker ps
+kantel ssh web -- docker ps
 
 # The ssh command, for an editor's remote setup
-kantel ssh sbx_4kq9x2mt --print
+kantel ssh web --print
 
 # Lines piped to an isolate's pseudo-shell
-printf 'cd app\nnode test.js\n' | kantel ssh sbx_4kq9x2mt
+printf 'cd app\nnode test.js\n' | kantel ssh web
 ```
 
 ### kantel desktop
 
-Open a microVM's desktop in your browser, and print its URL.
+Open a microVM's desktop in your browser.
 
 ```sh
 kantel desktop <sandbox> [flags]
 ```
 
-The URL carries a short-lived token: treat it as a secret.
+It prints the desktop's URL too, which carries a short-lived token: treat it as a secret.
 
 | Flag | What it does |
 | --- | --- |
@@ -964,10 +966,10 @@ kantel snapshot save <sandbox> <name> [flags]
 
 ```sh
 # Keep a sandbox's disk under a name, to start others from
-kantel snapshot save sbx_4kq9x2mt monorepo-ci --label git.base=$(git rev-parse HEAD)
+kantel snapshot save web monorepo-ci --label git.base=$(git rev-parse HEAD)
 
 # Replace it after installing more
-kantel snapshot save sbx_4kq9x2mt monorepo-ci --replace
+kantel snapshot save web monorepo-ci --replace
 ```
 
 ### kantel snapshot files
@@ -984,7 +986,7 @@ kantel snapshot files <snapshotId> [path] [flags]
 
 ### kantel snapshot rm
 
-Delete a snapshot for good (needs --yes).
+Delete a snapshot for good.
 
 ```sh
 kantel snapshot rm <snapshot> [flags]
@@ -994,7 +996,7 @@ Give a snapshot's ID, or a saved snapshot's name.
 
 | Flag | What it does |
 | --- | --- |
-| `-y, --yes` | Yes, delete it: this can't be undone |
+| `-y, --yes` | Yes, delete it: this can't be undone. Without it you're asked at a terminal, and refused anywhere else |
 
 ## Templates (experimental)
 
@@ -1027,7 +1029,7 @@ A sandbox's environments are in order: where two set the same variable, secret f
 kantel env list
 
 # A sandbox's, in order
-kantel env list sbx_4kq9x2mt
+kantel env list web
 ```
 
 ### kantel env create
@@ -1054,7 +1056,7 @@ kantel env show <env> [flags]
 
 ### kantel env delete
 
-Delete an environment for good, with its sealed values and files (needs --yes).
+Delete an environment for good, with its sealed values and files.
 
 ```sh
 kantel env delete <env> [flags]
@@ -1062,7 +1064,7 @@ kantel env delete <env> [flags]
 
 | Flag | What it does |
 | --- | --- |
-| `-y, --yes` | Yes, delete it: this can't be undone |
+| `-y, --yes` | Yes, delete it: this can't be undone. Without it you're asked at a terminal, and refused anywhere else |
 
 ### kantel env attach
 
@@ -1082,10 +1084,10 @@ A sandbox's environments are in order: where two set the same variable, secret f
 
 ```sh
 # Add npm last, so it wins over the others
-kantel env attach sbx_4kq9x2mt npm
+kantel env attach web npm
 
 # Add backend first, so the others win over it
-kantel env attach sbx_4kq9x2mt backend --position 0
+kantel env attach web backend --position 0
 ```
 
 ### kantel env detach
@@ -1100,7 +1102,7 @@ Its variables are worked out again without it. Its protected variables stop reso
 
 ```sh
 # Take npm off a sandbox
-kantel env detach sbx_4kq9x2mt npm
+kantel env detach web npm
 ```
 
 ### kantel env set
@@ -1261,13 +1263,13 @@ kantel env grant rm <env> <grant-id> [flags]
 
 ### kantel egress
 
-A sandbox's outbound requests: allowed or refused, and which protected variables were swapped in.
+A sandbox's outbound requests, refused ones too.
 
 ```sh
 kantel egress <sandbox> [flags]
 ```
 
-CODE/RULE is the X-Kantel-Proxy-Error code the sandbox saw, and the grant or setting that decided. Paths are kept without their query. An HTTPS tunnel the proxy doesn't open shows as one CONNECT, with no status: an HTTP error inside it (a 503, say) is the site's. The proxy's own failures show as upstream-failed. kantel egress policy shows what the account's sandboxes may reach.
+It says whether each was allowed, and which protected variables were swapped in. CODE/RULE is the X-Kantel-Proxy-Error code the sandbox saw, and the grant or setting that decided. Paths are kept without their query. An HTTPS tunnel the proxy doesn't open shows as one CONNECT, with no status: an HTTP error inside it (a 503, say) is the site's. The proxy's own failures show as upstream-failed. kantel egress policy shows what the account's sandboxes may reach.
 
 | Flag | What it does |
 | --- | --- |
@@ -1282,7 +1284,7 @@ What every sandbox in the account may reach, and the domains it allows and denie
 kantel egress policy [flags]
 ```
 
-It is the console's Egress page: anything, only the allowed domains, or nothing. Deny wins. An environment's and a sandbox's own grants apply on top (kantel env show &lt;env&gt;, kantel egress &lt;sandbox&gt;). Choose between the three, or send requests on through a proxy of your own, on that page.
+It is the console's Egress page: anything, only the allowed domains, or nothing. Deny wins. An environment's and a sandbox's own grants apply on top (kantel env show &lt;env&gt;, kantel egress &lt;sandbox&gt;). Choose between the three, or send requests on through a proxy of your own, on that page: it prints the address.
 
 ```sh
 # What sandboxes may reach
@@ -1341,7 +1343,7 @@ kantel grant <sandbox> <allow|deny> <domain> [flags]
 Grants apply on top of the account's policy (kantel egress policy): the environment's, then the sandbox's own, and deny wins. A grant with --method or --path has the egress proxy open that domain's HTTPS to read each request. Quote a pattern so your shell leaves its * alone:
 
 ```sh
-kantel grant sbx_123 deny api.github.com --method DELETE --path '/repos/**'
+kantel grant web deny api.github.com --method DELETE --path '/repos/**'
 ```
 
 A running sandbox has it once this answers, or is said to get it shortly where its host is slow or away. kantel egress &lt;sandbox&gt; shows its grants.
@@ -1531,7 +1533,7 @@ kantel org usage [flags]
 
 ### kantel org leave
 
-Leave the organisation (needs --yes).
+Leave the organisation.
 
 ```sh
 kantel org leave [flags]
@@ -1541,11 +1543,11 @@ Your private sandboxes there stay, stopped, for its admins. You need an invite t
 
 | Flag | What it does |
 | --- | --- |
-| `-y, --yes` | Yes, leave it |
+| `-y, --yes` | Yes, leave it. Without it you're asked at a terminal, and refused anywhere else |
 
 ### kantel org delete
 
-Delete the organisation for good (needs --yes; owners only).
+Delete the organisation for good (owners only).
 
 ```sh
 kantel org delete [flags]
@@ -1555,7 +1557,7 @@ It is refused while it has sandboxes or saved snapshots. Its members, invites, A
 
 | Flag | What it does |
 | --- | --- |
-| `-y, --yes` | Yes, delete it: this can't be undone |
+| `-y, --yes` | Yes, delete it: this can't be undone. Without it you're asked at a terminal, and refused anywhere else |
 
 ### kantel member list
 
@@ -1785,7 +1787,7 @@ Drain it first (kantel hosts drain &lt;host&gt;) and let its sandboxes go; it st
 
 ### kantel hosts rm
 
-Remove one of your hosts: revoke its credential and close its connection (needs --yes).
+Remove one of your hosts: revoke its credential and close its connection.
 
 ```sh
 kantel hosts rm <host> [flags]
@@ -1795,7 +1797,7 @@ Its sandboxes keep their disks on the machine but can't be reached. To take kant
 
 | Flag | What it does |
 | --- | --- |
-| `-y, --yes` | Yes, remove it: it can't join again |
+| `-y, --yes` | Yes, remove it: it can't join again. Without it you're asked at a terminal, and refused anywhere else |
 
 ### kantel pools list
 
@@ -1985,7 +1987,7 @@ fish: kantel completion fish > ~/.config/fish/completions/kantel.fish
 
 ### kantel update
 
-Update kantel to the latest release, or to --version.
+Update kantel to the latest release.
 
 ```sh
 kantel update [flags]

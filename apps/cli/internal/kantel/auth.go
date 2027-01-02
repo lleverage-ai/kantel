@@ -304,7 +304,7 @@ func signingIn() cli.Section {
 	return cli.Section{Title: "Signing in", Commands: []*cli.Command{
 		{
 			Name:    "login",
-			Summary: "Sign in in the browser, or with a token or API key, and save it for the commands after",
+			Summary: "Sign in in the browser, or with a token",
 			Flags: []cli.Flag{
 				{Name: "key-stdin", Type: cli.Bool, Description: "Read a personal access token or API key from stdin rather than signing in in the browser"},
 				{Name: "account-key", Type: cli.Bool, Description: "Ask for an API key in one account (picked in the browser) rather than a personal token"},

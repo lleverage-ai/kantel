@@ -37,18 +37,18 @@ func logPath(c *cli.Context) func(string) {
 func scpCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "scp",
-		Summary: "Copy files to or from a sandbox: <sandbox>:<path> names a path in it",
+		Summary: "Copy files to or from <sandbox>:<path>",
 		Args:    []cli.Arg{{Name: "from"}, {Name: "to"}},
 		Flags:   []cli.Flag{{Name: "recursive", Type: cli.Bool, Short: "r", Description: "Copy a directory and everything in it"}},
-		Details: "  kantel scp ./report.txt sbx_123:/home/user/      upload a file into a directory\n" +
-			"  kantel scp sbx_123:out.zip .                      download one (relative paths are under a microVM's /home/user, an isolate's /workspace)\n" +
-			"  kantel scp -r ./site sbx_123:/srv/site            upload a directory\n" +
+		Details: "  kantel scp ./report.txt web:/home/user/      upload a file into a directory\n" +
+			"  kantel scp web:out.zip .                      download one (relative paths are under a microVM's /home/user, an isolate's /workspace)\n" +
+			"  kantel scp -r ./site web:/srv/site            upload a directory\n" +
 			"It goes through Kantel's files API, so it works on isolates too, and copies files of any size. A directory\n" +
 			"goes to a microVM as one gzipped tar, and the small files of one come back as one; to and from an isolate it\n" +
 			"goes file by file. Links in a directory aren't copied.",
 		Examples: []cli.Example{
-			{What: "A file into a sandbox", Line: "kantel scp ./data.csv sbx_4kq9x2mt:/home/user/"},
-			{What: "A directory out of one", Line: "kantel scp -r sbx_4kq9x2mt:/home/user/app/dist ./dist"},
+			{What: "A file into a sandbox", Line: "kantel scp ./data.csv web:/home/user/"},
+			{What: "A directory out of one", Line: "kantel scp -r web:/home/user/app/dist ./dist"},
 		},
 		Run: interruptible(runScp),
 	}
@@ -59,7 +59,7 @@ func runScp(c *cli.Context) error {
 	source, fromSandbox := parseRemote(from)
 	target, toSandbox := parseRemote(to)
 	if fromSandbox == toSandbox {
-		return cli.Usage("name the sandbox on one side, and only one: kantel scp ./file sbx_123:/home/user/")
+		return cli.Usage("name the sandbox on one side, and only one: kantel scp ./file <sandbox>:/home/user/")
 	}
 	for _, spec := range []*remoteSpec{&source, &target} {
 		if spec.SandboxID == "" {
@@ -178,7 +178,7 @@ var (
 func pushCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "push",
-		Summary: "Copy a local directory into a sandbox (in git, the files git would commit)",
+		Summary: "Copy a local directory into a sandbox",
 		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "dir", Optional: true}},
 		Flags: []cli.Flag{
 			{Name: "to", Type: cli.String, Value: "<path>", Description: "Where in the sandbox (default <dir name>, under a microVM's /home/user or an isolate's /workspace)"},
@@ -195,8 +195,8 @@ func pushCommand() *cli.Command {
 			"It refuses your home directory, or a directory holding it or Kantel's config, without --allow-home,\n" +
 			"and a directory inside one it leaves out, such as ~/.ssh, without --no-default-excludes.",
 		Examples: []cli.Example{
-			{What: "This repository's files (what git would commit), to /home/user/<its name>", Line: "kantel push sbx_4kq9x2mt ."},
-			{What: "Somewhere else in the sandbox", Line: "kantel push sbx_4kq9x2mt ./web --to /srv/web"},
+			{What: "This repository's files (what git would commit), to /home/user/<its name>", Line: "kantel push web ."},
+			{What: "Somewhere else in the sandbox", Line: "kantel push web ./site --to /srv/site"},
 		},
 		Run: interruptible(runPush),
 	}
@@ -260,7 +260,7 @@ func runPush(c *cli.Context) error {
 func syncCommand() *cli.Command {
 	return &cli.Command{
 		Name:    "sync",
-		Summary: "Bring a git checkout in a microVM to this working tree, sending only a patch",
+		Summary: "Bring a microVM's git checkout to match yours",
 		Args:    []cli.Arg{{Name: "sandbox"}, {Name: "dir", Optional: true}},
 		Flags: []cli.Flag{
 			// The one way sync works, which once had to be asked for.
@@ -285,7 +285,7 @@ func syncCommand() *cli.Command {
 			"Kantel's config. The whole repository goes, whichever of its directories you name. Submodules' and Git\n" +
 			"LFS files' contents don't.",
 		Examples: []cli.Example{
-			{What: "Bring the sandbox's clone to this working tree, sending only a patch", Line: "kantel sync sbx_4kq9x2mt"},
+			{What: "Bring the sandbox's clone to this working tree, sending only a patch", Line: "kantel sync web"},
 		},
 		Run: runSync,
 	}

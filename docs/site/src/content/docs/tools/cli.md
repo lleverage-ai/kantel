@@ -187,9 +187,9 @@ Wherever a command takes a `<sandbox>`, give its ID or its name. An ID always wi
 
 `kantel restart <sandbox>` stops a sandbox and starts it again: its files and [exposed ports](/sandboxes/public-ports/) stay, its running programs end. A paused one is refused, since a restart would lose its memory.
 
-A restart keeps the base image the sandbox has, as a running sandbox's is never changed under it. Where the deployment tracks base images (experimental), `kantel info` says when a sandbox's is outdated and whether security fixes wait, and `kantel restart <sandbox> --latest --yes` restarts it on the latest. Its disk and exposed ports are kept; its running programs end and its memory is lost, a paused one's too, so without `--yes` the command says so and does nothing.
+A restart keeps the base image the sandbox has, as a running sandbox's is never changed under it. Where the deployment tracks base images (experimental), `kantel info` says when a sandbox's is outdated and whether security fixes wait, and `kantel restart <sandbox> --latest --yes` restarts it on the latest. Its disk and exposed ports are kept; its running programs end and its memory is lost, a paused one's too, so it asks first, or without a terminal needs `--yes`.
 
-A command that erases something for good needs `--yes` (or `-y`): `delete`, `snapshot rm`, `env delete` and `org delete`, and so does `hosts rm`; `files rm` deletes a directory only with `-r`. Without it they change nothing, say what to run and exit `2`, at a terminal and in a script alike. `snapshot rm` and `env delete` didn't need it in earlier releases, so add it to scripts that use them; those releases refuse the flag as unknown.
+At a terminal, a command that can't be undone names what it is about and asks first, and anything but a yes changes nothing and exits `1`: `delete`, `snapshot rm`, `env delete`, `org delete`, `org leave`, `hosts rm` and `restart --latest`. `--yes` (or `-y`) skips the question. Where there is nobody to ask (a script, a pipe, CI, a coding agent or `--json`), they need it: without it they change nothing, say what to run and exit `2`. `files rm` deletes a directory only with `-r`. `snapshot rm` and `env delete` didn't need `--yes` in earlier releases, so add it to scripts that use them; those releases refuse the flag as unknown.
 
 ## Running commands
 

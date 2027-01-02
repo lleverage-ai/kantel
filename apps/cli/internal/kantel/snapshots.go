@@ -232,8 +232,8 @@ func snapshots() cli.Section {
 				"kantel new --from monorepo-checks --vcpus 8 --memory 16.",
 			Examples: []cli.Example{
 				{What: "Keep a sandbox's disk under a name, to start others from",
-					Line: "kantel snapshot save sbx_4kq9x2mt monorepo-ci --label git.base=$(git rev-parse HEAD)"},
-				{What: "Replace it after installing more", Line: "kantel snapshot save sbx_4kq9x2mt monorepo-ci --replace"},
+					Line: "kantel snapshot save web monorepo-ci --label git.base=$(git rev-parse HEAD)"},
+				{What: "Replace it after installing more", Line: "kantel snapshot save web monorepo-ci --replace"},
 			},
 			Run: func(c *cli.Context) error {
 				body := api.SaveSnapshotBody{
@@ -298,16 +298,20 @@ func snapshots() cli.Section {
 			},
 		},
 		{
-			Name: "snapshot rm", Summary: "Delete a snapshot for good (needs --yes)", Args: []cli.Arg{{Name: "snapshot"}},
-			Flags:   []cli.Flag{{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, delete it: this can't be undone"}},
+			Name: "snapshot rm", Summary: "Delete a snapshot for good", Args: []cli.Arg{{Name: "snapshot"}},
+			Flags:   []cli.Flag{yesFlag("delete it: this can't be undone")},
 			Details: "Give a snapshot's ID, or a saved snapshot's name.",
 			Run: func(c *cli.Context) error {
 				wanted := c.Arg(0)
-				if !c.Bool("yes") {
-					return cli.Usage(fmt.Sprintf("deleting a snapshot is permanent: it erases %s. To delete it, run: %s",
-						wanted, commandFor("kantel snapshot rm", []string{wanted}, "--yes")))
+				refusal := cli.Usage(fmt.Sprintf("deleting a snapshot is permanent: it erases %s. To delete it, run: %s",
+					wanted, commandFor("kantel snapshot rm", []string{wanted}, "--yes")))
+				if err := refusedUnasked(c, refusal); err != nil {
+					return err
 				}
 				return withSnapshot(c, wanted, func(client *api.Client, id string) error {
+					if err := confirm(c, "Delete "+idAndName(id, wanted)+" for good?", refusal); err != nil {
+						return err
+					}
 					if err := client.DeleteSnapshot(c.Ctx, id); err != nil {
 						return err
 					}

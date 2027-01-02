@@ -93,8 +93,8 @@ func restartCommand() *cli.Command {
 	return &cli.Command{
 		Name: "restart", Summary: "Stop sandboxes and start them again, on the base image they have or the latest", Args: SandboxArgs,
 		Flags: []cli.Flag{
-			{Name: "latest", Type: cli.Bool, Description: "On the latest base image, with its security fixes (needs --yes)"},
-			{Name: "yes", Type: cli.Bool, Short: "y", Description: "Yes, move it to the latest base image: its programs end and its memory is lost"},
+			{Name: "latest", Type: cli.Bool, Description: "On the latest base image, with its security fixes: asks first, or needs --yes"},
+			yesFlag("move it to the latest base image: its programs end and its memory is lost"),
 			noWaitFlag,
 		},
 		Details: "It stops a sandbox and boots it again on its disk: its files and exposed ports stay, and its running\n" +
@@ -106,17 +106,19 @@ func restartCommand() *cli.Command {
 			"one's too. It is refused, and the sandbox left as it was, where its host doesn't have the latest base image\n" +
 			"yet.\n\n" + whichToRun,
 		Examples: []cli.Example{
-			{What: "Restart a sandbox", Line: "kantel restart sbx_4kq9x2mt"},
-			{What: "Move a sandbox to the latest base image", Line: "kantel restart sbx_4kq9x2mt --latest --yes"},
+			{What: "Restart a sandbox", Line: "kantel restart web"},
+			{What: "Move a sandbox to the latest base image", Line: "kantel restart web --latest --yes"},
 		},
 		Run: func(c *cli.Context) error {
 			if !c.Bool("latest") {
 				return eachSandbox(c, "Restarting", stopThenStart)
 			}
-			if !c.Bool("yes") {
-				return cli.Usage("a restart on the latest base image ends a sandbox's running programs and loses " +
-					"its memory, a paused one's too; the files on its disk stay. To do it, run: " + commandFor("kantel restart", c.Typed, "--latest", "--yes") +
-					" (" + commandFor("kantel restart", c.Typed) + " keeps the base image it has)")
+			if err := confirmSandboxes(c, "Restart %s on the latest base image? Its running programs end and its memory is lost.",
+				"Restart these %d on the latest base image? Their running programs end and their memory is lost.",
+				cli.Usage("a restart on the latest base image ends a sandbox's running programs and loses "+
+					"its memory, a paused one's too; the files on its disk stay. To do it, run: "+commandFor("kantel restart", c.Typed, "--latest", "--yes")+
+					" ("+commandFor("kantel restart", c.Typed)+" keeps the base image it has)")); err != nil {
+				return err
 			}
 			return eachSandbox(c, "Restarting", func(c *cli.Context, client *api.Client, id string, raw *json.RawMessage) (*api.Sandbox, error) {
 				if c.Bool("no-wait") {

@@ -487,7 +487,7 @@ func forkCommand() *cli.Command {
 			{Name: "snapshot", Type: cli.String, Value: "<id>", Description: "Copy this snapshot of it; default its newest"},
 			noWaitFlag,
 		},
-		Examples: []cli.Example{{What: "Three copies of a sandbox as it is now", Line: "kantel fork sbx_4kq9x2mt --count 3"}},
+		Examples: []cli.Example{{What: "Three copies of a sandbox as it is now", Line: "kantel fork web --count 3"}},
 		Run: func(c *cli.Context) error {
 			count, err := Whole(c, "count", 1)
 			if err != nil {

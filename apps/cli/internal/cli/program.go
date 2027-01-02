@@ -114,6 +114,8 @@ type IO struct {
 	Stdin                io.Reader
 	StdoutTTY, StderrTTY bool
 	StdinTTY             bool
+	// Columns is how wide the terminal stdout is, for help to wrap to: 0 where it isn't one.
+	Columns              int
 	Env                  Env
 	Home, ConfigDir, Cwd string
 	HTTP                 *http.Client
@@ -422,7 +424,7 @@ func (p *Program) helpHint() string { return `"` + p.Name + ` help" lists the co
 
 func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 	if len(argv) == 0 || argv[0] == "--help" || argv[0] == "-h" {
-		c.Out(p.mainHelp(c.Style))
+		c.Out(p.mainHelp(c.Style, c.IO.Columns))
 		return ExitOK, nil
 	}
 	if argv[0] == "--version" || argv[0] == "-V" {
@@ -477,7 +479,7 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 		return 0, UsageHint(`there is no command "`+r.word+`".`+DidYouMean(near), p.helpHint())
 	case "group":
 		if r.unknown == "" {
-			c.Out(p.groupHelp(r.group, c.Style))
+			c.Out(p.groupHelp(r.group, c.Style, c.IO.Columns))
 			return ExitOK, nil
 		}
 		var near []string
@@ -486,7 +488,7 @@ func (p *Program) dispatch(c *Context, argv []string) (int, error) {
 		}
 		code := p.report(c, Usage(`there is no command "`+r.group+" "+r.unknown+`".`+DidYouMean(near)), "")
 		if !c.JSON {
-			fmt.Fprintln(c.IO.Stderr, "\n"+p.groupHelp(r.group, c.ErrStyle))
+			fmt.Fprintln(c.IO.Stderr, "\n"+p.groupHelp(r.group, c.ErrStyle, c.IO.Columns))
 		}
 		return code, nil
 	}
@@ -514,7 +516,7 @@ func (p *Program) execute(c *Context, cmd *Command, argv []string) (int, error) 
 		return 0, err
 	}
 	if parsed.Bool("help") {
-		c.Out(p.commandHelp(cmd, c.Style))
+		c.Out(p.commandHelp(cmd, c.Style, c.IO.Columns))
 		return ExitOK, nil
 	}
 	args := parsed.Args
@@ -588,7 +590,8 @@ func DefaultIO() *IO {
 	return &IO{
 		Stdout: os.Stdout, Stderr: os.Stderr, Stdin: os.Stdin,
 		StdoutTTY: isTerminal(os.Stdout), StderrTTY: isTerminal(os.Stderr), StdinTTY: isTerminal(os.Stdin),
-		Env: env, Home: home, ConfigDir: ConfigDir(env, home), Cwd: cwd,
+		Columns: columnsOf(os.Stdout),
+		Env:     env, Home: home, ConfigDir: ConfigDir(env, home), Cwd: cwd,
 		HTTP: api.DefaultHTTP, Now: time.Now, OpenURL: openInBrowser, Self: self,
 	}
 }
