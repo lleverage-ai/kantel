@@ -1,4 +1,4 @@
-// The OpenTelemetry page (compute console, experimental): where an account's sandbox metrics and lifecycle events are
+// The OpenTelemetry page (compute console): where an account's sandbox metrics and lifecycle events are
 // exported, over OTLP. An Enabled switch that applies at once; a destination preset that fills in an example endpoint
 // and the name of the header its key goes in; the endpoint, the protocol, the headers (a saved value never comes back:
 // it shows as Set, with Replace and Remove), what to send and extra resource attributes. Save sends only what changed;

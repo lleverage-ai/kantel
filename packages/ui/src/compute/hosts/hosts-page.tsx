@@ -1,5 +1,6 @@
-// The Hosts page (compute console, experimental): for a super-admin the deployment's hosts, in Admin, and for anyone
-// else, where the deployment allows it, the account's own (`owner`), in Settings, which run only its sandboxes. The
+// The Hosts page (compute console): for a super-admin the deployment's hosts, in Admin, and for anyone else the
+// account's own (`owner`), in Settings, which run only its sandboxes. Those are experimental: a deployment has them only
+// with `KANTEL_ACCOUNT_HOSTS=experimental`. The
 // machines that run sandboxes, each with its state, platform, live CPU and memory, disk in use, the sandboxes on it and
 // its host agent's version, flagged when it's out of date; opening a row shows its CPU, memory and disk as graphs over
 // the last 10 minutes. Where the source has pools, the hosts are grouped by the pool they are in, each pool with its
