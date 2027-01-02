@@ -6,7 +6,7 @@
 import type { computeSchema } from "@kantel/api";
 import { KantelApiError } from "@kantel/api/sdk";
 import type { SqlDriver, SqlValue } from "@kantel/sql";
-import { nodeSqliteDatabase, pgliteDatabase, type TestDatabaseKind } from "@kantel/sql/testing";
+import { nodeSqliteDatabase, pgliteDatabase, type TestDatabaseKind, testDatabaseKinds } from "@kantel/sql/testing";
 import { describe, expect, it } from "vitest";
 import { createSqlComputeStore, migrateComputeStore } from "../src/sql-store.ts";
 import {
@@ -986,10 +986,13 @@ for (const kind of [pgliteDatabase, nodeSqliteDatabase]) {
 			// The batch's second statement (the version's insert) fails, as a write dying part-way would.
 			const store = await sqlStore(kind, (driver) => ({
 				...driver,
-				batch: (statements) => {
-					if (!failNext) return driver.batch(statements);
+				batchQuery: (statements) => {
+					if (!failNext) return driver.batchQuery!(statements);
 					failNext = false;
-					return driver.batch([...statements.slice(0, 1), { sql: "SELECT no_such_column FROM compute_api_records" }]);
+					return driver.batchQuery!([
+						...statements.slice(0, 1),
+						{ sql: "SELECT no_such_column FROM compute_api_records" },
+					]);
 				},
 			}));
 			const { api, tom, releaseAll } = setup({ store });
@@ -1017,6 +1020,175 @@ for (const kind of [pgliteDatabase, nodeSqliteDatabase]) {
 			const current = await tom.getTemplate(template.id);
 			expect(current.spec).toEqual(versions[0]?.spec);
 			await releaseAll(api.service.idle);
+		});
+
+		it("confirms insert and versioned update via batchQuery RETURNING without a follow-up SELECT", async () => {
+			let queries = 0;
+			let batches = 0;
+			let batchQueries = 0;
+			const store = await sqlStore(kind, (driver) => ({
+				...driver,
+				query(sql, params) {
+					queries += 1;
+					return driver.query(sql, params);
+				},
+				batch(statements) {
+					batches += 1;
+					return driver.batch(statements);
+				},
+				...(driver.batchQuery === undefined
+					? {}
+					: {
+							batchQuery(statements) {
+								batchQueries += 1;
+								return driver.batchQuery!(statements);
+							},
+						}),
+			}));
+			await openAccounts(store, "acc_1");
+			const web = storedTemplate("tpl_a", "acc_1", "web");
+
+			queries = 0;
+			batches = 0;
+			batchQueries = 0;
+			expect(await store.templateWrites.insert(web, firstVersion(web))).toBe(true);
+			expect({ queries, batches, batchQueries }).toEqual({ queries: 0, batches: 0, batchQueries: 1 });
+
+			queries = 0;
+			batches = 0;
+			batchQueries = 0;
+			const spec = { ...web.spec, setup: "echo two" };
+			const updated = await store.templateWrites.update(web.id, (current) => ({
+				template: { ...current, version: 2, spec },
+				version: { ...firstVersion(current), id: `${web.id}@2`, version: 2, spec },
+			}));
+			expect(updated?.version).toBe(2);
+			// 1 SELECT_VERSIONED + 1 batchQuery (no trailing recordedBy SELECT).
+			expect({ queries, batches, batchQueries }).toEqual({ queries: 1, batches: 0, batchQueries: 1 });
+		});
+	});
+}
+
+for (const kind of testDatabaseKinds()) {
+	const timeout = kind.testTimeoutMs === undefined ? {} : { timeout: kind.testTimeoutMs };
+
+	describe(`templateWrites equivalence on ${kind.name}`, timeout, () => {
+		it("matches memoryTemplateWrites over random inserts, updates, conflicts and closed accounts", async () => {
+			const memory = await openAccounts(createMemoryStore(), "acc_1", "acc_2");
+			const sql = await openAccounts(await sqlStore(kind), "acc_1", "acc_2");
+			const closedAccount = {
+				id: "acc_closed",
+				name: "Closed",
+				kind: "personal" as const,
+				defaultVisibility: "organisation" as const,
+				createdAt: 1,
+				closedAt: 2,
+			};
+			await memory.accounts.put(closedAccount);
+			await sql.accounts.put(closedAccount);
+
+			let seed = 0x5eed1234;
+			const nextInt = (max: number): number => {
+				seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+				// Use high bits: the low bits of a power-of-2 LCG cycle with short period.
+				return (seed >>> 16) % max;
+			};
+
+			const ids = ["tpl_0", "tpl_1", "tpl_2", "tpl_3", "tpl_4"];
+			const names = ["alpha", "beta", "gamma", "delta"];
+			const accounts = ["acc_1", "acc_2", "acc_closed"];
+			const seen = {
+				inserted: 0,
+				dupInsert: 0,
+				metaUpdated: 0,
+				versionUpdated: 0,
+				uniqueViolations: 0,
+				closedRefusals: 0,
+			};
+
+			const outcomeOf = async <T>(work: () => Promise<T>): Promise<string> => {
+				try {
+					return JSON.stringify({ ok: await work() });
+				} catch (error) {
+					if (error instanceof UniqueViolation) return "UniqueViolation";
+					if (error instanceof Error && error.message.includes("being deleted")) return "AccountClosed";
+					return `Error:${error instanceof Error ? error.message : String(error)}`;
+				}
+			};
+
+			for (let step = 0; step < 80; step += 1) {
+				const op = nextInt(4);
+				const id = ids[nextInt(ids.length)]!;
+				const accountId = accounts[nextInt(accounts.length)]!;
+				const name = names[nextInt(names.length)]!;
+				if (op === 0) {
+					const tpl = storedTemplate(id, accountId, name);
+					const ver = firstVersion(tpl);
+					const memOut = await outcomeOf(() => memory.templateWrites.insert(tpl, ver));
+					const sqlOut = await outcomeOf(() => sql.templateWrites.insert(tpl, ver));
+					expect(sqlOut, `step ${step} insert ${id}`).toBe(memOut);
+					if (sqlOut === '{"ok":true}') seen.inserted += 1;
+					else if (sqlOut === '{"ok":false}') seen.dupInsert += 1;
+					else if (sqlOut === "UniqueViolation") seen.uniqueViolations += 1;
+					else if (sqlOut === "AccountClosed") seen.closedRefusals += 1;
+				} else if (op === 1) {
+					// Metadata-only update (no new version), possibly renaming into a conflict.
+					const desc = `desc-${step}`;
+					const change = (current: StoredTemplate): TemplateChange => ({
+						template: { ...current, name, description: desc, updatedAt: step + 10 },
+					});
+					const memOut = await outcomeOf(() => memory.templateWrites.update(id, change));
+					const sqlOut = await outcomeOf(() => sql.templateWrites.update(id, change));
+					expect(sqlOut, `step ${step} meta update ${id}`).toBe(memOut);
+					if (sqlOut.startsWith('{"ok":{')) seen.metaUpdated += 1;
+					else if (sqlOut === "UniqueViolation") seen.uniqueViolations += 1;
+				} else if (op === 2) {
+					// Spec update making a new version (and occasionally reusing an existing version ID).
+					const reuse = nextInt(5) === 0;
+					const change = (current: StoredTemplate): TemplateChange => {
+						const nextVersion = reuse ? current.version : current.version + 1;
+						const spec = { ...current.spec, setup: `echo step-${step}` };
+						return {
+							template: { ...current, name, version: nextVersion, spec, updatedAt: step + 10 },
+							version: {
+								...firstVersion(current),
+								id: `${current.id}@${nextVersion}`,
+								version: nextVersion,
+								spec,
+								createdAt: step + 10,
+							},
+						};
+					};
+					const memOut = await outcomeOf(() => memory.templateWrites.update(id, change));
+					const sqlOut = await outcomeOf(() => sql.templateWrites.update(id, change));
+					expect(sqlOut, `step ${step} version update ${id}`).toBe(memOut);
+					if (sqlOut.startsWith('{"ok":{')) seen.versionUpdated += 1;
+					else if (sqlOut === "UniqueViolation") seen.uniqueViolations += 1;
+				} else {
+					// No-op update returning undefined.
+					const memOut = await outcomeOf(() => memory.templateWrites.update(id, () => undefined));
+					const sqlOut = await outcomeOf(() => sql.templateWrites.update(id, () => undefined));
+					expect(sqlOut, `step ${step} noop update ${id}`).toBe(memOut);
+				}
+			}
+
+			expect(seen.inserted).toBeGreaterThan(0);
+			expect(seen.dupInsert).toBeGreaterThan(0);
+			expect(seen.metaUpdated).toBeGreaterThan(0);
+			expect(seen.versionUpdated).toBeGreaterThan(0);
+			expect(seen.uniqueViolations).toBeGreaterThan(0);
+			expect(seen.closedRefusals).toBeGreaterThan(0);
+
+			const sortById = <T extends { readonly id: string }>(rows: readonly T[]) =>
+				[...rows].sort((a, b) => a.id.localeCompare(b.id));
+			const finalTemplates = sortById(await sql.templates.list());
+			const finalVersions = sortById(await sql.templateVersions.list());
+			expect(finalTemplates.length).toBeGreaterThan(0);
+			expect(finalVersions.length).toBeGreaterThan(finalTemplates.length);
+			expect(finalTemplates).toEqual(sortById(await memory.templates.list()));
+			const stripWriteId = (rows: readonly { readonly id: string; readonly writeId?: string }[]) =>
+				sortById(rows).map(({ writeId: _writeId, ...rest }) => rest);
+			expect(stripWriteId(finalVersions)).toEqual(stripWriteId(await memory.templateVersions.list()));
 		});
 	});
 }

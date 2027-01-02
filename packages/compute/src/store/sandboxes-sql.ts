@@ -344,33 +344,48 @@ export function sqlSandboxes(driver: SqlDriver): SandboxesStore {
 			if (hostIds !== undefined && hostIds.length === 0) return [];
 			const distinct = hostIds === undefined ? undefined : [...new Set(hostIds)];
 			const hostField = textField(postgres, "hostId");
-			const stateList = HOST_ALLOCATED_SANDBOX_STATES.map((state) => `'${state}'`).join(", ");
+			const nonErrorStates = HOST_ALLOCATED_SANDBOX_STATES.filter((state) => state !== "error")
+				.map((state) => `'${state}'`)
+				.join(", ");
 			let hostClause = "";
-			let params: SqlValue[] = [];
+			let hostParams: SqlValue[] = [];
 			if (distinct !== undefined) {
 				if (distinct.length === 1) {
 					hostClause = ` AND ${hostField} = ?`;
-					params = distinct;
-				} else if (distinct.length <= SQL_IN_CHUNK) {
+					hostParams = distinct;
+				} else if (distinct.length <= Math.floor(SQL_IN_CHUNK / 2)) {
 					hostClause = ` AND ${hostField} IN (${distinct.map(() => "?").join(", ")})`;
-					params = distinct;
+					hostParams = distinct;
 				} else {
 					hostClause = ` AND ${hostField} ${inJson(postgres)}`;
-					params = [JSON.stringify(distinct)];
+					hostParams = [JSON.stringify(distinct)];
 				}
 			}
-			const where = `kind = 'sandboxes' AND ${stateIs} IN (${stateList})${hostClause}`;
+			const nonErrorWhere = `kind = 'sandboxes' AND ${stateIs} IN (${nonErrorStates})${hostClause}`;
+			const owedErrorWhere = `kind = 'sandboxes' AND ${stateIs} = 'error'${hostClause}`;
+			// Split non-error allocated states from `error` rows so historical non-owed `error` sandboxes are filtered by a
+			// cheap substring check without re-parsing JSON on every row, then confirm the real `deleteOwed` field so
+			// literals inside `env` never pass.
 			const sql = postgres
 				? `WITH matched AS MATERIALIZED (
-					SELECT compute_api_jsonb(data) AS doc FROM compute_api_records WHERE ${where}
+					SELECT compute_api_jsonb(data) AS doc FROM compute_api_records WHERE ${nonErrorWhere}
+					UNION ALL
+					SELECT compute_api_jsonb(data) AS doc FROM compute_api_records
+					WHERE ${owedErrorWhere} AND strpos(data, '"deleteOwed"') > 0
 				)
 				SELECT ${fieldsObject(true, HOST_ALLOCATED_FIELDS)} AS data,
 					((doc -> 'deleteOwed') IS NOT NULL) AS has_delete_owed
-				FROM matched`
+				FROM matched
+				WHERE (doc ->> 'state') <> 'error' OR (doc -> 'deleteOwed') IS NOT NULL`
 				: `SELECT ${fieldsObject(false, HOST_ALLOCATED_FIELDS)} AS data,
 					(json_extract(data, '$.deleteOwed') IS NOT NULL) AS has_delete_owed
-				FROM compute_api_records WHERE ${where}`;
-			const rows = await driver.query(sql, params);
+				FROM compute_api_records WHERE ${nonErrorWhere}
+				UNION ALL
+				SELECT ${fieldsObject(false, HOST_ALLOCATED_FIELDS)} AS data,
+					1 AS has_delete_owed
+				FROM compute_api_records
+				WHERE ${owedErrorWhere} AND instr(data, '"deleteOwed"') > 0 AND json_extract(data, '$.deleteOwed') IS NOT NULL`;
+			const rows = await driver.query(sql, [...hostParams, ...hostParams]);
 			const found: HostAllocatedSandbox[] = [];
 			for (const row of rows) {
 				const parsed = withoutNulls(parse<Omit<HostAllocatedSandbox, "hasDeleteOwed">>(row));

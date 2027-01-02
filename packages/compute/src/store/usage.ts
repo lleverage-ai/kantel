@@ -131,10 +131,10 @@ export interface UsageStore {
 		readonly samples: ReadonlyMap<string, StoredSandboxSamples>;
 	}>;
 	/**
-	 * Projects `(id, oomKills)` for every sandbox placed on `hostId` in `PLACED_SANDBOX_STATES`, without reading or
-	 * parsing full sandbox records.
+	 * Projects `(id, oomKills)` for sandboxes placed on `hostId` in `PLACED_SANDBOX_STATES`, scoped to `sandboxIds` when
+	 * provided, without reading or parsing full sandbox records.
 	 */
-	listHostSandboxesForUsage(hostId: string): Promise<readonly HostSandboxUsageInfo[]>;
+	listHostSandboxesForUsage(hostId: string, sandboxIds?: readonly string[]): Promise<readonly HostSandboxUsageInfo[]>;
 	/**
 	 * Projects only the fields OTLP usage export needs (`UsageExportSandbox`), either for running sandboxes (optionally
 	 * scoped to `accountIds`) or for specific sandbox IDs, avoiding full sandbox payloads (`templateBoot`, `env`).
@@ -191,15 +191,25 @@ export function memoryUsage(
 			}
 			return { sandboxes: foundSandboxes, samples: foundSamples };
 		},
-		async listHostSandboxesForUsage(hostId) {
+		async listHostSandboxesForUsage(hostId, sandboxIds) {
 			const placed = new Set<string>(PLACED_SANDBOX_STATES);
+			const project = (record: StoredSandbox): HostSandboxUsageInfo => ({
+				id: record.id,
+				...(record.oomKills === undefined ? {} : { oomKills: structuredClone(record.oomKills) }),
+			});
+			if (sandboxIds !== undefined) {
+				if (sandboxIds.length === 0) return [];
+				const found: HostSandboxUsageInfo[] = [];
+				for (const id of new Set(sandboxIds)) {
+					const record = sandboxes.records.get(id);
+					if (record !== undefined && record.hostId === hostId && placed.has(record.state)) found.push(project(record));
+				}
+				return found;
+			}
 			return sandboxes
 				.entries()
 				.filter(({ record }) => record.hostId === hostId && placed.has(record.state))
-				.map(({ record }) => ({
-					id: record.id,
-					...(record.oomKills === undefined ? {} : { oomKills: structuredClone(record.oomKills) }),
-				}));
+				.map(({ record }) => project(record));
 		},
 		async listUsageExportSandboxes(filter) {
 			if ("ids" in filter) {

@@ -156,7 +156,12 @@ export function createUsageTicks(options: UsageTicksOptions): UsageTicks {
 		// A host reports only its own sandboxes: one covering-index read for `(id, oomKills)`, never full sandbox JSON.
 		// Read before any reading goes in, so a tick it fails for has none in.
 		const records =
-			report.sandboxes.length === 0 || how.known !== undefined ? undefined : await sandboxRecordsOn(hostId);
+			report.sandboxes.length === 0 || how.known !== undefined
+				? undefined
+				: await sandboxRecordsOn(
+						hostId,
+						report.sandboxes.map((sandbox) => sandbox.id),
+					);
 		const held: ReadonlySet<string> =
 			report.sandboxes.length === 0 ? new Set() : (how.known ?? new Set(records?.keys()));
 		const shared = how.shared === true;
@@ -387,13 +392,24 @@ export function createUsageTicks(options: UsageTicksOptions): UsageTicks {
 	/** Takes the stub's past ticks in order, then settles what they left closed. */
 	async function replay(reportsOf: () => Promise<readonly BackendUsageReport[]>): Promise<void> {
 		const reports = await reportsOf().catch(() => []);
+		const idsByHost = new Map<string, Set<string>>();
+		for (const report of reports) {
+			if (report.sandboxes.length === 0) continue;
+			let ids = idsByHost.get(report.hostId);
+			if (ids === undefined) {
+				ids = new Set();
+				idsByHost.set(report.hostId, ids);
+			}
+			for (const sandbox of report.sandboxes) ids.add(sandbox.id);
+		}
 		const held = new Map<string, ReadonlySet<string>>();
 		for (const report of reports) {
 			let known: ReadonlySet<string> | undefined;
 			if (report.sandboxes.length > 0) {
 				known = held.get(report.hostId);
 				if (known === undefined) {
-					known = await sandboxesOn(report.hostId).catch(() => new Set<string>());
+					const ids = [...(idsByHost.get(report.hostId) ?? [])];
+					known = await sandboxesOn(report.hostId, ids).catch(() => new Set<string>());
 					held.set(report.hostId, known);
 				}
 			}
@@ -406,16 +422,19 @@ export function createUsageTicks(options: UsageTicksOptions): UsageTicks {
 	}
 
 	/**
-	 * The sandboxes placed on a host and not deleted, by ID: projected `(id, oomKills)` via covering index on SQLite,
-	 * never loading full sandbox JSON or deleted history.
+	 * The reported sandboxes placed on a host and not deleted, by ID: projected `(id, oomKills)` via primary key on
+	 * Postgres and covering index on SQLite, never loading full sandbox JSON or unrelated stopped history.
 	 */
-	async function sandboxRecordsOn(hostId: string): Promise<ReadonlyMap<string, HostSandboxUsageInfo>> {
-		return new Map((await store.listHostSandboxesForUsage(hostId)).map((sandbox) => [sandbox.id, sandbox]));
+	async function sandboxRecordsOn(
+		hostId: string,
+		sandboxIds: readonly string[],
+	): Promise<ReadonlyMap<string, HostSandboxUsageInfo>> {
+		return new Map((await store.listHostSandboxesForUsage(hostId, sandboxIds)).map((sandbox) => [sandbox.id, sandbox]));
 	}
 
-	/** The sandboxes placed on a host and not deleted, read as `sandboxRecordsOn` reads them. */
-	async function sandboxesOn(hostId: string): Promise<ReadonlySet<string>> {
-		return new Set((await store.listHostSandboxesForUsage(hostId)).map((sandbox) => sandbox.id));
+	/** The reported sandboxes placed on a host and not deleted, read as `sandboxRecordsOn` reads them. */
+	async function sandboxesOn(hostId: string, sandboxIds: readonly string[]): Promise<ReadonlySet<string>> {
+		return new Set((await store.listHostSandboxesForUsage(hostId, sandboxIds)).map((sandbox) => sandbox.id));
 	}
 
 	/** Whether a sandbox's host sends its readings: then none is read by running a command in the sandbox. */

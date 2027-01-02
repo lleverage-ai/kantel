@@ -110,7 +110,7 @@ export function createSandboxReady(options: SandboxReadyOptions): SandboxReady {
 		}
 		if (waited) await may?.waited(latest);
 		// A call that needs it running (a command, its files, a port, SSH, the desktop) is a use of it.
-		noteActivity(latest.id);
+		noteActivity(latest.id, latest);
 		return latest;
 	}
 
