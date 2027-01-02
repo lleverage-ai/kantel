@@ -87,6 +87,50 @@ function listKeeping(
 }
 
 /**
+ * Whether `listed` is already newest-first with no repeated IDs: the common shape of pages from Kantel's API, which
+ * needs neither a map nor a full sort.
+ */
+function isOrderedUnique(listed: readonly Sandbox[]): boolean {
+	if (listed.length <= 1) return true;
+	const seen = new Set<string>();
+	let prev = Number.POSITIVE_INFINITY;
+	for (const box of listed) {
+		if (!(box.createdAt <= prev) || seen.has(box.id)) return false;
+		seen.add(box.id);
+		prev = box.createdAt;
+	}
+	return true;
+}
+
+/**
+ * Merges `local` changes over `listed`, newest first, keeping each unchanged sandbox as the same object as in `last`
+ * so only rows that changed are drawn again. Skips the map, full sort and equality walk when `listed` is already
+ * ordered and unique, nothing is local, and `last` is an identical-reference prefix (as later pages of one read are).
+ */
+export function mergeSandboxes(
+	listed: readonly Sandbox[],
+	local: ReadonlyMap<string, LocalChange>,
+	last: readonly Sandbox[],
+): readonly Sandbox[] {
+	if (local.size === 0 && isOrderedUnique(listed)) {
+		if (last.length === 0) return listed;
+		if (last.length <= listed.length && last.every((box, at) => box === listed[at])) {
+			return last.length === listed.length ? last : listed;
+		}
+		return keepSame(last, listed);
+	}
+	const byId = new Map(listed.map((box) => [box.id, box]));
+	for (const [id, { box }] of local) {
+		if (box === null) byId.delete(id);
+		else byId.set(id, box);
+	}
+	return keepSame(
+		last,
+		[...byId.values()].sort((a, b) => b.createdAt - a.createdAt),
+	);
+}
+
+/**
  * The account's sandboxes, newest first, each the same object until something of it changes, so only its row is drawn
  * again. `pollMs`: how often they are read again while one is starting or stopping. `fixed`: the time doesn't move (a
  * story).
@@ -102,15 +146,7 @@ export function useSandboxes(
 	const drawn = useRef(NO_SANDBOXES);
 	const sandboxes = useMemo(() => {
 		if (listed === undefined) return undefined;
-		const byId = new Map(listed.map((box) => [box.id, box]));
-		for (const [id, { box }] of local) {
-			if (box === null) byId.delete(id);
-			else byId.set(id, box);
-		}
-		drawn.current = keepSame(
-			drawn.current,
-			[...byId.values()].sort((a, b) => b.createdAt - a.createdAt),
-		);
+		drawn.current = mergeSandboxes(listed, local, drawn.current);
 		return drawn.current;
 	}, [listed, local]);
 	useEffect(() => {

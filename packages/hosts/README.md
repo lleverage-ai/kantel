@@ -14,7 +14,7 @@ It doesn't decide who may use which sandbox, which is `@kantel/compute`'s, only 
 | `backend.ts`, `backend-*.ts` | `createHostBackend`, the `SandboxBackend`, put together from a file for each subject |
 | `service.ts` | `createHostsService`: the registry, and sandboxes placed on hosts and called through them |
 | `scheduler.ts`, `placing*.ts` | Which host a create goes on, and what becomes of it once the host has answered, or hasn't |
-| `moves.ts`, `upgrades.ts` | A microVM moved to another host, and an isolate made a microVM |
+| `moves.ts`, `move-*.ts`, `upgrades.ts`, `upgrade-*.ts` | A microVM moved to another host, and an isolate made a microVM |
 | `hub*.ts`, `host-calls.ts` | The hosts' connections, and calls that outlast a dropped one |
 | `cluster.ts` | Several gateway replicas: a call for a host connected to another goes to that one |
 | `held-hosts.ts`, `held-link.ts`, `link-holder.ts` | A host's connection held somewhere other than the control plane, as on Cloudflare |

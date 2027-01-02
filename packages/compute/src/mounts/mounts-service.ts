@@ -10,6 +10,7 @@ import { createArchives } from "../archives.ts";
 import type { Principal } from "../auth.ts";
 import type { SandboxBackend } from "../backend.ts";
 import { offered } from "../capabilities.ts";
+import type { SandboxAccess } from "../sandbox-access.ts";
 import type { Sealer } from "../secrets.ts";
 import type { ComputeStore, StoredSandbox } from "../store.ts";
 import { resolvePath } from "../util.ts";
@@ -47,6 +48,8 @@ export interface MountsDeps {
 		sandboxId: string,
 		scope: computeSchema.ApiKeyScope,
 	) => Promise<{ readonly sandbox: StoredSandbox }>;
+	/** `sandboxFor` again, for its caller as they are now (`SandboxAccess`). */
+	readonly sandboxStillFor: SandboxAccess["sandboxStillFor"];
 	/** The sandbox, as just read, once its queued work ends, refused (`conflict`) unless it is running. */
 	readonly requireRunning: (principal: Principal, read: StoredSandbox) => Promise<StoredSandbox>;
 	/** Does `work` once for the call's `Idempotency-Key` and request, answering a retry the first answer (`idempotency.ts`). */

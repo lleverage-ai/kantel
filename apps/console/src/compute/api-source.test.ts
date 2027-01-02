@@ -2367,7 +2367,7 @@ describe("hosts", () => {
 		expect(shown).toHaveLength(1);
 	});
 
-	it("shows a list's pages as they come, past twenty of them, and a history's as they are asked for", async () => {
+	it("shows a list's first page at once and the rest together, past twenty of them, and a history's as they are asked for", async () => {
 		const { api, fetchApi } = setup();
 		const plain = await open(fetchApi);
 		const accountId = await personalAccount(plain);
@@ -2392,7 +2392,7 @@ describe("hosts", () => {
 		const source = await open(paged);
 		const shown: number[] = [];
 		expect(await source.sandboxes.list(accountId, (soFar) => shown.push(soFar.length))).toHaveLength(25);
-		expect(shown).toEqual(Array.from({ length: 24 }, (_, at) => at + 1));
+		expect(shown).toEqual([1]);
 
 		read = 0;
 		let page = await source.sandboxes.history(made.id);
@@ -2405,7 +2405,7 @@ describe("hosts", () => {
 		expect(pages).toBe(25);
 	});
 
-	it("keeps each page's sandboxes as they were first shown, and reads no page nobody wants", async () => {
+	it("keeps the first page's sandboxes as they were first shown, and reads no page nobody wants", async () => {
 		const { api, fetchApi } = setup();
 		const plain = await open(fetchApi);
 		const accountId = await personalAccount(plain);
@@ -2429,7 +2429,7 @@ describe("hosts", () => {
 		const source = await open(paged);
 		const shown: (readonly unknown[])[] = [];
 		const listed = await source.sandboxes.list(accountId, (soFar) => shown.push(soFar));
-		expect(shown.map((soFar) => soFar.length)).toEqual([1, 2, 3, 4]);
+		expect(shown.map((soFar) => soFar.length)).toEqual([1]);
 		for (const soFar of shown) for (const [at, box] of soFar.entries()) expect(box).toBe(listed[at]);
 
 		read = 0;
@@ -2437,6 +2437,47 @@ describe("hosts", () => {
 		const left = source.sandboxes.list(accountId, () => unwanted.abort(), unwanted.signal);
 		await expect(left).rejects.toThrow();
 		expect(read).toBe(1);
+	});
+
+	it("still shows the gathered pages while the last page waits for unknown environment names", async () => {
+		const { api, fetchApi } = setup();
+		const plain = await open(fetchApi);
+		const accountId = await personalAccount(plain);
+		const environment = await plain.environments?.create({ accountId, name: "late-env" });
+		const envId = environment?.id ?? "";
+		await plain.sandboxes.create({ accountId, kind: "isolate" });
+		await api.service.idle();
+		let releaseEnvs = () => {};
+		const envsHeld = new Promise<void>((resolve) => {
+			releaseEnvs = resolve;
+		});
+		const source = await open(async (input, init) => {
+			const url = new URL(input instanceof Request ? input.url : input, ORIGIN);
+			if (url.pathname === "/v1/environments") {
+				await envsHeld;
+				return fetchApi(input, init);
+			}
+			if (url.pathname !== "/v1/sandboxes") return fetchApi(input, init);
+			const at = Number(url.searchParams.get("cursor") ?? 0);
+			url.searchParams.delete("cursor");
+			const { items } = (await (await fetchApi(url, init)).json()) as { items: Record<string, unknown>[] };
+			return Response.json({
+				items: items.slice(0, 1).map((item) => ({
+					...item,
+					id: `${String(item.id)}_${at}`,
+					...(at === 2 ? { environmentIds: [envId] } : {}),
+				})),
+				...(at === 2 ? {} : { nextCursor: String(at + 1) }),
+			});
+		});
+		const shown: Awaited<ReturnType<ComputeSource["sandboxes"]["list"]>>[] = [];
+		const pending = source.sandboxes.list(accountId, (soFar) => shown.push(soFar));
+		await expect.poll(() => shown.map((soFar) => soFar.length)).toEqual([1, 3]);
+		expect(shown[1]?.[2]?.environments).toEqual([{ id: envId, name: envId }]);
+		releaseEnvs();
+		const listed = await pending;
+		expect(listed).toHaveLength(3);
+		expect(listed[2]?.environments).toEqual([{ id: envId, name: "late-env" }]);
 	});
 
 	it("reads a sandbox's metrics over an hour, a day or a week, leaving out what nothing measured", async () => {

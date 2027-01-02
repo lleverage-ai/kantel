@@ -1,6 +1,7 @@
 package fc
 
 import (
+	"bytes"
 	"io/fs"
 	"net"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -323,5 +325,158 @@ func TestAViewsFilesAreReadOnlyByWhoMay(t *testing.T) {
 	}
 	if perm, group := mode(private); perm != 0o640 || group != vmmGroup {
 		t.Errorf("an image only the host could read is left %o, group %d", perm, group)
+	}
+}
+
+// copySparse copies files in Go without invoking PATH binaries, preserving exact contents, mode, logical size and
+// holes (including turning dense zero pages into holes).
+func TestCopySparsePreservesDataModeAndHoles(t *testing.T) {
+	// Empty PATH proves no external `cp` binary is ever executed.
+	t.Setenv("PATH", "")
+
+	dir := t.TempDir()
+	// 1. Empty file.
+	emptySrc := write(t, filepath.Join(dir, "empty.src"), "", 0o600)
+	emptyDst := filepath.Join(dir, "empty.dst")
+	if err := copySparse(emptySrc, emptyDst); err != nil {
+		t.Fatal(err)
+	}
+	holds(t, emptyDst, "")
+
+	// 2. Sparse file with leading hole, data island, dense zero run, middle hole, data at an unaligned offset, and
+	// trailing hole (8 MiB logical size, only ~12 KiB of non-zero data).
+	const totalSize = 8 << 20
+	srcPath := filepath.Join(dir, "mem.src")
+	f, err := os.OpenFile(srcPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make([]byte, totalSize)
+	put := func(off int64, data []byte) {
+		t.Helper()
+		if _, err := f.WriteAt(data, off); err != nil {
+			t.Fatal(err)
+		}
+		copy(want[off:], data)
+	}
+	// Leading hole [0, 1 MiB), data at 1 MiB, dense zeros at 1 MiB + 4 KiB..2 MiB, hole [2 MiB, 5 MiB), unaligned data
+	// at 5 MiB + 123, trailing hole to 8 MiB.
+	put(1<<20, bytes.Repeat([]byte("A"), 4096))
+	put(1<<20+4096, make([]byte, 1<<20-4096)) // dense zero blocks: should become sparse holes in dst
+	put(5<<20+123, []byte("hello-sparse-tail"))
+	if err := f.Truncate(totalSize); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dstPath := filepath.Join(dir, "mem.dst")
+	if err := copySparse(srcPath, dstPath); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("copied bytes differ (got %d bytes, want %d)", len(got), len(want))
+	}
+	var st syscall.Stat_t
+	if err := syscall.Stat(dstPath, &st); err != nil {
+		t.Fatal(err)
+	}
+	if perm := fs.FileMode(st.Mode & 0o777); perm != 0o600 {
+		t.Fatalf("mode = %o, want 0600", perm)
+	}
+	if alloc := st.Blocks * 512; alloc >= 1<<20 {
+		t.Fatalf("copied file allocated %d bytes (expected sparse holes < 1 MiB for 8 MiB logical)", alloc)
+	}
+
+	// 3. Symlink at destination is replaced atomically rather than followed.
+	target := write(t, filepath.Join(dir, "secret"), "untouched", 0o600)
+	linkDst := filepath.Join(dir, "link.dst")
+	if err := os.Symlink(target, linkDst); err != nil {
+		t.Fatal(err)
+	}
+	if err := copySparse(emptySrc, linkDst); err != nil {
+		t.Fatal(err)
+	}
+	holds(t, target, "untouched")
+	if fi, err := os.Lstat(linkDst); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("destination remained a symlink or failed stat: %v %v", fi, err)
+	}
+
+	// 4. Missing destination directory returns an error without panicking.
+	if err := copySparse(emptySrc, filepath.Join(dir, "nope", "out")); err == nil {
+		t.Fatal("expected error writing to missing directory")
+	}
+}
+
+// move crosses filesystems using copySparse without relying on PATH, removing the source and keeping holes sparse.
+func TestMoveAcrossFilesystemsWithoutPATH(t *testing.T) {
+	t.Setenv("PATH", "")
+
+	srcDir := t.TempDir()
+	var srcStat syscall.Stat_t
+	if err := syscall.Stat(srcDir, &srcStat); err != nil {
+		t.Fatal(err)
+	}
+	var dstDir string
+	for _, parent := range []string{"/dev/shm", "."} {
+		cand, err := os.MkdirTemp(parent, "fc-move-")
+		if err != nil {
+			continue
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(cand) })
+		var st syscall.Stat_t
+		if syscall.Stat(cand, &st) == nil && st.Dev != srcStat.Dev {
+			dstDir = cand
+			break
+		}
+	}
+	if dstDir == "" {
+		t.Skip("no second filesystem available to trigger EXDEV")
+	}
+
+	src := filepath.Join(srcDir, "snap.mem.out")
+	f, err := os.OpenFile(src, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const size = 4 << 20
+	if _, err := f.WriteAt([]byte("snapshot-mem"), 2<<20); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dst := filepath.Join(dstDir, "snap.mem")
+	if err := move(src, dst); err != nil {
+		t.Fatalf("cross-fs move failed: %v", err)
+	}
+	if _, err := os.Lstat(src); !os.IsNotExist(err) {
+		t.Fatalf("source %s still exists after move: %v", src, err)
+	}
+	var st syscall.Stat_t
+	if err := syscall.Stat(dst, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Size != size {
+		t.Fatalf("dst size = %d, want %d", st.Size, size)
+	}
+	if alloc := st.Blocks * 512; alloc >= 1<<20 {
+		t.Fatalf("cross-fs moved file allocated %d bytes (expected sparse)", alloc)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got[2<<20:2<<20+12]) != "snapshot-mem" {
+		t.Fatalf("unexpected data at 2 MiB: %q", got[2<<20:2<<20+12])
 	}
 }

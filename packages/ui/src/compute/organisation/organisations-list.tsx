@@ -43,7 +43,7 @@ export function OrganisationsList({
 		);
 	return (
 		<div className={computePage}>
-			<SettingsPageHeader title="Organisations" narrow={narrow} />
+			<SettingsPageHeader title="Organisations" />
 			{organisations.length === 0 ? (
 				<EmptyState title="No organisations yet" action={actions ?? undefined}>
 					Share sandboxes, snapshots and keys with other people.

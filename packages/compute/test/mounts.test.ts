@@ -1105,6 +1105,117 @@ describe("signed file URLs", () => {
 		expect(opens).toEqual(["/home/user/kept"]);
 	});
 
+	/** What is sent `first` and, once `between` is over, the rest: a body that keeps moving meanwhile, for all anyone sees. */
+	const sentAround = (between: () => Promise<unknown>, bytes: Uint8Array) => {
+		const half = Math.floor(bytes.byteLength / 2);
+		const parts = [async () => bytes.slice(0, half), async () => between().then(() => bytes.slice(half))];
+		return new ReadableStream<Uint8Array>(
+			{
+				async pull(controller) {
+					const next = parts.shift();
+					if (next === undefined) controller.close();
+					else controller.enqueue(await next());
+				},
+			},
+			{ highWaterMark: 0 },
+		);
+	};
+	const put = (body: ReadableStream<Uint8Array>, headers = {}): RequestInit & { duplex: "half" } => ({
+		method: "PUT",
+		body,
+		headers,
+		duplex: "half",
+	});
+
+	it("replace nothing once whoever made them may no longer, whichever way that ended and however it was sent", async () => {
+		let clock = Date.now();
+		const extracted: string[] = [];
+		const completed: string[] = [];
+		const cleared: string[] = [];
+		const { tom, ann, client, fetchApi } = setup({
+			now: () => clock,
+			backend: (stub) => ({
+				fileStreams: streaming(stub, { extractArchive: async (_id, _archive, target) => void extracted.push(target) }),
+				fileParts: {
+					write: async () => ({ size: 1 }),
+					complete: async (_id, path) => {
+						completed.push(path);
+						return { name: path, path, kind: "file", size: 1 };
+					},
+					abort: async () => undefined,
+				},
+				deleteFile: async (sandboxId, path) => {
+					cleared.push(path);
+					await stub.deleteFile(sandboxId, path);
+				},
+			}),
+		});
+		const { id: account } = await tom.createOrganisation({ name: "Acme" });
+		const box = { type: "microvm", account, visibility: "organisation", wait: true } as const;
+		const { id } = await tom.createSandbox(box);
+		await tom.writeFile(id, { path: "note", content: "kept" });
+		const read = async () => (await tom.readFile(id, { path: "note" })).content;
+		const ends = {
+			key: async () => {
+				const { key, secret } = await tom.createApiKey({ name: "k", preset: "agent", account });
+				return { secret, end: () => tom.revokeApiKey(key.id) };
+			},
+			token: async () => {
+				const { token, secret } = await tom.createPersonalToken({ name: "t", expiresInDays: 1 });
+				return { secret, end: () => tom.revokePersonalToken(token.id) };
+			},
+			member: async () => {
+				const { code = "" } = await tom.createInvite(account, { role: "member" });
+				await ann.joinOrganisation({ code });
+				return { secret: "ann-token", end: () => tom.removeMember(account, "usr_ann") };
+			},
+		};
+		for (const made of Object.values(ends)) {
+			const { secret, end } = await made();
+			const { url } = await client(secret).createUploadUrl(id, { path: "note" });
+			const late = async () => {
+				await end();
+				clock += 2_000;
+			};
+			expect((await fetchApi(url, put(sentAround(late, encode("replaced"))))).status).toBe(404);
+			expect(await read()).toBe("kept");
+		}
+
+		// An archive is unpacked only for someone who still may, and the tar that came is cleared away.
+		for (const [end, status] of [
+			["key", 401],
+			["member", 404],
+		] as const) {
+			const { secret, ...sender } = await ends[end]();
+			const to = `${BASE_URL}/sandboxes/${id}/files/archive?path=work`;
+			const body = sentAround(sender.end, SKILLS);
+			expect((await fetchApi(to, put(body, { authorization: `Bearer ${secret}` }))).status).toBe(status);
+		}
+		expect([extracted, cleared.length]).toEqual([[], 2]);
+
+		// The call that puts a file's parts in place, its body sent around the end.
+		const { secret, end } = await ends.key();
+		const done = encode(JSON.stringify({ path: "big", upload: "upload-one", size: 1, sha256: "0".repeat(64) }));
+		const complete = await fetchApi(`${BASE_URL}/sandboxes/${id}/files/parts/complete`, {
+			...put(sentAround(end, done), { authorization: `Bearer ${secret}`, "content-type": "application/json" }),
+			method: "POST",
+		});
+		expect([complete.status, completed]).toEqual([401, []]);
+	});
+
+	it("finish an upload begun in their time, though it ends past it", async () => {
+		let clock = Date.now();
+		const { tom, fetchApi } = setup({ mounts: false, now: () => clock });
+		const { id } = await tom.createSandbox({ type: "microvm", wait: true });
+		const { url } = await tom.createUploadUrl(id, { path: "note", ttlSeconds: 60 });
+		const late = async () => {
+			clock += 61_000;
+		};
+		expect((await fetchApi(url, put(sentAround(late, encode("whole"))))).status).toBe(200);
+		expect((await tom.readFile(id, { path: "note" })).content).toBe("whole");
+		expect((await fetchApi(url, { method: "PUT", body: "again" })).status).toBe(404);
+	});
+
 	it("answer HEAD from the file's size, opening no stream, and refuse one for a file that can't be read", async () => {
 		let opened = 0;
 		const { tom, fetchApi } = setup({

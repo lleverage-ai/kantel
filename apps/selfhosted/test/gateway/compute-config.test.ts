@@ -19,6 +19,7 @@ const OFFERED = [
 	// Read by main.ts, and needed with some of these.
 	"KANTEL_SECRETS_KEY",
 	"KANTEL_BUNDLES_DIR",
+	"KANTEL_TRUSTED_PROXIES",
 ];
 
 it("passes each setting on from the Compose stack, but for those left out", () => {

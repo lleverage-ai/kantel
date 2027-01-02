@@ -263,6 +263,9 @@ export const shellWord = (word: string): string => `'${word.replaceAll("'", `'\\
  * `attempt` of the piece left is cleared away here; one may go on yet, in memory its sandbox was paused with. Into what
  * is there already it clones as git does, or is refused as git does, but for the piece's own clone, which is done: it is
  * marked in the clone itself, so a fork or an older snapshot has the mark only with what it marks.
+ *
+ * What something else made at the path meanwhile is left as it is, and the clone refused. `mv` moves into a directory
+ * made there since it was looked for, and not every image's can be told not to, so the mark says whether it got there.
  */
 export function cloneCommand(
 	repo: computeSchema.EnvironmentRepo,
@@ -276,6 +279,9 @@ export function cloneCommand(
 	const path = shellWord(at);
 	const mark = shellWord(`.git/kantel-${piece}`);
 	const beside = `${at}.kantel-${piece}-`;
+	const staged = `${beside}${attempt}`;
+	const inside = `${at}/${staged.slice(staged.lastIndexOf("/") + 1)}`;
+	const taken = `fatal: ${at} was made by something else while the repository was being cloned`;
 	const clone = [
 		"git",
 		...credential,
@@ -288,8 +294,12 @@ export function cloneCommand(
 	return [
 		`[ -e ${path}/${mark} ] && exit 0`,
 		`into=${path}`,
-		`[ -e ${path} ] || { rm -rf ${shellWord(beside)}*; into=${shellWord(`${beside}${attempt}`)}; }`,
-		`${clone} && touch "$into"/${mark} && { [ "$into" = ${path} ] || mv "$into" ${path}; }`,
+		`[ -e ${path} ] || { rm -rf ${shellWord(beside)}*; into=${shellWord(staged)}; }`,
+		`${clone} && touch "$into"/${mark} || exit`,
+		`[ "$into" = ${path} ] && exit`,
+		`[ -e ${path} ] || mv "$into" ${path}`,
+		`rm -rf "$into" ${shellWord(inside)}`,
+		`[ -e ${path}/${mark} ] || { echo ${shellWord(taken)} >&2; exit 1; }`,
 	].join("; ");
 }
 

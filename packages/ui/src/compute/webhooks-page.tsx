@@ -38,8 +38,6 @@ import { SettingsPageHeader } from "./settings-nav.tsx";
 export interface WebhooksPageProps {
 	readonly source: WebhooksSource;
 	readonly account: ComputeAccount;
-	/** A phone, inside Settings: the page's name is left to the selected link. */
-	readonly narrow?: boolean;
 	/** A fixed time, for stories. */
 	readonly now?: number;
 	/** The endpoint whose deliveries show when the page opens, by id. */
@@ -78,7 +76,7 @@ function urlError(url: string): string | undefined {
 	}
 }
 
-export function WebhooksPage({ source, account, now: fixedNow, initialOpen, narrow = false }: WebhooksPageProps) {
+export function WebhooksPage({ source, account, now: fixedNow, initialOpen }: WebhooksPageProps) {
 	const { state, reload } = useLoad(() => source.list(account.id), [source, account.id]);
 	// Endpoints made, changed or deleted here, ahead of the next read.
 	const [local, setLocal] = useState<ReadonlyMap<string, Webhook | null>>(new Map());
@@ -113,7 +111,7 @@ export function WebhooksPage({ source, account, now: fixedNow, initialOpen, narr
 
 	return (
 		<div className={computePage}>
-			<SettingsPageHeader title="Webhooks" actions={addButton} narrow={narrow} />
+			<SettingsPageHeader title="Webhooks" actions={addButton} />
 			{created === undefined ? null : (
 				<OneTimeSecret
 					title={`Copy the signing secret for ${hostOf(created.webhook.url)} now`}

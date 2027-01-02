@@ -1,7 +1,6 @@
 // Settings (compute console): the title, Settings' own navigation and the page. On a wide screen the links sit beside
 // the page; on a phone they are a row over it. The sidebar's Settings opens the first account page; each page is at the
-// address it had before the redesign, so a link to one still works. A page heads itself with SettingsPageHeader: its
-// name and its one action on a wide screen, the action alone on a phone, where the selected link already names it.
+// address it had before the redesign, so a link to one still works. A page heads itself with SettingsPageHeader.
 
 import type { ReactNode } from "react";
 
@@ -94,12 +93,9 @@ export function SettingsPageHeader({
 }: {
 	title: ReactNode;
 	actions?: ReactNode;
-	/** A phone. The head is the same at every width; kept for callers. */
-	narrow?: boolean;
 	/** For a section that labels itself by the title. */
 	id?: string;
 }) {
-	// With no action the selected link beside the page already names it, so the heading is for screen readers only.
 	if (actions === undefined) {
 		return (
 			<h2 id={id} className="kt-sr-only">
@@ -109,11 +105,10 @@ export function SettingsPageHeader({
 	}
 	return (
 		<div className="flex min-h-control-md min-w-0 items-center justify-between gap-3">
-			{/* On a phone with an action, the name stays visible beside it, so the action isn't left on its own. */}
 			<h2 id={id} className="m-0 truncate text-lg font-strong leading-tight text-fg">
 				{title}
 			</h2>
-			{actions === undefined ? null : <div className="ml-auto flex flex-none items-center gap-2">{actions}</div>}
+			<div className="ml-auto flex flex-none items-center gap-2">{actions}</div>
 		</div>
 	);
 }

@@ -262,6 +262,7 @@ The stack reads its settings from `~/.kantel/src/deploy/compose/.env`, which upg
 | `KANTEL_SMTP_URL` | Where sign-in codes and invites go: `smtps://user:password@host:port` for TLS from the start, `smtp://user:password@host:port` for STARTTLS. Without it they go to the built-in mailbox |
 | `KANTEL_MAIL_FROM` | The sender of sign-in codes, such as `Kantel <kantel@example.com>` |
 | `KANTEL_PUBLIC_URL` | The console's address when people reach it through a TLS proxy, such as `https://kantel.example.com` |
+| `KANTEL_TRUSTED_PROXIES` | Comma-separated IP addresses or CIDR ranges (such as `127.0.0.1,10.0.0.0/8`) of reverse proxies in front of the gateway, so sign-in rate limiting reads the client's address from `X-Forwarded-For` instead of grouping everyone under the proxy's address. Off by default; `X-Forwarded-For` from any address not listed is ignored |
 | `KANTEL_GITHUB_CLIENT_ID`, `KANTEL_GITHUB_CLIENT_SECRET` | A GitHub OAuth app's client, for **Sign in with GitHub**. See [Sign in with GitHub or Google](#sign-in-with-github-or-google) |
 | `KANTEL_GOOGLE_CLIENT_ID`, `KANTEL_GOOGLE_CLIENT_SECRET` | A Google OAuth client, for **Sign in with Google**. See [Sign in with GitHub or Google](#sign-in-with-github-or-google) |
 | `KANTEL_GATEWAY_PORT` | The console's port on `127.0.0.1`, instead of `58090` |

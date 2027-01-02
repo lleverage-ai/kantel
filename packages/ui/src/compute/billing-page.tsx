@@ -32,8 +32,6 @@ export interface BillingPageProps {
 	/** What a microVM may be, and the rates: the table of what each size costs comes from these, as New sandbox's price does. */
 	readonly shapes?: SandboxesSource["shapes"];
 	readonly account: ComputeAccount;
-	/** A phone, inside Settings: the page's name is left to the selected link. */
-	readonly narrow?: boolean;
 	/** A fixed time, for stories. */
 	readonly now?: number;
 }
@@ -55,7 +53,7 @@ function sizesText(plan: Plan): string {
 
 type NoticeState = { level: "info" | "error"; text: string };
 
-export function BillingPage({ source, shapes: loadShapes, account, now: fixedNow, narrow = false }: BillingPageProps) {
+export function BillingPage({ source, shapes: loadShapes, account, now: fixedNow }: BillingPageProps) {
 	const { state, reload } = useLoad(
 		() => Promise.all([source.summary(account.id), source.plans()] as const),
 		[source, account.id],
@@ -89,7 +87,7 @@ export function BillingPage({ source, shapes: loadShapes, account, now: fixedNow
 
 	return (
 		<div className={computePage}>
-			<SettingsPageHeader title="Plan and billing" narrow={narrow} />
+			<SettingsPageHeader title="Plan and billing" />
 			<Notice level="info" announce={false}>
 				This is a demo of hosted Kantel. No payment is taken and no card is stored.
 			</Notice>

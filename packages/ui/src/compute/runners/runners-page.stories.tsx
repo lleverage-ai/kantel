@@ -10,7 +10,7 @@ export default { title: "Compute/Runners page" } satisfies StoryDefault;
 function Scenario({
 	options,
 	...props
-}: { options?: ComputeFixtureOptions } & Pick<RunnersPageProps, "initialDialog" | "narrow">) {
+}: { options?: ComputeFixtureOptions } & Pick<RunnersPageProps, "initialDialog">) {
 	const [source] = useState(
 		() => createComputeFixtures({ templates: true, runners: "working", ...options }).runners as RunnersSource,
 	);
@@ -96,9 +96,9 @@ export const EditTemplateGone: Story = () => <Scenario options={{ runners: "long
 export const LongNames: Story = () => <Scenario options={{ runners: "long-names" }} />;
 
 /** The webhook's secret is wrong, on a phone. */
-export const MobileBroken: Story = () => <Scenario options={{ runners: "broken" }} narrow />;
+export const MobileBroken: Story = () => <Scenario options={{ runners: "broken" }} />;
 MobileBroken.meta = { width: 420 };
 
 /** On a phone. */
-export const Mobile: Story = () => <Scenario narrow />;
+export const Mobile: Story = () => <Scenario />;
 Mobile.meta = { width: 420 };

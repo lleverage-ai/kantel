@@ -23,25 +23,36 @@ afterEach(async () => {
 });
 
 /** A gateway whose sandbox port is a WebSocket server that says "hi" and records the handshake it was sent. */
-async function gateway() {
+async function gateway(
+	options: {
+		openPort?: (
+			sandboxId: string,
+			port: number,
+			sink: PortSink,
+		) => Promise<{ stream: number; write(b: Uint8Array): void; close(): void }>;
+		notRunning?: (sandboxId: string) => Promise<string | undefined>;
+	} = {},
+) {
 	const handshakes: string[] = [];
-	const openPort = async (_sandboxId: string, _port: number, sink: PortSink) => ({
-		stream: 1,
-		write(bytes: Uint8Array) {
-			const request = new TextDecoder().decode(bytes);
-			if (!request.startsWith("GET ")) return;
-			handshakes.push(request);
-			const key = /Sec-WebSocket-Key: (\S+)/.exec(request)?.[1] ?? "";
-			const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
-			sink.data(
-				new TextEncoder().encode(
-					`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
-				),
-			);
-			sink.data(new Uint8Array([0x81, 0x02, 0x68, 0x69]));
-		},
-		close() {},
-	});
+	const openPort =
+		options.openPort ??
+		(async (_sandboxId: string, _port: number, sink: PortSink) => ({
+			stream: 1,
+			write(bytes: Uint8Array) {
+				const request = new TextDecoder().decode(bytes);
+				if (!request.startsWith("GET ")) return;
+				handshakes.push(request);
+				const key = /Sec-WebSocket-Key: (\S+)/.exec(request)?.[1] ?? "";
+				const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+				sink.data(
+					new TextEncoder().encode(
+						`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+					),
+				);
+				sink.data(new Uint8Array([0x81, 0x02, 0x68, 0x69]));
+			},
+			close() {},
+		}));
 	const service = { authenticate: async () => undefined, sandboxes: { openPort } } as unknown as HostsService;
 	const hosts = gatewayRelay(
 		{ publicUrl: "http://gateway.test", portsDomain: "kantel-ports.test" },
@@ -51,6 +62,7 @@ async function gateway() {
 	hosts.bind(
 		async () => true,
 		async () => true,
+		options.notRunning,
 	);
 	const ports = hosts.ports;
 	if (ports === undefined) throw new Error("no ports");
@@ -134,5 +146,24 @@ describe("upgrades on an exposed port's name", () => {
 		// The token itself still opens it from anywhere: it is the capability.
 		expect(await connect(`${address}/hmr?_token=${token}`, { host, origin: "https://evil.example" })).toBe("hi");
 		expect(handshakes).toHaveLength(3);
+	});
+
+	it("closes with 4503 and the stopped reason when a listed port cannot be opened on a stopped sandbox", async () => {
+		const first = "This port's sandbox, web (sbx_1), is stopped: it went 30 minutes without use (its idle stop).";
+		const page = `${first} Resume it to reconnect.`;
+		const { address, ports } = await gateway({
+			openPort: async () => {
+				throw new Error("The sandbox isn't running");
+			},
+			notRunning: async () => page,
+		});
+		const { url } = await ports.expose("sbx_1", 5173, { public: true, subdomain: "brave-otter-ab12cd" });
+		const host = new URL(url).host;
+		const closed = await new Promise<{ code: number; reason: string }>((resolve, reject) => {
+			const socket = new WebSocket(`${address}/hmr`, { headers: { host } });
+			socket.on("close", (code, reason) => resolve({ code, reason: reason.toString() }));
+			socket.on("error", reject);
+		});
+		expect(closed).toEqual({ code: 4503, reason: first });
 	});
 });

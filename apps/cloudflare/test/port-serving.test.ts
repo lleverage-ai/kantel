@@ -6,6 +6,7 @@ import { createPortRouter } from "@kantel/hosts/ports";
 import { createMemoryRelayStore } from "@kantel/hosts/relay-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPortServing } from "../src/port-serving.ts";
+import { createRelays } from "../src/relays.ts";
 
 const DOMAIN = "kantel.run";
 const encoder = new TextEncoder();
@@ -293,5 +294,39 @@ describe("exposed ports in the stack object", () => {
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(closed).not.toContain(5);
 		expect((await other.body?.getReader().read())?.value?.byteLength).toBe(500);
+	});
+
+	it("closes a relayed exposed-port WebSocket with 4503 when openPort fails on a stopped sandbox", async () => {
+		const first = "This port's sandbox, web (sbx_1), is stopped: it went 30 minutes without use (its idle stop).";
+		const relays = createRelays({
+			openPort: async () => {
+				throw new Error("The sandbox isn't running");
+			},
+			access: {
+				track: () => () => undefined,
+				start: () => undefined,
+				stop: () => undefined,
+				size: 0,
+			},
+			notRunning: async () => `${first} Resume it to reconnect.`,
+		});
+		const closed: { code: number; reason: string }[] = [];
+		const socket = relays.relay(
+			{
+				sandboxId: "sbx_1",
+				accountId: "acc_1",
+				port: 3000,
+				path: "/ws",
+				host: "3000-box.kantel.run",
+				kind: "port 3000",
+				exposure: { label: "3000-box" },
+			},
+			{
+				send: () => undefined,
+				close: (code, reason) => closed.push({ code, reason }),
+			},
+		);
+		expect(await socket.ready).toBeUndefined();
+		expect(closed).toEqual([{ code: 4503, reason: first }]);
 	});
 });

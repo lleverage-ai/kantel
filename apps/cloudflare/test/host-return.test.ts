@@ -6,7 +6,7 @@ import type { HostMessage } from "@kantel/hosts/protocol";
 import type { SqlValue } from "@kantel/sql";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { objectSqlDriver } from "../src/audit-outbox.ts";
-import { createStackCompute, type StackCompute } from "../src/compute.ts";
+import { createStackCompute, STEADY_CHECK_MS, type StackCompute, SWEEP_AFTER_CONNECT_MS } from "../src/compute.ts";
 
 const BASE = "https://kantel.test";
 const closers: (() => Promise<void> | void)[] = [];
@@ -17,7 +17,11 @@ afterEach(async () => {
 /** What the object read of its SQLite: statements, and the rows they answered. */
 const read = { statements: 0, rows: 0 };
 
-async function stack(db: DatabaseSync, now: () => number): Promise<StackCompute> {
+async function stack(
+	db: DatabaseSync,
+	now: () => number,
+	extra: { readonly wakeAt?: (at: number) => void } = {},
+): Promise<StackCompute> {
 	const compute = await createStackCompute({
 		authenticator: {
 			authenticate: async () => ({
@@ -55,6 +59,7 @@ async function stack(db: DatabaseSync, now: () => number): Promise<StackCompute>
 		accountHosts: { publicUrl: BASE },
 		now,
 		fetch: async () => new Response("ok"),
+		...(extra.wakeAt === undefined ? {} : { wakeAt: extra.wakeAt }),
 	});
 	closers.push(() => compute.close());
 	return compute;
@@ -181,5 +186,129 @@ describe("hosts connecting again together", () => {
 		await connect(again, one);
 		await vi.waitFor(() => expect(each).toHaveBeenCalledTimes(4), { timeout: 5000 });
 		expect(each).toHaveBeenLastCalledWith(one.hostId);
+	});
+
+	it("arms the alarm for 2 s instead of a bare timer, coalesces returning hosts, and survives an object reset", async () => {
+		const db = new DatabaseSync(":memory:");
+		let clock = Date.now();
+		const first = await stack(db, () => ++clock);
+		const hosts = [await join(first), await join(first)];
+		for (const host of hosts) await connect(first, host);
+		for (let n = 0; n < hosts.length; n += 1) {
+			await call(first, "POST", "/v1/sandboxes", { type: "microvm", autoStopMinutes: 1, wait: true });
+		}
+		await first.close();
+
+		// Warm object in alarm mode: initial alarm records when duties are next due, then hosts reconnect.
+		clock += 2 * 60_000;
+		let armed: number | undefined;
+		const wakeAt = (at: number) => {
+			armed = armed === undefined ? at : Math.min(armed, at);
+		};
+		const warm = await stack(db, () => clock, { wakeAt });
+		// Initial alarm runs while no hosts are connected (nothing reachable to stop yet), setting `dutiesDueAt`.
+		armed = await warm.alarm();
+		const everything = vi.spyOn(warm.api.service, "sweep");
+		const each = vi.spyOn(warm.api.service, "sweepHost");
+
+		const reconnectAt = clock;
+		armed = undefined;
+		await connect(warm, hosts[0]!);
+		expect(armed).toBe(reconnectAt + SWEEP_AFTER_CONNECT_MS);
+
+		// An unrelated alarm firing before 2 s keeps the coalesced 2 s wake intact without sweeping early.
+		clock = reconnectAt + 500;
+		await connect(warm, hosts[1]!);
+		const nextBeforeDue = await warm.alarm();
+		expect(nextBeforeDue).toBe(reconnectAt + SWEEP_AFTER_CONNECT_MS);
+		expect(each).not.toHaveBeenCalled();
+
+		// At t + 2 s, the alarm sweeps both returning hosts via `sweepHost` without a full `sweep()`.
+		everything.mockClear();
+		clock = reconnectAt + SWEEP_AFTER_CONNECT_MS;
+		const afterSweep = await warm.alarm();
+		expect(each.mock.calls.flat().sort()).toEqual(hosts.map((h) => h.hostId).sort());
+		expect(everything).not.toHaveBeenCalled();
+		expect(hosts.map(stops)).toEqual([1, 1]);
+		expect(afterSweep).toBeLessThanOrEqual(clock + STEADY_CHECK_MS);
+		await warm.close();
+
+		// Object reset within the 2 s window: create another overdue sandbox, reconnect, reset before 2 s,
+		// and verify the persisted 2 s alarm settles the host's owed work in the fresh object without waiting 60 s.
+		const prep = await stack(db, () => ++clock);
+		const host = hosts[0]!;
+		await connect(prep, host);
+		await call(prep, "POST", "/v1/sandboxes", { type: "microvm", autoStopMinutes: 1, wait: true });
+		await prep.close();
+
+		clock += 2 * 60_000;
+		armed = undefined;
+		const beforeReset = await stack(db, () => clock, { wakeAt });
+		await connect(beforeReset, host);
+		expect(armed).toBe(clock + SWEEP_AFTER_CONNECT_MS);
+		// Simulate Durable Object reset 500 ms later: in-memory state is gone, stored alarm survives at t + 2 s.
+		await beforeReset.close();
+		clock += 500;
+
+		const fresh = await stack(db, () => clock, { wakeAt });
+		await connect(fresh, host);
+		// Fire the persisted alarm at the original t + 2 s (well before 60 s).
+		clock = armed!;
+		const stopsBefore = stops(host);
+		await fresh.alarm();
+		expect(stops(host)).toBe(stopsBefore + 1);
+	});
+
+	it("has everything due looked over within a minute of a host connecting to an object that had nothing to do", async () => {
+		const db = new DatabaseSync(":memory:");
+		let clock = Date.now();
+		const first = await stack(db, () => ++clock);
+		const host = await join(first);
+		await first.close();
+
+		clock += 10 * 60_000;
+		const idle = await stack(db, () => clock, { wakeAt: () => undefined });
+		const duties = vi.spyOn(idle.api.service, "runDuties").mockResolvedValue(undefined);
+		// With no host there and nothing owed, it asks for no wake at all.
+		expect(await idle.alarm()).toBeUndefined();
+
+		const connectedAt = clock;
+		await connect(idle, host);
+		clock = connectedAt + SWEEP_AFTER_CONNECT_MS;
+		expect(await idle.alarm()).toBe(connectedAt + STEADY_CHECK_MS);
+		expect(duties).toHaveBeenCalledTimes(1);
+		clock = connectedAt + STEADY_CHECK_MS;
+		expect(await idle.alarm()).toBe(clock + STEADY_CHECK_MS);
+		expect(duties).toHaveBeenCalledTimes(2);
+	});
+
+	it("does what was asked for while everything due was being done, though a host coming back wakes it first", async () => {
+		const db = new DatabaseSync(":memory:");
+		let clock = Date.now();
+		const first = await stack(db, () => ++clock);
+		const host = await join(first);
+		await connect(first, host);
+		await call(first, "POST", "/v1/sandboxes", { type: "microvm", autoStopMinutes: 1, wait: true });
+		const [stored] = await first.api.store.sandboxes.list({ hostId: host.hostId });
+		if (stored?.stopsAt === undefined) throw new Error("The sandbox stops by itself");
+		await first.close();
+
+		// A second before it is due to stop.
+		clock = stored.stopsAt - 1000;
+		const busy = await stack(db, () => clock, { wakeAt: () => undefined });
+		const startedAt = clock;
+		vi.spyOn(busy.api.service, "sweepHost").mockResolvedValue(undefined);
+		const duties = vi.spyOn(busy.api.service, "runDuties").mockImplementationOnce(async () => {
+			// Written once the pass has gone by it, which asks for a wake when it is due.
+			await call(busy, "PATCH", `/v1/sandboxes/${stored.id}`, { name: "renamed" });
+			await connect(busy, host);
+			return undefined;
+		});
+		expect(await busy.alarm()).toBeLessThanOrEqual(startedAt + SWEEP_AFTER_CONNECT_MS);
+		clock = startedAt + SWEEP_AFTER_CONNECT_MS;
+		duties.mockResolvedValue(undefined);
+		// What was asked for has been done: the next is a minute away, not at once.
+		expect(await busy.alarm()).toBe(clock + STEADY_CHECK_MS);
+		expect(duties).toHaveBeenCalledTimes(2);
 	});
 });

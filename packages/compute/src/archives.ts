@@ -9,7 +9,7 @@ import { homeFor, randomSlug, resolvePath } from "./util.ts";
 const DEFAULT_MAX_ARCHIVE_BYTES = 4 * 1024 * 1024 * 1024;
 
 export function createArchives(
-	deps: Pick<MountsDeps, "backend" | "options" | "sandboxFor" | "requireRunning">,
+	deps: Pick<MountsDeps, "backend" | "options" | "sandboxFor" | "sandboxStillFor" | "requireRunning">,
 ): Pick<MountHandlers, "extractArchive"> {
 	const { backend, options } = deps;
 	const maxArchiveBytes = options.maxArchiveBytes ?? DEFAULT_MAX_ARCHIVE_BYTES;
@@ -43,6 +43,8 @@ export function createArchives(
 			try {
 				await streams.write(running.id, staged, checked, undefined, request.signal);
 				summary = check.end();
+				// However long it took to arrive, nothing of it is in place yet: whoever sent it may have lost their access since.
+				await deps.sandboxStillFor(principal, running, "files");
 			} catch (error) {
 				await cleanUp();
 				throw error;
