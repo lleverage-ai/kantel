@@ -566,6 +566,11 @@ export interface SandboxesStore {
 	): Promise<{ readonly items: SandboxRuns[]; readonly next?: SandboxRunsCursor }>;
 	/** The sandboxes with these IDs, deleted ones too, in no order. SQL stores read only `ReadSandbox`'s fields. */
 	sandboxesRead(ids: readonly string[]): Promise<ReadSandbox[]>;
+	/**
+	 * The ports a sandbox lists; none of one there isn't. Asked on every request to a port: SQL stores read that field
+	 * alone, as a sandbox's record is many times as large.
+	 */
+	sandboxPorts(id: string): Promise<StoredSandbox["ports"]>;
 	/** An account's sandboxes but deleted ones, in no order. SQL stores read only `SeenSandbox`'s fields. */
 	sandboxesSeen(accountId: string): Promise<SeenSandbox[]>;
 	/**
@@ -705,6 +710,7 @@ export function memorySandboxes(
 				return sandbox === undefined ? [] : [readSandboxOf(sandbox)];
 			});
 		},
+		sandboxPorts: async (id) => structuredClone(sandboxes.records.get(id)?.ports ?? []),
 		sandboxesSeen: async (accountId) =>
 			recordsOf(sandboxes)
 				.filter((sandbox) => sandbox.accountId === accountId && sandbox.state !== "deleted")

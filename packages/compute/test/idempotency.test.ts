@@ -633,7 +633,9 @@ describe("retries that need no key", () => {
 		const sandbox = await tom.createSandbox({ type: "microvm", wait: true });
 		const first = await tom.exposePort(sandbox.id, { port: 8080, public: true });
 		expect(await tom.exposePort(sandbox.id, { port: 8080, public: true })).toEqual(first);
-		expect(counts.exposePort).toBe(1);
+		// The relay is asked again, as it may have lost what the sandbox's record lists.
+		expect(counts.exposePort).toBe(2);
+		expect((await tom.listPorts(sandbox.id)).items).toEqual([first]);
 	});
 });
 

@@ -631,6 +631,16 @@ function behaves(open: () => Promise<Opened>, sql: boolean) {
 		expect(await store.sandboxesRead([sRun.id])).toEqual([
 			expect.objectContaining({ losing, deleteOwed, servedBefore }),
 		]);
+		// Its ports alone, as they are stored; none of one without any, nor of one there isn't.
+		const ports = [
+			{ port: 3000, url: "https://3000-a.test/", public: false, createdAt: 1 },
+			{ port: 8080, url: "https://8080-a.test/?q=\u00e9", public: true, createdAt: 2 },
+		];
+		await store.sandboxes.put({ ...sRun, ports });
+		expect(await store.sandboxPorts(sRun.id)).toEqual(ports);
+		await store.sandboxes.put({ ...sRun, ports: [] });
+		expect(await store.sandboxPorts(sRun.id)).toEqual([]);
+		expect(await store.sandboxPorts("sbx_none")).toEqual([]);
 		await store.sandboxes.put(sRun);
 
 		// environmentSandboxCounts: exact undeleted counts across environmentIds, legacy environmentId, and empty lists.
