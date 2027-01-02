@@ -5,7 +5,7 @@
 import { KantelError } from "@kantel/contracts";
 import { DISK_COPY_TIMEOUT_MS } from "./checked-calls.ts";
 import { hostWasAway } from "./host-errors.ts";
-import { type MoveId, moveLiveVersion, requireMoving } from "./move-records.ts";
+import { type MoveId, moveLiveVersion } from "./move-records.ts";
 import type { MovesOptions } from "./moves.ts";
 import {
 	HOST_FEATURES,
@@ -17,6 +17,7 @@ import {
 	type HostSandboxExportResult,
 	SANDBOX_MEMORY_KIND,
 } from "./protocol.ts";
+import { heldTo } from "./send-rules.ts";
 import type { HostRecord, PlacementRecord } from "./store.ts";
 
 /**
@@ -89,7 +90,7 @@ export function createMoveCopies(
 	>,
 ) {
 	const { store, hub, onHost, compute, closing, pauseUnlessClosed, clock, log } = options;
-	const { sendsBy, moment } = options.records;
+	const { moment } = options.records;
 	const moveReconnectWaitMs = options.moveReconnectWaitMs ?? MOVE_RECONNECT_WAIT_MS;
 
 	/**
@@ -195,7 +196,7 @@ export function createMoveCopies(
 	 * connection, and the same call again answers it: an export the version it made, an import its fetch under way
 	 * or done, a stop fenced on the first copy the sandbox stopped. Only while the host is back within
 	 * `moveReconnectWaitMs`, within the call's own time from its first send, and never once the service closes; any other
-	 * failure is the call's own. Each send is refused once the move isn't under way (`requireMoving`).
+	 * failure is the call's own. Each send is refused once the move isn't under way (`requireStanding`).
 	 * The call's time is `DISK_COPY_TIMEOUT_MS`, but an import on a host that reports its fetches' bytes
 	 * (`HOST_FEATURES.fetchBytes`), which goes on while its fetch moves (`watchCopy`), within
 	 * `MOVE_COPY_CEILING_MS`.
@@ -211,7 +212,6 @@ export function createMoveCopies(
 		// Its caller has just written how far the move is, or waited (to stop it, for its host) since: this copy's own sends may
 		// be far apart.
 		const since = moment();
-		const stands = (latest: PlacementRecord | undefined) => requireMoving(latest, operationId);
 		// An import on a host that reports its fetches' bytes is waited for while its fetch moves.
 		const watched =
 			method === HostMethods.sandboxImport && known?.facts?.features?.includes(HOST_FEATURES.fetchBytes) === true;
@@ -228,7 +228,7 @@ export function createMoveCopies(
 						await params(),
 						{
 							timeoutMs: Math.max(1, until - clock.now()),
-							onSend: sendsBy({ sandboxId, hostId, since, waited: true }, stands),
+							...heldTo(options.records, { sandboxId, hostId, since, waited: true }, { rule: "moving", operationId }),
 							...(stall === undefined ? {} : { signal: stall.signal }),
 						},
 						known,

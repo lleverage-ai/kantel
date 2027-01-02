@@ -10,15 +10,16 @@ import type { ReliableHub } from "./host-calls.ts";
 import { unanswered } from "./host-errors.ts";
 import type { HostRoom } from "./host-room.ts";
 import type { LeftCopies } from "./left-copies.ts";
-import { type PlacementRecords, requirePlaced } from "./placement-records.ts";
+import type { PlacementRecords } from "./placement-records.ts";
 import type { CreateSandboxInput, SandboxPlacement } from "./placing.ts";
 import { shapeIn } from "./placing-choice.ts";
 import { HostMethods, type HostSandbox, needsEgressPolicy } from "./protocol.ts";
 import { enforcesPolicy, sane, supportsGitSigning } from "./reported-host.ts";
 import { type Candidate, isRefusal, type Placement, place } from "./scheduler.ts";
+import { heldTo, placedAs } from "./send-rules.ts";
 import type { HostRecord, HostStore } from "./store.ts";
 import { createParams, createUpgradeCopies } from "./upgrade-copies.ts";
-import { mayMoveInstead, messageOf, moveTarget, nameOf, ownHost, requireUpgrading } from "./upgrade-outcomes.ts";
+import { mayMoveInstead, messageOf, moveTarget, nameOf, ownHost } from "./upgrade-outcomes.ts";
 import { createUpgradeRecords, type Upgrading, unsure } from "./upgrade-records.ts";
 
 /**
@@ -73,7 +74,7 @@ export interface Upgrades {
 
 export function createUpgrades(options: UpgradesOptions): Upgrades {
 	const { store, hub, onHost, log } = options;
-	const { placementOf, sendsBy, moment } = options.records;
+	const { placementOf, moment } = options.records;
 	const { reservedOn, reserve } = options.room;
 	const upgradeTimeoutMs = options.upgradeTimeoutMs ?? DISK_COPY_TIMEOUT_MS;
 	// What its placement keeps of an upgrade (`upgrade-records.ts`), and one whose files move (`upgrade-copies.ts`).
@@ -112,10 +113,11 @@ export function createUpgrades(options: UpgradesOptions): Upgrades {
 				{ ...createParams(upgrading, here, nameOf(intent, upgrading.source)), operationId },
 				{
 					timeoutMs: upgradeTimeoutMs,
-					onSend: sendsBy({ sandboxId, hostId: own.id, since }, (latest) => {
-						requireUpgrading(latest, operationId);
-						requirePlaced(latest, upgrading.source);
-					}),
+					...heldTo(
+						options.records,
+						{ sandboxId, hostId: own.id, since },
+						{ rule: "upgrading", operationId, at: placedAs(upgrading.source) },
+					),
 				},
 				own,
 			);

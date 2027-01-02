@@ -14,6 +14,7 @@
  * What fails after a send that went unanswered says so (`HostCallError.unanswered`), as it does without this: whether it
  * was carried out isn't known. Nothing here is Node-only.
  */
+import { isKantelError } from "@kantel/contracts";
 import { HostCallError } from "./host-call-error.ts";
 import type { HostHub } from "./hub.ts";
 import { beforeSend, type CallOptions, UNKNOWN_OPERATION } from "./hub-calls.ts";
@@ -157,8 +158,8 @@ export interface HostCallOptions extends CallOptions {
 	readonly once?: true;
 }
 
-/** As `HostCallOptions.onSend`, before each try at opening a stream. */
-export interface HostOpenOptions {
+/** As `HostCallOptions.onSend`, before each try at opening a stream, and `CallOptions.sentFor`. */
+export interface HostOpenOptions extends Pick<OpenOptions, "sentFor"> {
 	readonly onSend?: HostCallOptions["onSend"];
 }
 
@@ -404,6 +405,9 @@ export function createReliableHub(
 						}),
 					);
 				} catch (error) {
+					// Refused by the gateway with the host's link (`CallOptions.sentFor`): this send never left, and the one before may
+					// have been done.
+					if (isKantelError(error)) throw lost ?? error;
 					if (!(error instanceof HostCallError)) throw error;
 					if (lost !== undefined && !error.disconnected) {
 						// The host can't say what came of it, or the wait ended before it was asked: unknown, as it was.
@@ -454,7 +458,7 @@ export function createReliableHub(
 	const open = async <S>(
 		hostId: string,
 		sink: PortSink,
-		onSend: HostOpenOptions["onSend"],
+		{ onSend, sentFor }: HostOpenOptions,
 		attempt: (sink: PortSink, opening: OpenOptions) => Promise<S>,
 		close: (opened: S) => void,
 	): Promise<S> => {
@@ -503,7 +507,7 @@ export function createReliableHub(
 						data: (data) => pass(data.byteLength, (to) => to.data(data)),
 						end: (reason) => pass(undefined, (to) => to.end(reason)),
 					},
-					{ timeoutMs: left, signal },
+					{ timeoutMs: left, signal, ...(sentFor === undefined ? {} : { sentFor }) },
 				);
 				try {
 					const opened = await Promise.race([ends.of(opening), tooMuch]);
@@ -533,19 +537,19 @@ export function createReliableHub(
 			call,
 			reached: (hostId) => reached(hostId),
 			expected: (hostId, seen) => hub.connected(hostId) || now() < until(hostId, seen),
-			openPort: (hostId, sandboxId, port, sink, { onSend } = {}) =>
+			openPort: (hostId, sandboxId, port, sink, how = {}) =>
 				open<PortStream>(
 					hostId,
 					sink,
-					onSend,
+					how,
 					(each, opening) => hub.openPort(hostId, sandboxId, port, each, opening),
 					(opened) => opened.close(),
 				),
-			openFile: (hostId, params, sink, { onSend } = {}) =>
+			openFile: (hostId, params, sink, how = {}) =>
 				open<OpenedFile>(
 					hostId,
 					sink,
-					onSend,
+					how,
 					(each, opening) => hub.openFile(hostId, params, each, opening),
 					(opened) => opened.stream.close(),
 				),

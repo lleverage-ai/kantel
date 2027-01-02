@@ -28,6 +28,7 @@ import type { FileOpenParams, OpenedFile, PortSink, PortStream } from "./hub-str
 import { createJoining, type Joining } from "./joining.ts";
 import { createLeftCopies, type LeftCopies } from "./left-copies.ts";
 import { createMoves, type Moves } from "./moves.ts";
+import { createHubForPeers } from "./peer-calls.ts";
 import { createPlacementRecords, isPlaced, type SandboxAt, type SpokenOn } from "./placement-records.ts";
 import { createPlacing, type Placing } from "./placing.ts";
 import { type HostHello, HostMethods, SANDBOX_MEMORY_KIND } from "./protocol.ts";
@@ -37,6 +38,7 @@ import { createSandboxCalls } from "./sandbox-calls.ts";
 import { createSandboxDeletes } from "./sandbox-deletes.ts";
 import { createSandboxReports, type HelloReports, type SandboxReports } from "./sandbox-reports.ts";
 import { sizeOn } from "./scheduler.ts";
+import { createStatedCalls } from "./stated-calls.ts";
 import type { HostRecord, HostStore, PlacementRecord } from "./store.ts";
 import { createTemplateBuilds, type TemplateBuilds } from "./template-builds.ts";
 import { createUpgrades, type Upgrades } from "./upgrades.ts";
@@ -473,7 +475,28 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 			return local.openFile(hostId, sent as typeof params, sink, opening);
 		},
 	};
-	const returning = createReliableHub(cluster === undefined ? called : cluster.route(called), {
+	// A host connected here answers on the link it has here, if on any. One connected to another replica is on the one its
+	// record names before the call: an answer that comes on a later one is left to that one's events.
+	const spokenOn: SpokenOn = async (hostId, known) => ({
+		hostId,
+		connection: local.connected(hostId)
+			? linkOf(hostId)?.connection
+			: (known ?? (await store.getHost(hostId)))?.connection,
+	});
+	const records = createPlacementRecords({ store, clock });
+	const { hostOf, placementOf, applyReport } = records;
+	// Calls whose answer says how the sandbox is, recorded as they are answered (`stated-calls.ts`).
+	const stated = createStatedCalls({
+		store,
+		connected: (hostId) => hub.connected(hostId),
+		records,
+		spokenOn,
+		clock,
+		saidSince,
+	});
+	// What other gateways pass on to this one, for the hosts connected here (`peer-calls.ts`).
+	const forPeers = createHubForPeers({ hub: called, records, stated });
+	const returning = createReliableHub(cluster === undefined ? called : cluster.route(called, forPeers), {
 		host: (hostId) => store.getHost(hostId),
 		now: () => clock.now(),
 		callTimeoutMs: options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
@@ -487,16 +510,6 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	cluster?.onRemoteChange((hostId) => compute.link?.hostConnection?.(hostId, hub.connected(hostId)));
 
 	const onHost = createCheckedCalls({ store, hub });
-	// A host connected here answers on the link it has here, if on any. One connected to another replica is on the one its
-	// record names before the call: an answer that comes on a later one is left to that one's events.
-	const spokenOn: SpokenOn = async (hostId, known) => ({
-		hostId,
-		connection: local.connected(hostId)
-			? linkOf(hostId)?.connection
-			: (known ?? (await store.getHost(hostId)))?.connection,
-	});
-	const records = createPlacementRecords({ store, clock });
-	const { hostOf, placementOf, applyReport } = records;
 
 	// Copies still to be deleted on their hosts, and lost hosts' fences (`left-copies.ts`).
 	const copies = createLeftCopies({
@@ -613,7 +626,7 @@ export function createHostsService(options: HostsServiceOptions): HostsService {
 	// What an operator changes of a host (`host-changes.ts`).
 	const changes = createHostChanges({ store, hub, hostOf, view, welcomes, clock });
 	// Calls to placed sandboxes, and their deletes (`sandbox-calls.ts`, `sandbox-deletes.ts`).
-	const calls = createSandboxCalls({ store, hub, onHost, records, spokenOn, compute, clock, saidSince });
+	const calls = createSandboxCalls({ hub, onHost, records, stated, compute });
 	const deleteSandbox = createSandboxDeletes({ store, hub, onHost, placementOf, copies, reports, log });
 
 	return {

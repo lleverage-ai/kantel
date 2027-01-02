@@ -310,7 +310,8 @@ describe("gateway replicas", () => {
 		await connects(b, running);
 		await a.service.sandboxes.call(ID, HostMethods.stop);
 		expect(await state()).toBe("stopped");
-		const answer = a.hold("updatePlacement");
+		// Written by the one it was relayed to, which the host answered.
+		const answer = b.hold("updatePlacement");
 		const stopping = a.service.sandboxes.call(ID, HostMethods.start);
 		await answer.entered;
 		await connects(a);

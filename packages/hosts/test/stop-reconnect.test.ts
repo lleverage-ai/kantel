@@ -9,6 +9,7 @@ import { createMemoryRelayStore } from "../src/relay-store.ts";
 import { createHostsService } from "../src/service.ts";
 import { createMemoryHostStore } from "../src/store.ts";
 import { createTunnelTickets } from "../src/tunnel.ts";
+import { turn } from "./barrier.ts";
 import { FakeHost } from "./fake-host.ts";
 
 const ROOT = { userId: "usr_root", name: "Root", superAdmin: true };
@@ -140,6 +141,8 @@ describe("a stop while its host is away", () => {
 		const { api, root, host, sandbox, skip } = await setup();
 		host.connection.closed(1006, "gone");
 		await root.stopSandbox(sandbox.id);
+		// Its first send has failed by then, which the wait for its host is counted from.
+		await turn();
 		skip(STOP_RECONNECT_WAIT_MS + 1);
 		await api.service.idle();
 		const stopped = await root.getSandbox(sandbox.id);

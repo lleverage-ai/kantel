@@ -16,7 +16,8 @@ It doesn't decide who may use which sandbox, which is `@kantel/compute`'s, only 
 | `scheduler.ts`, `placing*.ts` | Which host a create goes on, and what becomes of it once the host has answered, or hasn't |
 | `moves.ts`, `move-*.ts`, `upgrades.ts`, `upgrade-*.ts` | A microVM moved to another host, and an isolate made a microVM |
 | `hub*.ts`, `host-calls.ts` | The hosts' connections, and calls that outlast a dropped one |
-| `cluster.ts` | Several gateway replicas: a call for a host connected to another goes to that one |
+| `cluster.ts`, `peer-calls.ts` | Several gateway replicas: a call for a host connected to another goes to that one |
+| `send-rules.ts`, `stated-calls.ts` | What must still hold of a sandbox as its host is sent something, and its answer recorded |
 | `held-hosts.ts`, `held-link.ts`, `link-holder.ts` | A host's connection held somewhere other than the control plane, as on Cloudflare |
 | `tunnel.ts`, `ports.ts`, `desktop.ts`, `relay-access.ts` | Ways into a sandbox from outside, and ending them when access does |
 | `store.ts`, `store/`, `relay-store.ts` | The records, in SQL or in memory: `store.ts` is the way in, with each kind of record's two stores in `store/` |
@@ -32,7 +33,8 @@ It doesn't decide who may use which sandbox, which is `@kantel/compute`'s, only 
 2. `backend-commands.ts` makes it a `sandbox.exec` with the command's ID, and `sandbox-calls.ts` looks up the sandbox's
    host.
 3. `checked-calls.ts` refuses it where the host couldn't enforce what the call carries, `host-calls.ts` waits for a host
-   whose link has just dropped, and `cluster.ts` passes it on when the host is connected to another replica.
+   whose link has just dropped, and `cluster.ts` passes it on when the host is connected to another replica. Whichever
+   has the host's link checks, as it sends the call, that the sandbox is still placed there as it was (`send-rules.ts`).
 4. `hub-calls.ts` sends it on the host's WebSocket and waits for the answer with its ID.
 5. `kantel-host` runs it in the guest ([apps/host](../../apps/host/README.md#one-call-from-the-websocket-to-the-guest)).
 

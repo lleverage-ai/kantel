@@ -1,14 +1,17 @@
 // Gateway replicas reaching each other (`@kantel/hosts/cluster`): a call or a port stream for a host connected to
 // another replica goes to that replica, which runs it on the host's connection.
 //
-//   POST /v1/hosts/cluster/call         a host call; the answer is NDJSON: {"event"} lines, then {"result"} or {"error"}
+//   POST /v1/hosts/cluster/call         a host call; the answer is NDJSON: {"event"} lines, then {"result"} or {"error"},
+//                                       with "recorded" where what it says of its sandbox is recorded already. Asked with
+//                                       `sentFor`, it may be {"refused"}: the sandbox isn't placed as it was any more
 //   POST /v1/hosts/cluster/rewelcome    sends a host its welcome again
 //   POST /v1/hosts/cluster/remesh       sends a host its mesh peers as they are now
 //   POST /v1/hosts/cluster/disconnect   closes a host's connection (its credential was revoked)
 //   POST /v1/hosts/cluster/usage        a usage tick from a host connected to the sender, kept here too
 //   GET  /v1/hosts/cluster/port         a WebSocket: "open" once the sandbox's port is, then its bytes both ways. Asked
 //                                       with `acks=1` it says "open acks", and takes how much its asker's reader has
-//                                       taken in all as text, for the host to keep within a window of that
+//                                       taken in all as text, for the host to keep within a window of that. Its
+//                                       `sentFor` is as a call's, and refused with close code 4011
 //
 // Each request is signed with the sending replica's Ed25519 key (`x-kantel-replica`, `-at`, `-nonce`, `-signature`);
 // the receiver checks it against the key the sender registered in the database, and serves it only for a host
@@ -27,6 +30,10 @@ import {
 	type PeerTransport,
 	type ReplicaKey,
 	type ReplicaRecord,
+	refusedWith,
+	type SaidRefusal,
+	saidRefusal,
+	sentForIn,
 	signPeerRequest,
 } from "@kantel/hosts/cluster";
 import { beforeSend, closeQuietly, HostCallError, type PortStream } from "@kantel/hosts/hub";
@@ -70,6 +77,8 @@ const PEER_OPERATIONS = new Set(["call", "call-again", "rewelcome", "remesh", "d
 
 /** A relayed port that didn't open because its host's link was down or dropped: it may be opened again. */
 const PEER_HOST_GONE = 4010;
+/** A relayed port that wasn't opened by what it was asked for (`CallOptions.sentFor`): the reason is the refusal, as JSON. */
+const PEER_REFUSED = 4011;
 
 /** What a relayed port says once it is open, and once it is open and takes acks: a replica from before those writes all it is sent to the port. */
 const PORT_OPEN = "open";
@@ -141,6 +150,7 @@ export function createPeerTransport(options: {
 					...(callOptions.operationId === undefined ? {} : { operationId: callOptions.operationId }),
 					...(callOptions.run === undefined ? {} : { run: callOptions.run }),
 					...(callOptions.timeoutMs === undefined ? {} : { timeoutMs: callOptions.timeoutMs }),
+					...(callOptions.sentFor === undefined ? {} : { sentFor: callOptions.sentFor }),
 				},
 				callOptions.signal,
 			);
@@ -175,6 +185,9 @@ export function createPeerTransport(options: {
 					const message = JSON.parse(line) as {
 						event?: HostEvent;
 						result?: unknown;
+						/** With a result or an error: what it says of its sandbox is recorded. */
+						recorded?: boolean;
+						refused?: SaidRefusal;
 						error?: {
 							code: string;
 							message: string;
@@ -186,8 +199,12 @@ export function createPeerTransport(options: {
 							run?: string;
 						};
 					};
+					if (message.recorded === true) callOptions.onRecorded?.();
 					if (message.event !== undefined) callOptions.onEvent?.(message.event);
-					else if (message.error !== undefined) {
+					else if (message.refused !== undefined) {
+						await reader.cancel().catch(() => undefined);
+						throw refusedWith(message.refused);
+					} else if (message.error !== undefined) {
 						await reader.cancel().catch(() => undefined);
 						const { disconnected, run, ...error } = message.error;
 						throw new HostCallError(error, {
@@ -218,13 +235,14 @@ export function createPeerTransport(options: {
 		async wake(peer) {
 			await tell(peer, "wake", {}, USAGE_TIMEOUT_MS);
 		},
-		async openPort(peer, hostId, sandboxId, port, sink, { timeoutMs, signal } = {}) {
+		async openPort(peer, hostId, sandboxId, port, sink, { timeoutMs, signal, sentFor } = {}) {
 			const query = new URLSearchParams({
 				host: hostId,
 				sandbox: sandboxId,
 				port: String(port),
 				...(timeoutMs === undefined ? {} : { timeout: String(timeoutMs) }),
 				...(sink.acks === true ? { acks: "1" } : {}),
+				...(sentFor === undefined ? {} : { sentFor: JSON.stringify(sentFor) }),
 			}).toString();
 			const signed = await beforeSend(
 				signPeerRequest(options.key, { from: options.replicaId, to: peer.id }, "port", query),
@@ -297,7 +315,9 @@ export function createPeerTransport(options: {
 				socket.on("close", (code, reason) => {
 					settled();
 					const text = reason.toString();
-					if (!opened && code === 4004) reject(new HostCallError({ code: "not_found", message: text }));
+					const refused = !opened && code === PEER_REFUSED ? refusalIn(text) : undefined;
+					if (refused !== undefined) reject(refusedWith(refused));
+					else if (!opened && code === 4004) reject(new HostCallError({ code: "not_found", message: text }));
 					else if (!opened && code === PEER_HOST_GONE)
 						reject(new HostCallError({ code: "unavailable", message: text }, { disconnected: true }));
 					else if (!opened && code === refusalCode(404))
@@ -312,6 +332,15 @@ export function createPeerTransport(options: {
 			});
 		},
 	};
+}
+
+/** The refusal a relayed port was closed with. */
+function refusalIn(reason: string): SaidRefusal | undefined {
+	try {
+		return JSON.parse(reason) as SaidRefusal;
+	} catch {
+		return undefined;
+	}
 }
 
 /** A usage tick's request, read before it is known who signed it, to check that with whether they hold its host. */
@@ -414,6 +443,7 @@ export async function createGatewayCluster(options: {
 				timeoutMs?: number;
 				operationId?: string;
 				run?: string;
+				sentFor?: unknown;
 				welcome?: HostWelcome;
 				code?: number;
 				reason?: string;
@@ -442,6 +472,9 @@ export async function createGatewayCluster(options: {
 					// The caller went away.
 				}
 			};
+			const sentFor = sentForIn(input.sentFor);
+			let recorded = false;
+			const answered = (answer: object) => line({ ...answer, ...(recorded ? { recorded } : {}) });
 			const send = async () => {
 				if (signal.aborted || (left !== undefined && left <= 0)) {
 					throw new HostCallError({ code: "timeout", message: "The call ended before it was sent" });
@@ -451,7 +484,11 @@ export async function createGatewayCluster(options: {
 					...(left === undefined ? {} : { timeoutMs: left }),
 					...(input.operationId === undefined ? {} : { operationId: input.operationId }),
 					...(input.run === undefined ? {} : { run: input.run }),
+					...(sentFor === undefined ? {} : { sentFor }),
 					onEvent: (event) => line({ event }),
+					onRecorded: () => {
+						recorded = true;
+					},
 					signal,
 				});
 			};
@@ -460,9 +497,12 @@ export async function createGatewayCluster(options: {
 					controller = started;
 					send()
 						.then(
-							(result) => line({ result: result ?? null }),
-							(error: unknown) =>
-								line({
+							(result) => answered({ result: result ?? null }),
+							(error: unknown) => {
+								// Said only to one that asked by it: one from before this would take it for no answer at all.
+								const refused = sentFor === undefined ? undefined : saidRefusal(error);
+								if (refused !== undefined) return line({ refused });
+								answered({
 									error:
 										error instanceof HostCallError
 											? {
@@ -482,7 +522,8 @@ export async function createGatewayCluster(options: {
 													...(error.run === undefined ? {} : { run: error.run }),
 												}
 											: { code: "internal", message: "The call failed on the replica holding the host" },
-								}),
+								});
+							},
 						)
 						.finally(() => {
 							try {
@@ -512,6 +553,7 @@ export async function createGatewayCluster(options: {
 				const port = Number(url.searchParams.get("port"));
 				const timeout = Number(url.searchParams.get("timeout"));
 				const left = timeLeft(cameAt, Number.isFinite(timeout) && timeout > 0 ? timeout : undefined);
+				const sentFor = sentForIn(JSON.parse(url.searchParams.get("sentFor") ?? "null"));
 				if (left !== undefined && left <= 0) {
 					return refuseUpgrade(incoming, socket, head, 504, "The stream took too long to open", sockets);
 				}
@@ -550,7 +592,11 @@ export async function createGatewayCluster(options: {
 									else closeQuietly(accepted, 1000, reason);
 								},
 							},
-							{ ...(left === undefined ? {} : { timeoutMs: left }), signal: gone.signal },
+							{
+								...(left === undefined ? {} : { timeoutMs: left }),
+								...(sentFor === undefined ? {} : { sentFor }),
+								signal: gone.signal,
+							},
 						)
 						.then(
 							(opened) => {
@@ -560,6 +606,8 @@ export async function createGatewayCluster(options: {
 								if (ended !== undefined) closeQuietly(accepted, 1000, ended);
 							},
 							(error: unknown) => {
+								const refused = sentFor === undefined ? undefined : saidRefusal(error);
+								if (refused !== undefined) return closeQuietly(accepted, PEER_REFUSED, JSON.stringify(refused));
 								const notFound = error instanceof HostCallError && error.code === "not_found";
 								const hostGone = error instanceof HostCallError && error.disconnected;
 								closeQuietly(

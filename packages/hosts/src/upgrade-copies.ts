@@ -8,17 +8,9 @@ import { DISK_COPY_TIMEOUT_MS, type OnHost } from "./checked-calls.ts";
 import { GUEST_FEATURES, HOST_FEATURES, type HostExecResult, HostMethods, type HostSandbox } from "./protocol.ts";
 import { sane } from "./reported-host.ts";
 import type { Placement } from "./scheduler.ts";
+import { heldTo } from "./send-rules.ts";
 import { admits, type HostRecord, type PlacementRecord } from "./store.ts";
-import {
-	failedCopy,
-	handedOver,
-	type Intent,
-	messageOf,
-	named,
-	nameOf,
-	requireUpgrading,
-	takingOver,
-} from "./upgrade-outcomes.ts";
+import { failedCopy, handedOver, type Intent, messageOf, named, nameOf, takingOver } from "./upgrade-outcomes.ts";
 import { type UpgradeRecords, type Upgrading, unsure } from "./upgrade-records.ts";
 import type { UpgradedSandbox, UpgradesOptions } from "./upgrades.ts";
 import { createWorkspaceFiles } from "./workspace-files.ts";
@@ -61,7 +53,7 @@ export function createUpgradeCopies(
 		Pick<UpgradeRecords, "clearUpgrade" | "intend" | "rollBackCopy">,
 ) {
 	const { store, onHost, clock, log, clearUpgrade, intend, rollBackCopy } = options;
-	const { settle, sendsBy, moment } = options.records;
+	const { settle, moment } = options.records;
 	const { reserve } = options.room;
 	const { cleanUpSource, oweCleanup } = options.copies;
 	const moveLimits = options.upgradeMoveLimits ?? UPGRADE_MOVE_LIMITS;
@@ -141,10 +133,12 @@ export function createUpgradeCopies(
 		// first have waited for the ones before.
 		const since = moment();
 		const send: OnHost = (hostId, method, params, how, known) => {
-			const onSend = sendsBy({ sandboxId, hostId, since, waited: true }, (latest) =>
-				requireUpgrading(latest, operationId),
+			const held = heldTo(
+				options.records,
+				{ sandboxId, hostId, since, waited: true },
+				{ rule: "upgrading", operationId },
 			);
-			return onHost(hostId, method, params, { ...how, onSend }, known);
+			return onHost(hostId, method, params, { ...how, ...held }, known);
 		};
 		const { listWorkspace, moveFiles } = createWorkspaceFiles({ onHost: send, moveLimits, place: options.filePlace });
 		await send(

@@ -29,6 +29,7 @@ import {
 	type SandboxTier,
 } from "./protocol.ts";
 import type { Candidate, Shape } from "./scheduler.ts";
+import { notMadeAnyMore, placedAs } from "./send-rules.ts";
 import { type HostRecord, type HostStore, isLeftover, type PlacementRecord, type SaidOn } from "./store.ts";
 
 export interface CreateSandboxInput {
@@ -394,11 +395,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 
 	/** Refuses a create or fork that waited for its host, never sent, where its admission went meanwhile. */
 	const requireStarting = async (admitted: PlacementRecord): Promise<void> => {
-		if (await stillStarting(admitted)) return;
-		throw new KantelError(
-			"conflict",
-			"The sandbox was deleted, or made again, before its host could be asked to make it",
-		);
+		if (!(await stillStarting(admitted))) throw notMadeAnyMore();
 	};
 
 	/** Leaves the placement of a create that made a lost host's sandbox again, and failed, as `putBackLost` says. */
@@ -527,6 +524,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 							: input.from !== undefined
 								? { timeoutMs: DISK_COPY_TIMEOUT_MS }
 								: {}),
+						sentFor: { rule: "making", sandboxId: placement.sandboxId, at: placedAs(placement) },
 						onAskAgain: () => stillStarting(placement),
 						async onSend(waited, again) {
 							if (waited && !again) await requireStarting(placement);
@@ -614,6 +612,7 @@ export function createPlacing(options: PlacingOptions): Placing {
 					},
 					{
 						timeoutMs: DISK_COPY_TIMEOUT_MS,
+						sentFor: { rule: "making", sandboxId: placement.sandboxId, at: placedAs(placement) },
 						onAskAgain: () => stillStarting(placement),
 						async onSend(waited, again) {
 							if (waited && !again) await requireStarting(placement);

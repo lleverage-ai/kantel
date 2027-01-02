@@ -12,6 +12,7 @@ import type { HostHub } from "./hub.ts";
 import { type Connection, type HubConnections, send } from "./hub-connections.ts";
 import { isObject } from "./is-object.ts";
 import { encodeStreamFrame, FILE_STREAM_WINDOW_BYTES, type HostFileOpen, HostMethods } from "./protocol.ts";
+import type { SentFor } from "./send-rules.ts";
 import { createPortWriter, FILE_LEAST_BYTES } from "./stream-window.ts";
 
 /** How long a stream may take to open. */
@@ -20,6 +21,8 @@ export interface OpenOptions {
 	readonly timeoutMs?: number;
 	/** Ends the wait for it, as `CallOptions.signal` does. */
 	readonly signal?: AbortSignal;
+	/** As `CallOptions.sentFor`. */
+	readonly sentFor?: SentFor;
 }
 
 /** One end of a port stream: bytes from the sandbox's port arrive at `data`. */
