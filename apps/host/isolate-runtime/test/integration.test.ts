@@ -57,6 +57,51 @@ d("health and protocol", () => {
 	});
 });
 
+d("the devices of /dev", () => {
+	it("gives the shell as many zeros or random bytes as head asks for, in a file the workspace keeps", async () => {
+		const r = await c.exec(
+			"dev-head",
+			"head -c 8000000 /dev/zero > zeros; head -c 1M /dev/urandom > random; wc -c < zeros",
+		);
+		expect(r).toMatchObject({ exitCode: 0, stdout: "8000000\n", stderr: "" });
+		const files = r.manifest as Record<string, { size: number }>;
+		expect([files.zeros.size, files.random.size, Object.keys(files).length]).toEqual([8_000_000, 2 ** 20, 2]);
+	});
+	it("refuses a command that would read one without an end, with what to do, and goes on", async () => {
+		const began = Date.now();
+		const r = await c.exec(
+			"dev-endless",
+			"cat /dev/zero > f; echo $?; tr -dc a-z < /dev/urandom | head -c 8; wc -c < f",
+		);
+		expect(r).toMatchObject({ exitCode: 0, stdout: "1\n0\n" });
+		expect(r.terminated).toBeUndefined();
+		expect(r.stderr).toContain("cat: /dev/zero: it has no end\n");
+		expect(r.stderr).toContain("kantel: /dev/zero has no end, and this shell reads a file whole.");
+		expect(Date.now() - began).toBeLessThan(4000);
+	});
+	it("adds what is written to stderr by name to the stderr", async () => {
+		const r = await c.exec("dev-stderr", `ls nothere; awk 'BEGIN { print "é" > "/dev/stderr"; print "out" }'`);
+		expect(r).toMatchObject({ exitCode: 0, stdout: "out\n" });
+		expect(r.stderr).toMatch(/^ls: .*\né\n$/);
+	});
+	it("gives python each of them, and ends only the run that reads one without an end", async () => {
+		const reads = `for name in ("null", "zero", "full", "urandom"):
+    print(name, len(open("/dev/" + name, "rb").read(70000)))
+open("/dev/null", "w").write("x"); open("/dev/zero", "w").write("x")
+try:
+    with open("/dev/full", "w") as f: f.write("x")
+except OSError as e: print(e.strerror)
+print(open("/dev/zero", "rb").read(3))`;
+		const r = await c.exec("dev-python", `python - <<'E'\n${reads}\nE`);
+		expect(r.stdout).toBe(
+			"null 0\nzero 70000\nfull 70000\nurandom 70000\nNo space left on device\nb'\\x00\\x00\\x00'\n",
+		);
+		const endless = await c.exec("dev-python", 'python -c \'open("/dev/zero", "rb").read()\'; echo after $?');
+		expect(endless.stdout).toMatch(/^after [1-9]\d*\n$/);
+		expect((await c.exec("dev-python", "echo still here")).stdout).toBe("still here\n");
+	});
+});
+
 d("shell parity with sandbox.ts", () => {
 	beforeAll(async () => {
 		if (RUN) await c.load("sh");

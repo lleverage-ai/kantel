@@ -3,6 +3,7 @@
 // provider, through the runtime's ops) in one commit, whose catch-up is the next manifest. The default filesystem of
 // createShell (shell/index.js); an embedder gives its own with the same shape (see `ShellFilesystem` there).
 import { InMemoryFs } from "just-bash/browser";
+import { addDevices } from "./devices.js";
 import { readError } from "./fs-errors.js";
 
 export const ROOT = "/workspace";
@@ -145,6 +146,8 @@ export function manifestFilesystem(ops) {
 		};
 		const fs = new InMemoryFs();
 		const entryAt = entries(fs);
+		const devices = addDevices(fs, { random: (bytes) => ops.op_kt_random(bytes) });
+		fs.firstBytes = devices.firstBytes;
 		await fs.mkdir(ROOT, { recursive: true });
 		const baseDataSize = fs.data.size;
 		const now = new Date();
@@ -294,7 +297,7 @@ export function manifestFilesystem(ops) {
 		/** Why files of the command's couldn't be read, where it is the isolate's memory, in one line for its stderr: most
 		 * of just-bash's commands take any file they can't read for a missing one. */
 		const unreadable = () => {
-			if (unread.size === 0) return undefined;
+			if (unread.size === 0) return devices.unreadable();
 			const [first] = unread;
 			const more = unread.size - 1;
 			const files = more === 0 ? `${first} is` : `${first} and ${more} more file${more === 1 ? "" : "s"} are`;
@@ -421,7 +424,7 @@ export function manifestFilesystem(ops) {
 			return { ...saved, commit: unsaved, lazyReads };
 		}
 
-		return { fs, childIndex, unchanged, finish, adoptStaged, unreadable };
+		return { fs, childIndex, unchanged, finish, adoptStaged, unreadable, stderr: devices.stderr };
 	}
 
 	return { open };

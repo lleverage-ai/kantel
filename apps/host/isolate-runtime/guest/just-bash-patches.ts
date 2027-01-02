@@ -39,7 +39,38 @@ function redirectErrors(source: string): string {
 	);
 }
 
+/**
+ * `head -c <bytes>` of a file without an end (/dev/zero) asks the filesystem for that many bytes, where any other command
+ * reads a file whole: `fs.firstBytes(path, n)` answers them, or undefined for a file that is read as ever. No more are asked
+ * for than one past the most a command may output, which just-bash then refuses itself.
+ */
+function headOfADevice(source: string): string {
+	return replaceOnce(
+		source,
+		/(async function \w+\((\w+),(\w+),(\w+),\w+\)\{let\{quiet:\w+,verbose:\w+,files:\w+\}=\3;.{0,300}?let (\w+)=Math\.min\(\2\.limits\.maxOutputSize,\2\.limits\.maxStringLength\).{0,500}?let (\w+)=)(await \w+\(\2\.fs,(\w+)\));/g,
+		(_match, before, context, options, command, most, _contents, read, path) =>
+			`${before}(${command}==="head"&&${options}.bytes!==null?` +
+			`${context}.fs.firstBytes?.(${path},Math.min(${options}.bytes,${most}+1)):void 0)??${read};`,
+		"head-of-a-device",
+	);
+}
+
+/**
+ * `head -c 1M` is 1048576 bytes, and `head -c 1x` an error, as GNU head has them. just-bash 3.6 reads the digits alone: 1M
+ * was one byte, without an error. The shell installs the hook (`globalThis.__justBashByteCount(text)`, NaN for no count).
+ */
+function byteCounts(source: string): string {
+	const counted = (text: string) => `(globalThis.__justBashByteCount?.(${text})??parseInt(${text},10))`;
+	return replaceOnce(
+		source,
+		/(if\(\w+==="-c"&&\w+\+1<(\w+)\.length\)(\w+)=)parseInt\((\2\[\+\+\w+\]),10\)(;else if\((\w+)\.startsWith\("-c"\)\)\3=)parseInt\((\6\.slice\(2\)),10\)(;else if\(\6\.startsWith\("--bytes="\)\)\3=)parseInt\((\6\.slice\(8\)),10\)/g,
+		(_match, first, _args, _bytes, next, second, _arg, short, third, long) =>
+			`${first}${counted(next)}${second}${counted(short)}${third}${counted(long)}`,
+		"byte-counts",
+	);
+}
+
 /** just-bash's browser bundle as the isolate runs it. */
 export function patchJustBashBrowser(source: string): string {
-	return redirectErrors(source);
+	return byteCounts(headOfADevice(redirectErrors(source)));
 }

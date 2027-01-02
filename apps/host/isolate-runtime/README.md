@@ -24,10 +24,14 @@ It speaks kantel-host's existing isolate protocol (`GET /healthz`, `POST /warm`,
   is too large says so, and `<>` and `awk`'s append create a file only when it is missing, never over one they couldn't
   read) and `guest/just-bash-patches.ts` (the guest build applies it: a filesystem error a redirection meets fails
   only its own command, not the whole script).
+  `/dev` has `null`, `zero`, `full`, `random` and `urandom`, which do what Linux's do with one exception
+  (`guest/shell/devices.js`): the shell reads a file whole, so of one without an end only `head -c <bytes>` can read, and
+  anything else is an error that says so. `/dev/stdin` and `/dev/stdout` are there for redirections alone, and no other
+  file can be made in `/dev`.
 - **node:** agent JavaScript (and `.ts` with types stripped) in a fresh isolate per run — `node -e`/`-p`/a
   script/`-`/`-v`, `console`, `process`, a `node:fs` over the sandbox's files, `path`/`util`/`os`/`events`/`buffer`/
   `crypto`/`stream`/`readline`/`url`/`assert`/`timers`/`zlib`, relative CommonJS and ESM imports, `fetch` and timers
-  through the egress. No npm packages, no `child_process`, no servers.
+  through the egress. No npm packages, no `child_process`, no servers, and no `/dev` (opening `/dev/null` is an `ENOENT`).
 - **python:** Pyodide 3.14 (pinned) restored from a memory snapshot, in a fresh isolate per run — `python -c`/a
   script/`-`/`-m`/`-V`, print capture, `sys.argv`/`sys.stdin`, exit codes, the sandbox's files under `/workspace`,
   network through the egress (`pyfetch`, `from js import fetch`), and the packages that ship with Pyodide (numpy at

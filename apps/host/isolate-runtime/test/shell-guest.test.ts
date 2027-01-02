@@ -3,9 +3,11 @@
 // installed by bun, and guest/just-bash-patches.ts, applied here as the guest build applies it).
 
 import { describe, expect, it } from "bun:test";
+import { randomFillSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { JUST_BASH_BROWSER_BUNDLE, patchJustBashBrowser } from "../guest/just-bash-patches.ts";
+import { byteCount } from "../guest/shell/devices.js";
 import { describeFsError, readError } from "../guest/shell/fs-errors.js";
 import { prescan } from "../guest/shell/prescan.js";
 import { UNAVAILABLE } from "../guest/shell/unavailable.js";
@@ -169,6 +171,7 @@ async function manifestFs(blobs: Record<string, Uint8Array>, full: { now: boolea
 	const ops = {
 		op_kt_workspace_capabilities: () => '{"directories":true,"symlinks":true,"contentAddressed":true}',
 		op_kt_memory_limit: () => 256 * MIB,
+		op_kt_random: (bytes: Uint8Array) => randomFillSync(bytes),
 		op_kt_make_room: () => {
 			asked.collections++;
 			full.now = full.afterCollecting;
@@ -257,6 +260,7 @@ describe("omitUnchangedManifest", () => {
 			op_kt_workspace_capabilities: () => '{"directories":true,"symlinks":true,"contentAddressed":true}',
 			op_kt_memory_limit: () => 256 * MIB,
 			op_kt_make_room: () => true,
+			op_kt_random: (bytes: Uint8Array) => randomFillSync(bytes),
 			op_kt_digest: (_alg: string, bytes: Uint8Array) => new Uint8Array(createHash("sha256").update(bytes).digest()),
 			op_kt_blob_read: async (id: string) => {
 				const b = store.get(id);
@@ -364,3 +368,161 @@ describe("omitUnchangedManifest", () => {
 declare global {
 	var __justBashFsError: ((error: unknown) => string | undefined) | undefined;
 }
+
+describe("the devices of /dev", () => {
+	const ENDLESS = (name: string) =>
+		`/dev/${name} has no end, and this shell reads a file whole. Take part of it: head -c <bytes> /dev/${name}.`;
+	/** What a command line does in a workspace with nothing in it. */
+	async function run(command: string) {
+		Object.assign(globalThis, { __justBashFsError: describeFsError, __justBashByteCount: byteCount });
+		const { files, shell } = await manifestFs({}, { now: false, afterCollecting: false });
+		const { stdout, stderr, exitCode } = await shell.exec(command);
+		return { stdout, stderr, exitCode, note: files.unreadable() };
+	}
+	const ok = { stderr: "", exitCode: 0, note: undefined };
+
+	it("zero and full give as many zeros as head is asked for", async () => {
+		expect(await run("head -c 8000000 /dev/zero > f; wc -c f")).toEqual({ ...ok, stdout: "8000000 f\n" });
+		for (const device of ["zero", "full"]) {
+			expect(await run(`head -c 3 /dev/${device}`)).toEqual({ ...ok, stdout: "\0\0\0" });
+		}
+		expect(await run("head -c 0 /dev/zero")).toEqual({ ...ok, stdout: "" });
+		// By any name for it, and beside another file.
+		expect(await run("ln -s /dev/zero z; head -c 2 z")).toEqual({ ...ok, stdout: "\0\0" });
+		expect(await run("cd /dev; head -c 2 zero; head -c 2 ../dev/zero")).toEqual({ ...ok, stdout: "\0\0\0\0" });
+		expect(await run("echo abc > f; head -q -c 2 f /dev/zero")).toEqual({ ...ok, stdout: "ab\0\0" });
+	});
+	it("random and urandom give as many bytes as head is asked for, different each time", async () => {
+		for (const device of ["random", "urandom"]) {
+			const [a, b] = [await run(`head -c 20000 /dev/${device}`), await run(`head -c 20000 /dev/${device}`)];
+			expect(a).toMatchObject(ok);
+			expect(a.stdout).toHaveLength(20000);
+			expect(a.stdout).not.toBe(b.stdout);
+		}
+	});
+	it("one without an end is refused to what would read all of it, and the command says what to do", async () => {
+		for (const device of ["zero", "full", "random", "urandom"]) {
+			expect(await run(`cat /dev/${device}`)).toEqual({
+				stdout: "",
+				stderr: `cat: /dev/${device}: it has no end\n`,
+				exitCode: 1,
+				note: ENDLESS(device),
+			});
+			for (const command of ["tr a b <", "head -n 1", "tail -c 5", "base64", "wc -c", "cp -t .", "read x <"]) {
+				expect((await run(`${command} /dev/${device}`)).exitCode, `${command} ${device}`).not.toBe(0);
+			}
+			const copied = await run(`cp /dev/${device} f; ls`);
+			expect(copied).toMatchObject({ stdout: "", note: ENDLESS(device) });
+		}
+	});
+	it("a count in blocks of 512 bytes is taken by head and by tail", async () => {
+		const counted = "head -c 1b f | wc -c; tail -c 1b f | wc -c; head --bytes=2b f | wc -c";
+		expect(await run(`head -c 2000 /dev/zero > f; ${counted}`)).toEqual({ ...ok, stdout: "512\n512\n1024\n" });
+	});
+	it("asking for more than a command may output is an error, and doesn't make it first", async () => {
+		const r = await run("head -c 900G /dev/zero");
+		expect(r).toMatchObject({ stdout: "", exitCode: 126 });
+		expect(r.stderr).toContain("output size limit exceeded");
+	});
+	it("null has nothing in it, whatever was written to it", async () => {
+		for (const write of ["echo x >", "echo x >>", "echo x | tee", "echo x | tee -a", "echo x > s; cp s"]) {
+			const r = await run(`${write} /dev/null > out; cat /dev/null; wc -c < /dev/null; cat /dev/null > f; wc -c f`);
+			expect(r, write).toEqual({ ...ok, stdout: "0\n0 f\n" });
+		}
+		expect(await run("cp /dev/null f; stat -c '%s %a' f")).toEqual({ ...ok, stdout: "0 644\n" });
+		expect(await run("ls nothere 2> /dev/null; echo $?")).toMatchObject({ ...ok, stdout: "2\n" });
+	});
+	it("what is written to zero and random is thrown away, and full has no room", async () => {
+		for (const device of ["zero", "random", "urandom"]) {
+			expect(await run(`echo x > /dev/${device}; head -c 1 /dev/${device} | wc -c`)).toEqual({ ...ok, stdout: "1\n" });
+		}
+		expect(await run("echo x > /dev/full")).toMatchObject({
+			stderr: "bash: /dev/full: No space left on device\n",
+			exitCode: 1,
+		});
+		for (const command of ["cd /dev; echo x > full", "echo x | tee /dev/full", "echo x > f; cp f /dev/full"]) {
+			expect((await run(command)).exitCode, command).toBe(1);
+		}
+	});
+	it("none is removed or replaced, and no other file is made beside them", async () => {
+		for (const command of [
+			"rm /dev/null",
+			"rm -f /dev/null",
+			"rm -rf /dev",
+			"echo x > f; mv f /dev/null",
+			"mv /dev/null f",
+			"ln -sf f /dev/null",
+			"ln /dev/null f",
+			"chmod 600 /dev/null",
+			"touch /dev/other",
+			"mkdir /dev/other",
+			"echo x > /dev/other",
+			"echo x > /dev/tty",
+			"echo x > f; cp f /dev/other",
+		]) {
+			// just-bash's `rm -f` says nothing of what it couldn't remove.
+			if (!command.startsWith("rm -")) expect((await run(command)).exitCode, command).not.toBe(0);
+			const after = await run(`{ ${command}; } > /dev/null 2>&1; ls /dev; head -c 2 /dev/zero | wc -c; cat /dev/null`);
+			expect(after.stdout, command).toBe("fd\nfull\nnull\nrandom\nstderr\nstdin\nstdout\nurandom\nzero\n2\n");
+		}
+		// A link to one is the workspace's own.
+		expect(await run("ln -s /dev/null l; rm l; ls")).toEqual({ ...ok, stdout: "" });
+	});
+	it("they are neither files nor directories", async () => {
+		const tests = "for t in e c f d s; do [ -$t /dev/null ] && echo $t; done; find /dev -type f -name null";
+		expect((await run(tests)).stdout).toBe("e\nc\n");
+	});
+	it("a command's own input and output by name are an error, not an empty file", async () => {
+		const r = await run("echo x | cat /dev/stdin");
+		expect(r).toMatchObject({ stdout: "", exitCode: 1 });
+		expect(r.note).toStartWith("/dev/stdin can't be read by name in an isolate.");
+		expect((await run("echo x | tee /dev/stdout")).exitCode).toBe(1);
+		// As a redirection the shell does them itself, as it does process substitution's files.
+		expect(await run("echo o > /dev/stdout; echo e > /dev/stderr")).toMatchObject({ stdout: "o\n", stderr: "e\n" });
+		expect(await run("cat <(echo a) <(echo b)")).toEqual({ ...ok, stdout: "a\nb\n" });
+	});
+	it("what a command writes to stderr by name follows the rest of the stderr", async () => {
+		const { files, shell } = await manifestFs({}, { now: false, afterCollecting: false });
+		const r = await shell.exec(
+			`awk 'BEGIN { print "é" > "/dev/stderr"; print "b" > "/dev/stderr" }'; printf 'ü\\n' | tee /dev/stderr; ls nothere`,
+		);
+		expect(r).toMatchObject({ stdout: "ü\n", exitCode: 2 });
+		expect(files.stderr()).toBe("é\nb\nü\n");
+	});
+	it("nothing of them is the workspace's", async () => {
+		const { files, shell } = await manifestFs({}, { now: false, afterCollecting: false });
+		await shell.exec("echo x > /dev/null; head -c 5 /dev/urandom > /dev/zero");
+		expect(files.unchanged().changed).toEqual([]);
+		expect((await files.finish()).changed).toEqual([]);
+	});
+});
+
+describe("head's count of bytes", () => {
+	it("takes GNU's suffixes, and refuses what isn't a count", () => {
+		const counts = {
+			5: 5,
+			"1K": 1024,
+			"1k": 1024,
+			"1KiB": 1024,
+			"2M": 2 * MIB,
+			"1kB": 1000,
+			"3MB": 3_000_000,
+			"1G": 1024 * MIB,
+			"1b": 512,
+			"2b": 1024,
+			"1m": MIB,
+			"1T": 2 ** 40,
+			"1TB": 1e12,
+			"0P": 0,
+			"1EiB": 2 ** 60,
+			"1Q": 2 ** 100,
+			K: 1024,
+			b: 512,
+			"-5": -5,
+		};
+		for (const [text, count] of Object.entries(counts)) expect(byteCount(text), text).toBe(count);
+		for (const text of ["", "x", "1x", "1Kx", "1.5", "+K", "1B", "1iB", "1bB", "1g", "1t"]) {
+			expect(byteCount(text), text).toBeNaN();
+		}
+	});
+});
