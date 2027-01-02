@@ -36,6 +36,9 @@ export const ACTIVITY_WRITE_MS = 15_000;
  */
 export const IDLE_STOP_GRACE_MS = 2 * ACTIVITY_WRITE_MS;
 
+/** How long the sweep goes on looking for the commands a sandbox's memory went with, until none of them is left. */
+export const DROPPED_SWEEP_MS = 60 * 60_000;
+
 /** When each thing a sandbox may be owed falls due. */
 export interface SandboxDue {
 	/** A running one's stop: one it is owed (`stopFor`), its auto-stop, or its idle stop. One in `error`'s that it is owed. */
@@ -53,6 +56,8 @@ export interface SandboxDue {
 	readonly settleUpgrade: number;
 	/** The delete it is owed (`deleteOwed`). */
 	readonly delete: number;
+	/** The end of the commands that ran in a memory it has let go of (`memoryDropped.at`). */
+	readonly endCommands: number;
 }
 
 const NOTHING: SandboxDue = {
@@ -65,6 +70,7 @@ const NOTHING: SandboxDue = {
 	settleMove: NEVER,
 	settleUpgrade: NEVER,
 	delete: NEVER,
+	endCommands: NEVER,
 };
 
 const after = (since: number | undefined, wait: number): number => (since === undefined ? NEVER : since + wait);
@@ -89,18 +95,22 @@ export function sandboxDue(
 	context: {
 		readonly seenAt: number | undefined;
 		readonly settles: boolean;
+		readonly now: number;
 	},
 ): SandboxDue {
 	const settleMove = after(sandbox.movingHeartbeatAt, UPGRADE_STALE_MS);
 	const moving = sandbox.movingHeartbeatAt !== undefined;
 	const deletes =
 		sandbox.deleteOwedAt !== undefined && !moving && sandbox.hasLosing !== true && sandbox.hasLostEvent !== true;
+	const { memoryDroppedAt = Number.NEGATIVE_INFINITY } = sandbox;
+	const endCommands = context.now - memoryDroppedAt < DROPPED_SWEEP_MS ? memoryDroppedAt : NEVER;
 	switch (sandbox.state) {
 		case "running":
 			// Not while it moves: its move stops it on its old host and starts it on its new, where it is stopped once due.
-			if (moving) return { ...NOTHING, settleMove };
+			if (moving) return { ...NOTHING, settleMove, endCommands };
 			return {
 				...NOTHING,
+				endCommands,
 				stop:
 					sandbox.stopFor !== undefined
 						? ANY_TIME
@@ -133,6 +143,7 @@ export function sandboxDue(
 		case "error":
 			return {
 				...NOTHING,
+				endCommands,
 				// A running one's move whose sandbox exited meanwhile is settled as one starting is.
 				settleMove,
 				// Its machine may still run. Tried once a claim's time: its host may refuse it, and leave it as it is, for long.

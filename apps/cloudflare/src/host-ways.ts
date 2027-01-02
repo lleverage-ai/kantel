@@ -2,8 +2,9 @@
  * Where the Worker takes a request itself, with hosts' links in objects of their own (`HOST-OBJECTS.md`), and what
  * those objects ask of the stack.
  */
+import { hostOfPlacement } from "@kantel/hosts/backend";
 import type { HeldHosts } from "@kantel/hosts/held-hosts";
-import type { Attached, HeldLink } from "@kantel/hosts/held-link";
+import type { Attached, HeldLink, SentTo } from "@kantel/hosts/held-link";
 import { HOSTS_CONNECT_PATH } from "@kantel/hosts/http";
 import type { PortPassage, PortRouter } from "@kantel/hosts/ports";
 import type { HostHello } from "@kantel/hosts/protocol";
@@ -21,8 +22,10 @@ export type StillOpen = { readonly sandboxId: string; readonly grantee?: string 
 /**
  * Where the Worker takes a request itself: to the object holding the host's link, for this. Only what the stack decided:
  * what the request says is the object's to read off it.
+ *
+ * `sent`: by what a client is sent to its sandbox's port, for the object to open it only while that holds.
  */
-export type HostWay = { readonly hostId: string } & (
+export type HostWay = { readonly hostId: string; readonly sent?: SentTo } & (
 	| { readonly to: "connect" }
 	| { readonly to: "tunnel"; readonly target: TunnelTarget }
 	| { readonly to: "socket"; readonly target: SocketGrant }
@@ -61,13 +64,23 @@ export function createHostObjects(options: {
 }): HostObjects {
 	const { links, service, hostStore, portsDomain, inObject, hostOf, ports, pages, accountOf } = options;
 	const { tunnelTarget, socketGrant } = options.grants;
-	/** The host of a sandbox, if an object has its link, or is to once the host is back from a moment ago. */
-	const objectOf = async (sandboxId: string): Promise<string | undefined> => {
-		const hostId = (await service.sandboxes.placement(sandboxId))?.hostId;
-		if (hostId === undefined || links.held(hostId)) return hostId;
+	/**
+	 * The host of a sandbox, if an object has its link, or is to once the host is back from a moment ago, and by what a client
+	 * is sent there. Undefined too for a sandbox its host hasn't: the stack refuses what is for it, as it does any call.
+	 */
+	const objectOf = async (sandboxId: string): Promise<Pick<HostWay, "hostId" | "sent"> | undefined> => {
+		const moment = links.moment();
+		const at = hostOfPlacement(await service.sandboxes.placement(sandboxId));
+		if (at === undefined || at.gone) return undefined;
+		const { hostId } = at;
+		const { createdAt, admission } = at.placed;
+		const placed = { hostId, createdAt, ...(admission === undefined ? {} : { admission }) };
+		const seat = links.seat(hostId, moment);
+		const way = { hostId, sent: { placed, ...(seat === undefined ? {} : { seat }) } };
+		if (links.held(hostId)) return way;
 		if (!inObject(hostId) || service.hub.connected(hostId)) return undefined;
 		const host = await hostStore.getHost(hostId);
-		return host !== undefined && service.hub.expected(hostId, host) ? hostId : undefined;
+		return host !== undefined && service.hub.expected(hostId, host) ? way : undefined;
 	};
 	return {
 		async wayTo(request) {
@@ -76,9 +89,9 @@ export function createHostObjects(options: {
 			if (!isWebSocket(request)) {
 				const passage = portName ? await ports.admit(request) : undefined;
 				if (passage === undefined || passage instanceof Response) return passage;
-				const hostId = await objectOf(passage.sandboxId);
-				if (hostId === undefined) return pages(request, passage);
-				return { hostId, to: "page", passage, accountId: await accountOf(passage.sandboxId) };
+				const way = await objectOf(passage.sandboxId);
+				if (way === undefined) return pages(request, passage);
+				return { ...way, to: "page", passage, accountId: await accountOf(passage.sandboxId) };
 			}
 			if (url.pathname === HOSTS_CONNECT_PATH && !portName) {
 				const host = await hostOf(hostCredential(request));
@@ -89,13 +102,13 @@ export function createHostObjects(options: {
 			if (ticket !== undefined) {
 				const target = await tunnelTarget(ticket);
 				if ("refused" in target) return target;
-				const hostId = await objectOf(target.sandboxId);
-				return hostId === undefined ? undefined : { hostId, to: "tunnel", target };
+				const way = await objectOf(target.sandboxId);
+				return way === undefined ? undefined : { ...way, to: "tunnel", target };
 			}
 			const target = await socketGrant(request);
 			if (target === undefined || "refused" in target) return target;
-			const hostId = await objectOf(target.sandboxId);
-			return hostId === undefined ? undefined : { hostId, to: "socket", target };
+			const way = await objectOf(target.sandboxId);
+			return way === undefined ? undefined : { ...way, to: "socket", target };
 		},
 		attach(hostId, hello, link) {
 			// Turned off for it since it dialled: the object closes its link, and it dials the stack.

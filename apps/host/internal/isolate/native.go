@@ -8,7 +8,9 @@ package isolate
 //     process on the host reaches them (on loopback TCP any local process could, and the bridges trust whoever
 //     connects). A kantel-isolate whose `version` doesn't say it takes unix: addresses isn't run;
 //   - as root, each runtime runs as a uid of its own (UIDBase on), so one account's runtime can't open another's
-//     directory, and none runs as kantel-host's user;
+//     directory, and none runs as kantel-host's user. A uid is given to a runtime only when nothing on the machine runs
+//     as it, which /proc is asked each time (takeUID): whatever became of the runtime that had it before, and of the
+//     host that started that one;
 //   - as root, each runtime has a cgroup of its own under CgroupRoot, with memory.max (the account's memory, as its
 //     VM would have) and pids.max.
 
@@ -18,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -31,6 +34,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/lleverage-ai/kantel/apps/host/internal/fc"
 )
 
 const (
@@ -39,6 +44,9 @@ const (
 	DefaultUIDBase = 1_900_000_000
 	// NativePids is a native runtime's pids.max: its threads (one per isolate, and its pools') with room.
 	NativePids = 4096
+	// runtimeSocket is what a runtime listens on, in its directory. The runtimes an earlier run of the host left are
+	// known by it (nativeDir).
+	runtimeSocket = "runtime.sock"
 )
 
 // nativeState is what the native runtime keeps for the tier: the uids its live runtimes run as, whether kantel-isolate
@@ -49,11 +57,12 @@ type nativeState struct {
 	unixSockets  atomic.Bool
 	noCgroup     sync.Once
 	readableOnce sync.Once
+	// outOfUse are the uids the log has said are still in use by processes that aren't this run's (takeUID).
+	outOfUse map[uint32]bool
 }
 
-// prepareNative fills the native runtime's defaults, and makes its run directory and cgroup root, clearing what an
-// earlier run of the host left (its runtimes end with it, or are ended here).
-func prepareNative(cfg *Config) error {
+// nativeDefaults fills the native runtime's defaults.
+func nativeDefaults(cfg *Config) {
 	root := os.Geteuid() == 0
 	if cfg.RunDir == "" {
 		cfg.RunDir = filepath.Join(cfg.Root, "runtimes")
@@ -70,28 +79,62 @@ func prepareNative(cfg *Config) error {
 	if cfg.CgroupRoot == "" && root {
 		cfg.CgroupRoot = "/sys/fs/cgroup/kantel-isolate"
 	}
-	if err := os.MkdirAll(cfg.RunDir, 0o711); err != nil {
+}
+
+// makeRunDir makes the directory the native runtimes' own are in: traversable, not listable, so a runtime reaches its own
+// by name and finds no other's.
+func makeRunDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o711); err != nil {
 		return err
 	}
-	// Traversable, not listable: a runtime reaches its own directory by name, and finds no other's.
-	if err := os.Chmod(cfg.RunDir, 0o711); err != nil {
-		return err
+	return os.Chmod(dir, 0o711)
+}
+
+// leftNative are the native runtimes an earlier run of the host left running, by directory, and the directories of those
+// that may have left a directory or a cgroup alone. A runtime is found by what /proc says of it, whatever became of its
+// directory: it runs as one of the runtimes' uids (or, where the host isn't root, as the host's own), and listens where the
+// host tells a runtime to. Anything else that runs as such a uid isn't the host's to end: it keeps the uid out of use.
+func leftNative(cfg Config) (running map[string][]fc.Left, dirs []string, err error) {
+	first, count := cfg.UIDBase, cfg.UIDs
+	if os.Geteuid() != 0 {
+		first, count = uint32(os.Geteuid()), 1
 	}
-	entries, _ := os.ReadDir(cfg.RunDir)
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "rt-") {
-			_ = os.RemoveAll(filepath.Join(cfg.RunDir, e.Name()))
+	left, err := fc.LeftAs(first, count, func(args []string) string { return nativeDir(cfg.RunDir, args) })
+	if err != nil {
+		return nil, nil, err
+	}
+	running = map[string][]fc.Left{}
+	for _, l := range left {
+		running[l.Dir] = append(running[l.Dir], l)
+		dirs = append(dirs, l.Dir)
+	}
+	for _, in := range []string{cfg.RunDir, cfg.CgroupRoot} {
+		if in == "" {
+			continue
 		}
-	}
-	if cfg.CgroupRoot != "" {
-		stale, _ := os.ReadDir(cfg.CgroupRoot)
-		for _, e := range stale {
+		entries, _ := os.ReadDir(in)
+		for _, e := range entries {
 			if e.IsDir() && strings.HasPrefix(e.Name(), "rt-") {
-				endCgroup(filepath.Join(cfg.CgroupRoot, e.Name()))
+				dirs = append(dirs, filepath.Join(cfg.RunDir, e.Name()))
 			}
 		}
 	}
-	return nil
+	return running, dirs, nil
+}
+
+// nativeDir is the directory, in runDir, of the runtime a host started with the arguments args (nativeArgs); "" where they
+// are no runtime's, or another directory's.
+func nativeDir(runDir string, args []string) string {
+	if len(args) < 4 || args[1] != "serve" || args[2] != "--listen" {
+		return ""
+	}
+	socket, isSocket := strings.CutPrefix(args[3], "unix:")
+	dir := filepath.Dir(socket)
+	isRuntimes := filepath.Base(socket) == runtimeSocket && strings.HasPrefix(filepath.Base(dir), "rt-")
+	if !isSocket || !isRuntimes || filepath.Dir(dir) != filepath.Clean(runDir) {
+		return ""
+	}
+	return dir
 }
 
 // isolated says each native runtime runs as a uid of its own (the host runs as root).
@@ -196,7 +239,7 @@ func (m *Manager) nativeBridges(r *runtime, cred *syscall.Credential) (nativeAdd
 		return nativeAddresses{}, err
 	}
 	go m.serveEgress(r, egressL)
-	address := filepath.Join(r.dir, "runtime.sock")
+	address := filepath.Join(r.dir, runtimeSocket)
 	return nativeAddresses{listen: "unix:" + address, store: storeAt, egress: egressAt, network: "unix", address: address}, nil
 }
 
@@ -248,18 +291,32 @@ func versionTakesUnix(out []byte) bool {
 	return json.Unmarshal(out, &v) == nil && v.UnixSockets
 }
 
-// takeUID gives the runtime the lowest uid of the range no live runtime has, until it closes.
+// takeUID gives the runtime the lowest uid of the range that no live runtime has and nothing on the machine runs as, until
+// it has gone.
 func (m *Manager) takeUID(r *runtime) (uint32, error) {
 	m.native.uidMu.Lock()
 	defer m.native.uidMu.Unlock()
 	if m.native.uids == nil {
-		m.native.uids = map[uint32]bool{}
+		m.native.uids, m.native.outOfUse = map[uint32]bool{}, map[uint32]bool{}
+	}
+	running, err := fc.RunningAs(m.cfg.UIDBase, m.cfg.UIDs)
+	if err != nil {
+		return 0, fmt.Errorf("which uids are free for an isolate runtime can't be known: %w", err)
 	}
 	for i := uint32(0); i < m.cfg.UIDs; i++ {
 		uid := m.cfg.UIDBase + i
 		if m.native.uids[uid] {
 			continue
 		}
+		if pids := running[uid]; len(pids) > 0 {
+			if !m.native.outOfUse[uid] {
+				m.log.Warn("a uid of the isolate runtimes' is still in use, so no runtime is given it until nothing runs as it",
+					"uid", uid, "pids", pids)
+			}
+			m.native.outOfUse[uid] = true
+			continue
+		}
+		delete(m.native.outOfUse, uid)
 		m.native.uids[uid] = true
 		r.cleanup = append(r.cleanup, func() {
 			m.native.uidMu.Lock()
@@ -268,7 +325,7 @@ func (m *Manager) takeUID(r *runtime) (uint32, error) {
 		})
 		return uid, nil
 	}
-	return 0, fmt.Errorf("no free isolate runtime uid (%d in use)", m.cfg.UIDs)
+	return 0, fmt.Errorf("no free isolate runtime uid (all %d are in use)", m.cfg.UIDs)
 }
 
 // readableBy makes the binary and assets reachable by a runtime of another uid: every directory above them
@@ -334,7 +391,7 @@ func (m *Manager) nativeCgroup(r *runtime) int {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		return fail(err)
 	}
-	r.cleanup = append(r.cleanup, func() { endCgroup(dir) })
+	r.cleanup = append(r.cleanup, func() { endCgroup(dir, m.log) })
 	limits := map[string]string{"memory.max": strconv.Itoa(m.cfg.MemoryMiB << 20), "pids.max": strconv.Itoa(NativePids)}
 	for file, value := range limits {
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(value), 0o644); err != nil {
@@ -350,15 +407,28 @@ func (m *Manager) nativeCgroup(r *runtime) int {
 	return fd
 }
 
-// endCgroup kills what is left in a runtime's cgroup and removes it.
-func endCgroup(dir string) {
+// endCgroup kills what is left in a runtime's cgroup and removes it. One that another kantel-host, in a container that has
+// this machine's cgroups, made for a runtime of its own is left.
+func endCgroup(dir string, log *slog.Logger) {
+	raw, _ := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
+	for _, field := range strings.Fields(string(raw)) {
+		// 0 is a process that can't be seen from here.
+		if pid, err := strconv.Atoi(field); err != nil || pid == 0 || !fc.InOwnNamespace(pid) {
+			log.Warn("an isolate runtime's cgroup holds a process of another PID namespace; leaving it",
+				"cgroup", dir, "pid", field)
+			return
+		}
+	}
 	_ = os.WriteFile(filepath.Join(dir, "cgroup.kill"), []byte("1"), 0o644)
+	var err error
 	for range 100 {
-		if err := os.Remove(dir); err == nil || errors.Is(err, os.ErrNotExist) {
+		if err = os.Remove(dir); err == nil || errors.Is(err, fs.ErrNotExist) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	log.Warn("an isolate runtime's cgroup was killed and isn't empty yet; what is in it keeps its uid out of use",
+		"cgroup", dir, "error", err)
 }
 
 // logTail is the end of a runtime's log, for the error when it never came up.

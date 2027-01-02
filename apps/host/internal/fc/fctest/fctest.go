@@ -21,14 +21,27 @@ import (
 // Left starts a process that works in dir and has the arguments fc.Launch gives a Firecracker, noted nowhere, and reaps it
 // once it has gone. It has files open beside its own.
 func Left(t testing.TB, dir string, files ...*os.File) (pid int) {
-	pid, _ = start(t, dir, false, files...)
+	cmd := firecracker(t, dir)
+	cmd.ExtraFiles = files
+	pid, _ = Start(t, cmd, false)
 	return pid
 }
 
 // Stuck is Left with a process that, once killed, keeps all it has until letGo, as one with a thread stuck in the kernel
 // does: it is held by ptrace at its exit.
 func Stuck(t testing.TB, dir string) (pid int, letGo func()) {
-	return start(t, dir, true)
+	return Start(t, firecracker(t, dir), true)
+}
+
+// firecracker is a command that reads its input, in dir, with the arguments fc.Launch gives a Firecracker.
+func firecracker(t testing.TB, dir string) *exec.Cmd {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", "read x", "firecracker", "--api-sock", fc.APISocket, "--level", "Warning")
+	cmd.Dir = dir
+	return cmd
 }
 
 // Note notes pid in dir as fc.Launch does.
@@ -45,17 +58,15 @@ func Gone(pid int) bool {
 	return err != nil || len(raw) == 0
 }
 
-func start(t testing.TB, dir string, stuck bool, files ...*os.File) (int, func()) {
+// Start starts cmd, which reads its input for as long as it is to run, and reaps it once it has gone. Where stuck, it is held
+// at its exit, once killed, until letGo.
+func Start(t testing.TB, cmd *exec.Cmd, stuck bool) (pid int, letGo func()) {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	stdin, open, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("sh", "-c", "read x", "firecracker", "--api-sock", fc.APISocket, "--level", "Warning")
-	cmd.Dir, cmd.Stdin, cmd.ExtraFiles = dir, stdin, files
+	cmd.Stdin = stdin
 	release, started, reaped := make(chan struct{}), make(chan error, 1), make(chan struct{})
 	go func() {
 		defer close(reaped)
@@ -85,7 +96,7 @@ func start(t testing.TB, dir string, stuck bool, files ...*os.File) (int, func()
 		}
 	}()
 	err = <-started
-	letGo := sync.OnceFunc(func() { close(release) })
+	letGo = sync.OnceFunc(func() { close(release) })
 	t.Cleanup(func() {
 		letGo()
 		if cmd.Process != nil {

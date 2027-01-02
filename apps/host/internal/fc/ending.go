@@ -19,7 +19,8 @@ import (
 
 // What a VM has (its memory, its network slot, its directory) is another's to be given only once its process has been seen
 // to go, never because it was killed: one in the middle of a write to a disk that doesn't answer stays until the write
-// ends, and a large one takes seconds to give its memory back.
+// ends, and a large one takes seconds to give its memory back. An isolate runtime that runs on the host itself is ended the
+// same way, its user ID being what another must not be given (package isolate).
 
 // LeftoverExit is how long a start of the host waits for a killed process to have gone, before it goes on with it counted
 // (Ending), and a launch for one noted where it is to work.
@@ -128,6 +129,30 @@ func (e *Ending) End(dir string, left []Left, then func()) {
 	e.keep(vm, failed)
 }
 
+// KillRuntime ends proc, an isolate runtime's process that this run of the host started in dir, as Machine.Kill ends a VM's.
+func (e *Ending) KillRuntime(dir string, proc *os.Process, done <-chan struct{}) (gone bool) {
+	return e.kill(dir, proc, done, runtimeMemory)
+}
+
+// kill ends proc, a process this run of the host started, which works in dir and has the memory that memory reads, and waits
+// until done is closed, for KilledExit at most. It says whether the process has gone: one that hasn't is among e until it
+// has. One killed already that hasn't gone isn't waited for again.
+func (e *Ending) kill(dir string, proc *os.Process, done <-chan struct{}, memory func(pid int) memory) (gone bool) {
+	if e.Has(dir) {
+		return false
+	}
+	has := memory(proc.Pid)
+	var failed error
+	memoryMiB := has.after(proc.Kill(), &failed)
+	select {
+	case <-done:
+		return true
+	case <-time.After(KilledExit):
+		e.keep(&endingVM{dir: filepath.Clean(dir), procs: []*os.Process{proc}, memoryMiB: memoryMiB}, failed)
+		return false
+	}
+}
+
 func (vm *endingVM) gone() bool {
 	return !slices.ContainsFunc(vm.procs, func(p *os.Process) bool { return !exited(p) })
 }
@@ -150,12 +175,12 @@ func (e *Ending) keep(vm *endingVM, failed error) {
 	for _, p := range vm.procs {
 		pids = append(pids, p.Pid)
 	}
-	e.log.Error("a VM's process was killed and hasn't gone: what it has stays counted as in use, and it is tried again until it has", "dir", vm.dir, "pids", pids, "memoryMiB", vm.memoryMiB, "error", failed)
+	e.log.Error("a VM's or a runtime's process was killed and hasn't gone: what it has stays counted as in use, and it is tried again until it has", "dir", vm.dir, "pids", pids, "memoryMiB", vm.memoryMiB, "error", failed)
 	go func() {
 		for since := time.Now(); ; time.Sleep(endAgain) {
 			if vm.gone() {
 				e.follow(vm)
-				e.log.Info("a VM's process that was killed has gone", "dir", vm.dir, "pids", pids, "after", time.Since(since).Round(time.Second))
+				e.log.Info("a VM's or a runtime's process that was killed has gone", "dir", vm.dir, "pids", pids, "after", time.Since(since).Round(time.Second))
 				return
 			}
 			for _, p := range vm.procs {
@@ -194,7 +219,15 @@ func memoryOf(pid int) (m memory) {
 	return m
 }
 
-// Left is a Firecracker an earlier run of the host left running.
+// runtimeMemory reads what process pid, an isolate runtime, has: what it uses. V8 reserves many times the addresses it ever
+// fills, so they say nothing of the most it could have.
+func runtimeMemory(pid int) memory {
+	m := memoryOf(pid)
+	m.most = m.used
+	return m
+}
+
+// Left is a process an earlier run of the host left running: a VM's Firecracker, or an isolate runtime.
 type Left struct {
 	// Dir is the directory it works in.
 	Dir string
@@ -308,15 +341,112 @@ func leftOf(dir string, proc *os.Process) Left {
 // of its own, as a confined VM's is (Confiner.start). A container's processes are seen here too, with their directories as
 // they are called in there, and a kantel-host in one calls them what this one does.
 func ofThisHost(pid int) bool {
-	raw, _ := os.ReadFile(of(pid, "status"))
-	_, numbers, ok := strings.Cut(string(raw), "\nNStgid:")
-	if !ok {
-		return true
-	}
-	numbers, _, _ = strings.Cut(numbers, "\n")
-	// Its number in each namespace, from this one inwards: the process's, whichever of its threads says it.
-	inwards := strings.Fields(numbers)
+	inwards := numbersOf(pid)
 	return len(inwards) < 2 || len(inwards) == 2 && inwards[1] == "1"
+}
+
+// InOwnNamespace says process pid is in the host's own PID namespace, where all it starts without one of their own are: a
+// container's processes aren't, though they are seen here.
+func InOwnNamespace(pid int) bool { return len(numbersOf(pid)) < 2 }
+
+// numbersOf is process pid's number in each PID namespace it is in, from the host's inwards. None where the kernel doesn't
+// say.
+func numbersOf(pid int) []string {
+	raw, _ := os.ReadFile(of(pid, "status"))
+	// The process's own number, whichever of its threads says it.
+	_, numbers, _ := strings.Cut(string(raw), "\nNStgid:")
+	numbers, _, _ = strings.Cut(numbers, "\n")
+	return strings.Fields(numbers)
+}
+
+// RunningAs are the processes on the machine, whosever they are, that run as a user from first on, count of them, by user.
+// One that has ended and only waits to be reaped isn't among them. An error is that they can't be known.
+func RunningAs(first, count uint32) (map[uint32][]int, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, fmt.Errorf("looking for processes by their user: %w", err)
+	}
+	running := map[uint32][]int{}
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		ids, err := usersOf(pid)
+		if err != nil {
+			return nil, fmt.Errorf("a process whose user can't be read: %w", err)
+		}
+		for _, id := range ids {
+			if id >= first && id-first < count {
+				running[id] = append(running[id], pid)
+			}
+		}
+	}
+	return running, nil
+}
+
+// usersOf are the users process pid acts as or may: its real, effective, saved and file system ones, each once. None once it
+// has ended.
+func usersOf(pid int) ([]uint32, error) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if bytes.Contains(raw, []byte("\nState:\tZ")) {
+		// Its first thread has ended, and another may not have.
+		raw, err = os.ReadFile(of(pid, "status"))
+	}
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		return nil, nil
+	}
+	if errors.Is(err, fs.ErrPermission) && os.Geteuid() != 0 {
+		// Another user's, where /proc is mounted so that it can't be seen: not one this host, which isn't root, started.
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	_, line, _ := strings.Cut(string(raw), "\nUid:")
+	line, _, _ = strings.Cut(line, "\n")
+	var ids []uint32
+	for _, field := range strings.Fields(line) {
+		id, err := strconv.ParseUint(field, 10, 32)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(ids, uint32(id)) {
+			ids = append(ids, uint32(id))
+		}
+	}
+	return ids, nil
+}
+
+// LeftAs are the isolate runtimes an earlier run of the host left running as a user from first on, count of them, that it started
+// without a PID namespace of their own: those whose arguments dirOf answers the directory of, "" being for a process that
+// is none of the host's.
+func LeftAs(first, count uint32, dirOf func(args []string) string) (left []Left, err error) {
+	running, err := RunningAs(first, count)
+	if err != nil {
+		return nil, err
+	}
+	pids := map[int]bool{}
+	for _, as := range running {
+		for _, pid := range as {
+			pids[pid] = true
+		}
+	}
+	for pid := range pids {
+		// Taken hold of before it is looked at, and there still after, so what was looked at is what is held.
+		proc, err := os.FindProcess(pid)
+		if err != nil {
+			continue
+		}
+		ids, _ := usersOf(pid)
+		raw, _ := os.ReadFile(of(pid, "cmdline"))
+		dir := dirOf(strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00"))
+		asOneOfThem := slices.ContainsFunc(ids, func(id uint32) bool { return id >= first && id-first < count })
+		if dir != "" && asOneOfThem && InOwnNamespace(pid) && alive(proc) {
+			left = append(left, Left{Dir: dir, proc: proc, has: runtimeMemory(pid)})
+		}
+	}
+	return left, nil
 }
 
 func realPath(path string) (string, error) {

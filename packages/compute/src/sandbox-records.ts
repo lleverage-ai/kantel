@@ -233,7 +233,7 @@ export function createSandboxRecords({ store, now, activeLimit }: SandboxRecords
 	): Pick<StoredSandbox, "memoryDropped" | "pausedSnapshotId"> => ({
 		pausedSnapshotId: undefined,
 		memoryDropped: {
-			at: now(),
+			at: Math.max(now(), settlesAt ?? 0),
 			generation: (sandbox.memoryDropped?.generation ?? 0) + 1,
 			why,
 			...(settlesAt === undefined ? {} : { settlesAt }),

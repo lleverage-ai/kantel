@@ -15,6 +15,7 @@ import type { ComputeStore, StoredCommand, StoredSandbox } from "../store.ts";
 import { homeFor, messageOf, notFound, randomId, resolvePath } from "../util.ts";
 import type { GatewayWork } from "../work.ts";
 import type { CommandEnds } from "./command-ends.ts";
+import type { CommandOutcome } from "./command-outcomes.ts";
 import { type CommandResults, EXEC_FOLLOW_MAX_MS, EXEC_FOLLOW_MIN_MS } from "./command-results.ts";
 
 /** A command's default time limit. */
@@ -42,7 +43,7 @@ export interface CommandRunsOptions {
 	readonly fence: Pick<AccountFence, "accountClosed" | "accountOpen">;
 	/** The commands this gateway is waiting for, and what ends each wait. */
 	readonly running: Map<string, AbortController>;
-	readonly ends: Pick<CommandEnds, "endable" | "endCommand" | "settleCommand">;
+	readonly ends: Pick<CommandEnds, "endCommand" | "endingOf" | "settleCommand">;
 	readonly results: Pick<CommandResults, "awaitedEnd">;
 }
 
@@ -93,7 +94,7 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 	const { actorOf } = options.makers;
 	const { noteActivity } = options.activity;
 	const { accountClosed, accountOpen } = options.fence;
-	const { endable, endCommand, settleCommand } = options.ends;
+	const { endCommand, endingOf, settleCommand } = options.ends;
 	const { awaitedEnd } = options.results;
 
 	/** The waits for a sandbox's stop under way here (`stopSettled`), by its ID: one for all its commands. */
@@ -291,55 +292,57 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 	}
 
 	/**
-	 * What of a command's end may be recorded (`endable`): its memory let go by a boot since it started (the end read is
-	 * its new machine not knowing it), it is killed, saying why; a move that lets its memory go under way ("hold"), or
-	 * what became of its memory not known ("unknown", only as this gateway closes), nothing yet.
-	 * `memoryGeneration` never changes after admission, and any concurrent kill/progress is caught atomically by
-	 * `settleCommand` (inside `endedWithMemory` and `endCommand`) or `awaitedEnd` (on `hold`), so no pre-read here.
+	 * What is done with a command whose end has come (`endingOf`), once that can be told. `memoryGeneration` never changes
+	 * after admission, and any concurrent kill is caught atomically as its end is written, so its record isn't read here.
 	 */
-	async function settledEndable(admitted: StoredCommand, answered: boolean, succeeded: boolean) {
-		const read = async () => endable(admitted, answered, succeeded);
-		let may = await read();
+	async function settledEnding(admitted: StoredCommand, outcome: CommandOutcome) {
+		let ending = await endingOf(admitted, outcome);
 		// Its sandbox being stopped or deleted, which may be what ended it: whether that kills it is waited for.
-		if (may === "hold") {
+		if (ending === "leave") {
 			await stopSettled(admitted);
-			may = await read();
+			ending = await endingOf(admitted, outcome);
 		}
 		// Not known (its store not answering): asked again, the end it read kept, from 1 s doubling to 30 s apart, until
 		// this gateway closes, which lets it go, left running for the next read.
-		for (let wait = EXEC_FOLLOW_MIN_MS; may === "unknown"; wait = Math.min(wait * 2, EXEC_FOLLOW_MAX_MS)) {
-			if (closed.aborted) return may;
+		for (let wait = EXEC_FOLLOW_MIN_MS; ending === "unread"; wait = Math.min(wait * 2, EXEC_FOLLOW_MAX_MS)) {
+			if (closed.aborted) return ending;
 			await pauseUnlessClosed(wait);
-			may = await read();
+			ending = await endingOf(admitted, outcome);
 		}
-		return may;
+		return ending;
 	}
 
-	/** Records a command's end from its backend's `result`, as far as it may be, and answers the command. */
+	/**
+	 * Records a command's end, as far as it may be, and answers the command. `result` is what its record then says, and
+	 * `outcome` what is known: its host's answer, unless its call failed (`finishFailed`), or its backend made an end up as
+	 * its host no longer knew it (`ExecResult.unknown`).
+	 */
 	async function finish(
 		{ admitted, stopUsing, beforeEnd }: CommandRun,
 		result: ExecResult,
-		/** Its backend's answer from where it ran: not a failure of its call made into an end (`failed`), nor one its
-		 * backend made up as it no longer knows it (`ExecResult.unknown`). */
-		answered = result.unknown !== true,
+		outcome: CommandOutcome = result.unknown === true ? { kind: "call failed" } : { kind: "ended", result },
 	): Promise<StoredCommand> {
 		stopUsing();
-		const may = await settledEndable(admitted, answered, answered && result.exitCode === 0);
-		if (may !== "end") {
+		const ending = await settledEnding(admitted, outcome);
+		if (ending !== "record") {
 			runningCommands.delete(admitted.id);
-			if (may !== "hold" && may !== "unknown") return may.gone;
-			// Held, a detached one's follow lets it go, and a foreground call waits on for its end, as recorded or as its
+			if (ending !== "leave" && ending !== "unread") return ending.gone;
+			// Left, a detached one's follow lets it go, and a foreground call waits on for its end, as recorded or as its
 			// backend says.
-			if (may === "hold" && admitted.detached !== true) return awaitedEnd(admitted);
+			if (ending === "leave" && admitted.detached !== true) return awaitedEnd(admitted);
 			return (await store.commands.get(admitted.id).catch(() => undefined)) ?? admitted;
 		}
 		const more = await beforeEnd?.(admitted, result).catch(() => undefined);
 		runningCommands.delete(admitted.id);
 		const said = more?.note === undefined ? result : { ...result, stderr: `${result.stderr}${more.note}` };
-		// Pass the admitted copy when `beforeEnd` didn't touch the record so `update` writes in one statement if unchanged.
-		return (
-			(await endCommand(admitted.id, said, more?.rerunAs, true, more === undefined ? admitted : undefined)) ?? admitted
-		);
+		const ended = await endCommand(admitted.id, said, {
+			owner: true,
+			rerunAs: more?.rerunAs,
+			// The admitted copy where `beforeEnd` didn't touch the record, so an unchanged one is written in one statement.
+			expected: more === undefined ? admitted : undefined,
+			waits: true,
+		});
+		return ended ?? admitted;
 	}
 
 	/** Ends a command whose call to its backend failed, unless only the wait for it did. */
@@ -357,7 +360,7 @@ export function createCommandRuns(options: CommandRunsOptions): CommandRuns {
 		// host that then stopped it cold instead: that stop's kill, saying so, is waited for by `finish`, and lands first.)
 		const note = await moveNote(store, sandboxId);
 		const stderr = `${messageOf(error)}\n${note ?? ""}`;
-		return finish(run, { exitCode: 1, stdout: "", stderr, timedOut: false }, false);
+		return finish(run, { exitCode: 1, stdout: "", stderr, timedOut: false }, { kind: "call failed" });
 	}
 
 	/**

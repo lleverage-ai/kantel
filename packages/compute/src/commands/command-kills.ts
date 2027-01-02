@@ -8,12 +8,10 @@ import { delay } from "../not-running.ts";
 import type { ComputeStore, StoredCommand, StoredSandbox } from "../store.ts";
 import { inTurns, messageOf } from "../util.ts";
 import type { GatewayWork } from "../work.ts";
-import { type CommandEnds, ranInGoneMemory } from "./command-ends.ts";
+import type { CommandEnds } from "./command-ends.ts";
+import { ranInGoneMemory } from "./command-outcomes.ts";
 import { type CommandHead, noted } from "./command-output.ts";
 import type { CommandResults } from "./command-results.ts";
-
-/** How long after a boot let go of a sandbox's memory the sweep looks for its commands from before (`killDroppedOf`). */
-export const DROPPED_SWEEP_MS = 60 * 60_000;
 
 /** How many of a resumed sandbox's pending kills go at once, and how long its boot waits for them in all. */
 const KILLS_AT_ONCE = 8;
@@ -25,9 +23,7 @@ export interface CommandKillsOptions {
 	readonly now: () => number;
 	readonly activity: Pick<Activity, "noteActivity">;
 	readonly work: Pick<GatewayWork, "keepGoing">;
-	/** The commands this gateway is waiting for, and what ends each wait. */
-	readonly running: Map<string, AbortController>;
-	readonly ends: Pick<CommandEnds, "endedWithMemory" | "settleCommand">;
+	readonly ends: Pick<CommandEnds, "endedWithMemory" | "killCommand">;
 	readonly results: Pick<CommandResults, "fetchedCommand" | "reconciledCommands">;
 }
 
@@ -42,14 +38,15 @@ export interface CommandKills {
 			readonly reconcile?: boolean;
 		},
 	): Promise<void>;
+	endCommandsOf(sandbox: StoredSandbox): Promise<void>;
 	killDroppedOf(sandbox: StoredSandbox): Promise<void>;
 }
 
 export function createCommandKills(options: CommandKillsOptions): CommandKills {
-	const { store, backend, now, running: runningCommands } = options;
+	const { store, backend, now } = options;
 	const { noteActivity } = options.activity;
 	const { keepGoing } = options.work;
-	const { endedWithMemory, settleCommand } = options.ends;
+	const { endedWithMemory, killCommand } = options.ends;
 	const { fetchedCommand, reconciledCommands } = options.results;
 
 	/**
@@ -80,7 +77,7 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 		// as an ordinary exit. Only the kill that moves the record out of `running` goes on: an end recorded meanwhile
 		// stands, and no kill is sent. `killPending` stays until the backend takes the kill, so if this gateway dies or the
 		// send fails, the next kill sends it.
-		const killed = await settleCommand(command.id, (latest) => ({
+		const killed = await killCommand(command.id, (latest) => ({
 			...latest,
 			state: "killed",
 			exitCode: 137,
@@ -88,17 +85,16 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 			durationMs: at - latest.startedAt,
 			killPending: true,
 		}));
-		if (killed === undefined) {
-			const ended = (await store.commands.get(command.id)) ?? command;
+		// It had ended before this was written, or this gateway was told meanwhile that it had succeeded.
+		if (killed?.state !== "killed") {
+			const ended = killed ?? (await store.commands.get(command.id)) ?? command;
 			await killRerun(sandboxId, ended);
 			return ended;
 		}
-		runningCommands.get(command.id)?.abort();
-		runningCommands.delete(command.id);
 		// Paused: its process is kept in its memory, where nothing reaches it, and its kill goes as the sandbox resumes from
 		// that memory (`sendPendingKills`). One of the two sends it: this kill is recorded before the state is read here,
 		// and a resume moves the state on before it reads the kills.
-		if (killed.killPending === true && (await store.sandboxes.get(sandboxId))?.state === "paused") {
+		if ((await store.sandboxes.get(sandboxId))?.state === "paused") {
 			await killRerun(sandboxId, killed);
 			return killed;
 		}
@@ -210,7 +206,7 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 	): Promise<void> {
 		const { note } = how;
 		const listed = how.listed ?? (await store.unendedCommands(sandboxId));
-		const reconciled = how.reconcile === false ? listed : await reconciledCommands(listed, { settles: true });
+		const reconciled = how.reconcile === false ? listed : await reconciledCommands(listed);
 		for (const command of reconciled) {
 			if (command.state !== "running") {
 				if (command.killPending === true) await letGoOfKill(command);
@@ -219,7 +215,7 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 			const at = now();
 			// A command listed before it was sent may have moved on to the sandbox's next memory since (`runCommandOnce`): it
 			// runs there, and isn't ended here.
-			const killed = await settleCommand(command.id, (latest) =>
+			const killed = await killCommand(command.id, (latest) =>
 				(latest.memoryGeneration ?? 0) !== (command.memoryGeneration ?? 0)
 					? undefined
 					: {
@@ -233,27 +229,34 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 			if (killed === undefined) {
 				// Ended since it was listed, perhaps by a kill of its own.
 				await letGoOfKill(command);
-				continue;
 			}
-			runningCommands.get(command.id)?.abort();
-			runningCommands.delete(command.id);
 		}
+	}
+
+	/**
+	 * Ends the commands of a machine that has just ended (`sandbox`, as that was recorded), once their host has been asked
+	 * how each did: with its success, or killed, where the host says anything else of it. One the host didn't answer for,
+	 * or whose end couldn't be stored, is left: until `settlesAt` for whoever asks next, and from then on for a read of it
+	 * or the sweep to kill (`killDroppedOf`).
+	 */
+	async function endCommandsOf(sandbox: StoredSandbox): Promise<void> {
+		const listed = (await store.unendedCommands(sandbox.id)).filter((command) => ranInGoneMemory(command, sandbox));
+		for (const command of listed) {
+			if (command.state === "killed") await letGoOfKill(command).catch(loggedAs("letting go of a kill", command.id));
+		}
+		await reconciledCommands(listed, { sandbox, settles: true });
 	}
 
 	/**
 	 * Has nothing left to tell each of a sandbox's commands whose memory went (`ranInGoneMemory`): one running is killed
 	 * (`endedWithMemory`), and one killed already needs its kill sent no more. Straight after the boot that let that memory
 	 * go, and by the sweep after, in case that failed. One that fails is left for the next, as are those whose host may
-	 * still say how they ended (`settlesAt`).
+	 * still say how they ended (`settlesAt`). Once none is left the sandbox's record says so, for every gateway: its
+	 * `memoryDropped` keeps no time to be looked for from.
 	 */
 	async function killDroppedOf(sandbox: StoredSandbox): Promise<void> {
 		const dropped = sandbox.memoryDropped;
-		// Oldest first: the sweep no longer looks at those kept longer than it looks for.
-		for (const [id, { at }] of cleared) {
-			if (now() - at < DROPPED_SWEEP_MS) break;
-			cleared.delete(id);
-		}
-		if (dropped === undefined || cleared.get(sandbox.id)?.generation === dropped.generation) return;
+		if (dropped?.at === undefined) return;
 		if (now() < (dropped.settlesAt ?? 0)) return;
 		let all = true;
 		for (const command of await store.unendedCommands(sandbox.id)) {
@@ -269,20 +272,24 @@ export function createCommandKills(options: CommandKillsOptions): CommandKills {
 				all = false;
 			}
 		}
-		// None left from before: this gateway's sweep looks no more, until its memory goes again.
 		if (!all) return;
-		cleared.delete(sandbox.id);
-		cleared.set(sandbox.id, { generation: dropped.generation, at: now() });
+		const { generation, why } = dropped;
+		await store.sandboxes.update(
+			sandbox.id,
+			(latest) =>
+				latest.memoryDropped?.at !== undefined && latest.memoryDropped.generation === generation
+					? { ...latest, memoryDropped: { generation, why } }
+					: undefined,
+			sandbox,
+		);
 	}
-
-	/** The sandboxes whose commands from before their memory went this gateway has seen all ended, and when, in order. */
-	const cleared = new Map<string, { readonly generation: number; readonly at: number }>();
 
 	return {
 		killStored,
 		sendPendingKills: (sandbox, placement) =>
 			sendPendingKills(sandbox, placement).catch(loggedAs("pending kills", sandbox.id)),
 		killCommandsOf,
+		endCommandsOf,
 		killDroppedOf,
 	};
 }

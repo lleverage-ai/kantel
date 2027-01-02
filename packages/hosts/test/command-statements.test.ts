@@ -143,8 +143,9 @@ async function setup(routed = false) {
 
 describe("a command on a gateway with shared state", () => {
 	// 12 statements in 11 rounds before dropping the command's read before its end and the second placement lookup,
-	// then 10 in 9 before reading a connected host's features from the hub in memory.
-	it("answers a short foreground command in 9 statements and 8 rounds", async () => {
+	// then 10 in 9 before reading a connected host's features from the hub in memory, then 9 in 8 before a success was
+	// recorded without reading its sandbox.
+	it("answers a short foreground command in 8 statements and 7 rounds", async () => {
 		const { sql, agent, sandbox } = await setup();
 		sql.reset();
 		const result = await agent.runCommand(sandbox.id, { command: "echo hi" });
@@ -152,8 +153,8 @@ describe("a command on a gateway with shared state", () => {
 		const statements = sql.statements;
 		const rounds = sql.rounds;
 		const trace = statements.map((statement, index) => `${index + 1}. ${statement.slice(0, 140)}`).join("\n");
-		expect(statements.length, trace).toBeLessThanOrEqual(9);
-		expect(rounds, trace).toBeLessThanOrEqual(8);
+		expect(statements.length, trace).toBeLessThanOrEqual(8);
+		expect(rounds, trace).toBeLessThanOrEqual(7);
 		// Placement is looked up once (for `exec-control` + `sandbox.exec`), not twice.
 		expect(
 			statements.filter((statement) => statement.includes("FROM compute_placements WHERE sandbox_id")),
@@ -167,7 +168,8 @@ describe("a command on a gateway with shared state", () => {
 	});
 
 	// 11 statements in 10 rounds before the router passed on the host it had read, then 10 in 9 before reading a
-	// connected host's features from the hub in memory.
+	// connected host's features from the hub in memory, then 9 in 8 before a success was recorded without reading its
+	// sandbox.
 	it("costs no more behind the router, which reads where the sandbox is once for both", async () => {
 		const { sql, host, backend, agent, sandbox } = await setup(true);
 		const placementReads = () =>
@@ -175,7 +177,7 @@ describe("a command on a gateway with shared state", () => {
 		sql.reset();
 		expect((await agent.runCommand(sandbox.id, { command: "echo hi" })).state).toBe("exited");
 		const trace = sql.statements.map((statement, index) => `${index + 1}. ${statement.slice(0, 140)}`).join("\n");
-		expect([sql.statements.length, sql.rounds], trace).toEqual([9, 8]);
+		expect([sql.statements.length, sql.rounds], trace).toEqual([8, 7]);
 		expect(placementReads(), trace).toHaveLength(1);
 
 		host.keepsCommands = true;

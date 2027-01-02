@@ -13,14 +13,16 @@
  *
  * Anything else is its state, size, base and health, or that the host has it again, hasn't it, or deleted it.
  *
- * An end is kept where a newer report doesn't say it, as the run that ended has commands to end and a cause to give. One
- * whose try failed isn't: a host says something else of an ended machine only once Kantel has stopped or booted it,
- * which ends that run as well.
+ * The rules behind it, each with an example:
  *
- * A report that fails is taken again on the host's heartbeats (`retry`) for as long as it is the newest.
- *
- * Kept in this gateway alone. Should it go, or the host connect again, here or elsewhere, the host's next hello says all
- * of it again, and is given pending reports of its own.
+ * - An end is told though the host has said more. "It ended", then "it runs", both waiting: the run that ended still has
+ *   commands to end and a cause to give.
+ * - An end that couldn't be told gives way to anything newer. A host says something else of an ended machine only once
+ *   Kantel has stopped or booted the sandbox, and that ends the run as well.
+ * - What fails is taken again, on the host's heartbeats (`retry`), while it is the newest. The store is away as "it ended"
+ *   comes: the next heartbeat tells it.
+ * - Nothing is stored. This gateway goes, or the host connects again, here or elsewhere: its next hello says everything
+ *   again, and has pending reports of its own.
  */
 import { eachOf } from "./each-of.ts";
 import { createReportTurns, type ReportTurn, type ReportTurns, type SaidIn } from "./report-turns.ts";
@@ -55,23 +57,28 @@ export interface PendingReports {
 	/** Takes what an event says, from now the newest of its sandbox. Settles once tried or replaced, and never rejects. */
 	event(report: HostReport): Promise<void>;
 	/**
-	 * Takes what the connection's hello says, a few at once. An event of it that has come already is newer, and stays so.
-	 * Settles once each was tried or replaced, but for those that wait for what an earlier connection said: that may take
-	 * as long as it likes, and these are taken after it. Never rejects.
+	 * Takes what the connection's hello says, a few at once. An event that came while the hello was gone through is newer.
+	 * Settles once each was tried or replaced, and never rejects.
+	 *
+	 * It doesn't wait for a report whose turn comes only after an earlier connection's. For example, a write of what the host
+	 * said before it connected again is stuck: the host is welcomed all the same, and this sandbox's report follows later.
 	 */
 	hello(reports: readonly HostReport[]): Promise<void>;
 	/** Takes those that failed again. None is taken twice at once. */
 	retry(): Promise<void>;
 	/**
-	 * Whether the host has said nothing of the sandbox since `report`, which is still being taken, nor connected again
-	 * since. It is the only way to ask, and waits for nothing, so it can be asked as a record is written. Until then no later
-	 * machine of it runs, as far as Kantel knows: a host says that it runs one before it answers the call that asked for it.
+	 * Whether `report`, which is still being taken, is the host's newest word of its sandbox: nothing said of it since, and
+	 * the host not connected again. It waits for nothing, so it can be asked as a record is written.
+	 *
+	 * The rule it is asked for: while an end is the newest word, no later machine of the sandbox runs. A host says that a
+	 * machine runs before it answers the call that started it. For example, "it ended" is newest until "it runs" comes, and
+	 * from then on the end is of an earlier run.
 	 */
 	isNewest(report: HostReport): boolean;
 }
 
 export interface PendingReportsOptions {
-	/** Whose reports these are, which its next connection's are taken after. */
+	/** Whose reports these are: those of its next connection are taken after them. */
 	readonly hostId: string;
 	/** Whether the connection is still the host's last here: one since says everything again. */
 	readonly isLast: () => boolean;
@@ -170,8 +177,8 @@ export function createPendingReports(
 			if (older !== undefined && failed.delete(older)) forget(older);
 			newest.set(key, report);
 			if (report.ends === true) newestEnd.set(key, report);
-			// Dropped at once rather than when their turn comes, so no more than two of a sandbox's ever wait, however much
-			// its host says while one is being taken.
+			// Dropped at once, not when their turn comes: however much a host says while one report is being taken, no more than
+			// two of a sandbox's wait, its newest end and its newest of all.
 			turns.drop(key, (turn) => {
 				const waits = waiting.get(turn);
 				return waits !== undefined && isReplaced(waits);

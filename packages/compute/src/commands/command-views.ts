@@ -4,7 +4,7 @@ import type { Principal } from "../auth.ts";
 import type { Makers } from "../makers.ts";
 import type { SandboxAccess } from "../sandbox-access.ts";
 import type { ComputeStore, StoredCommand, StoredSandbox } from "../store.ts";
-import { ranInGoneMemory } from "./command-ends.ts";
+import { ranInGoneMemory } from "./command-outcomes.ts";
 import type { CommandHead, ListedCommand } from "./command-output.ts";
 
 type MemberRole = computeSchema.MemberRole;

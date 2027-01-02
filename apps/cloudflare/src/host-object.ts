@@ -54,7 +54,7 @@ export class KantelHostLink extends DurableObject<Env> {
 			stillAllowed: (grantee, sandboxId) => ask({ sandboxId, ...(grantee === undefined ? {} : { grantee }) }),
 			stillExposed: (exposure) => ask({ exposure }),
 		});
-		const openPort: LinkHolder["openPort"] = (sandboxId, port, sink) => holder.openPort(sandboxId, port, sink);
+		const openPort: LinkHolder["openPort"] = (...port) => holder.openPort(...port);
 		const notRunning = (sandboxId: string) => this.#stack().portNotRunning(sandboxId);
 		/** The pages under way, by the request passed on: `createPortServing` bounds them all together. */
 		const pages = createPortServing<Page>(
@@ -62,7 +62,7 @@ export class KantelHostLink extends DurableObject<Env> {
 				fetch: (request, client, way) => {
 					client?.admitted?.(way.passage.sandboxId);
 					return passPort(way.passage, request, {
-						openPort,
+						openPort: (sandboxId, port, sink) => openPort(sandboxId, port, sink, way.sent),
 						notRunning,
 						scheme: "https",
 						address: client?.address,
@@ -83,14 +83,15 @@ export class KantelHostLink extends DurableObject<Env> {
 		const { way, request } = wayOf<HostWay>(incoming);
 		if (way === undefined) return tryAgain("1");
 		const { holder, relays, page } = this.#serve(way.hostId);
+		const sent = way.sent === undefined ? {} : { sent: way.sent };
 		switch (way.to) {
 			case "connect":
 				return hostConnection(request, async (socket) => holder.accept(socket));
 			case "tunnel":
-				return rawTunnel(request, (client) => relays.tunnel(way.target, client));
+				return rawTunnel(request, (client) => relays.tunnel({ ...way.target, ...sent }, client));
 			case "socket":
 				return relaySocket(request, (client, offered) =>
-					relays.relay(socketTargetOf(way.target, request), client, offered),
+					relays.relay({ ...socketTargetOf(way.target, request), ...sent }, client, offered),
 				);
 			case "page":
 				return withDeclaredLength(await page(way, request));

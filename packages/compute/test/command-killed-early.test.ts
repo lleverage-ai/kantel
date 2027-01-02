@@ -78,10 +78,10 @@ it.each([
 	expect(exec).not.toHaveBeenCalled();
 });
 
-it("looks for a sandbox's commands from before its memory went once, and forgets it has after an hour", async () => {
+it("looks for a sandbox's commands from before its memory went once", async () => {
 	const memory = createMemoryStore();
 	const stub = createStubBackend();
-	let clock = Date.UTC(2026, 10, 1, 12, 0, 0);
+	const clock = Date.UTC(2026, 10, 1, 12, 0, 0);
 	let commandLists = 0;
 	const store: ComputeStore = {
 		...memory,
@@ -112,17 +112,6 @@ it("looks for a sandbox's commands from before its memory went once, and forgets
 	await api.service.sweep();
 	await api.service.idle();
 	expect(commandLists).toBe(1);
-	await api.service.sweep();
-	await api.service.idle();
-	expect(commandLists).toBe(1);
-
-	// Nothing is kept of it past the hour the sweep looks for: one looked at again then is looked for again.
-	clock += 60 * 60_000;
-	await store.sandboxes.update(sandbox.id, (cur) => ({
-		...cur,
-		memoryDropped: { at: clock, generation: 1, why: "restarted" },
-	}));
-	commandLists = 0;
 	await api.service.sweep();
 	await api.service.idle();
 	expect(commandLists).toBe(1);

@@ -6,6 +6,7 @@
  * A host has one link: the newest, whichever way it came. A holder's lasts as long as its seat, and ends with the
  * session it was given over: calls in flight then fail as those of a dropped link do, to be asked again of its run.
  */
+import type { BackendPlaced } from "@kantel/compute";
 import { loggedAs } from "@kantel/contracts/failure-log";
 import {
 	type Answered,
@@ -32,6 +33,7 @@ import { createHostHub, featuresSaid, type HostHub, type HostHubOptions } from "
 import type { CallOptions } from "./hub-calls.ts";
 import { HOST_DISCONNECTED } from "./hub-connections.ts";
 import type { FileStreamHandle, OpenOptions, PortSink } from "./hub-streams.ts";
+import { shortId } from "./ids.ts";
 import {
 	HOST_CLOSE_PROTOCOL,
 	HOST_CLOSE_REPLACED,
@@ -55,16 +57,23 @@ export interface HeldHosts {
 	attach(hostId: string, hello: HostHello, link: HeldLink): Promise<Attached>;
 	/** Whether the host's link is with a holder now, connected or on its way to be. */
 	held(hostId: string): boolean;
+	/** How many seats have been welcomed here: taken before a placement is read, for `seat`. */
+	moment(): number;
+	/** The name of the host's seat, if it was welcomed by `moment`: what was read since then is no older than its hello. */
+	seat(hostId: string, moment: number): string | undefined;
 }
 
 interface Held {
 	readonly hostId: string;
+	readonly name: string;
 	readonly link: HeldLink;
 	/** The run of the host it is of, from a host that keeps operations. */
 	readonly run?: string;
 	/** What its hello said its host can do. */
 	readonly features: readonly string[];
 	welcomed: boolean;
+	/** How many had been, with it (`HeldHosts.moment`). */
+	welcomedAt: number;
 	over?: Over;
 	/** Settles as the seat ends. */
 	readonly ended: Promise<Over>;
@@ -78,6 +87,7 @@ interface Held {
 
 export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 	const seats = new Map<string, Held>();
+	let welcomes = 0;
 	const now = hooks.now ?? Date.now;
 	const local = createHostHub({
 		...hooks,
@@ -99,10 +109,12 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 		const operations = features.includes(HOST_FEATURES.operations);
 		const held: Held = {
 			hostId,
+			name: shortId("seat"),
 			link,
 			...(operations && typeof hello.run === "string" && hello.run !== "" ? { run: hello.run } : {}),
 			features,
 			welcomed: false,
+			welcomedAt: 0,
 			ended,
 			atEnd: new Set(),
 			watch: (deadline) => watch(deadline),
@@ -335,7 +347,7 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 			case "bucketSource":
 				return hooks.bucketSource?.(hostId, first, second);
 			case "placedOn":
-				return hooks.placedOn?.(hostId, first);
+				return hooks.placedOn?.(hostId, first, params[1] as BackendPlaced | undefined);
 			case "diskLocate":
 				return hooks.diskLocate?.(hostId, params[0] as HostDiskLocateParams);
 		}
@@ -403,6 +415,8 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 			async welcomed() {
 				current();
 				held.welcomed = true;
+				welcomes += 1;
+				held.welcomedAt = welcomes;
 				hooks.onWelcomed?.(hostId);
 			},
 			async say(items) {
@@ -443,6 +457,11 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 
 	return {
 		held: (hostId) => seats.has(hostId),
+		moment: () => welcomes,
+		seat(hostId, moment) {
+			const held = welcomedSeat(hostId);
+			return held !== undefined && held.welcomedAt <= moment ? held.name : undefined;
+		},
 		async attach(hostId, hello, link) {
 			const held = seatOf(hostId, hello, link);
 			const older = seats.get(hostId);
@@ -457,7 +476,7 @@ export function createHeldHosts(hooks: HostHubOptions): HeldHosts {
 				// The holder's own hub closes the host's link first: this is for a holder that says nothing at all.
 				const allowed = hooks.heartbeatDeadlineMs ?? HEARTBEATS_MISSED * beatMs;
 				if (allowed > 0) held.watch(allowed + beatMs);
-				return { welcome, seat: seat(held) };
+				return { welcome, seat: seat(held), name: held.name };
 			} catch (error) {
 				const refused = error instanceof Error ? error.message : "The hello was refused";
 				held.end({ reason: refused });
