@@ -3,7 +3,7 @@ import { computeSchema, type RouteHandlers, type SignedInComputeRoutes } from "@
 import { KantelError } from "@kantel/contracts";
 import type { Activity } from "../activity.ts";
 import { encodeGrantee, type Principal } from "../auth.ts";
-import type { CommandOutputPart, ExecResult, FileRange, SandboxBackend } from "../backend.ts";
+import type { CommandOutputPart, CommandOutputRange, ExecResult, SandboxBackend } from "../backend.ts";
 import type { CommandFollows } from "../follow.ts";
 import { decodeUtf8, MAX_FILE_BYTES } from "../guest-calls.ts";
 import type { Idempotency } from "../idempotency.ts";
@@ -270,13 +270,17 @@ export function createCommandHandlers(
 			const encoding = query.encoding ?? "utf8";
 			const range = { offset: query.offset ?? 0, length: Math.min(query.length ?? MAX_FILE_BYTES, MAX_FILE_BYTES) };
 			const partOf = async (
-				read: (range: FileRange) => CommandOutputPart | Promise<CommandOutputPart>,
+				read: (range: CommandOutputRange) => CommandOutputPart | Promise<CommandOutputPart>,
 			): Promise<CommandOutputPart> => {
 				const { last } = query;
 				if (last === undefined) return read(range);
-				// Most streams are shorter than what is asked for: read from their start, that is all of them.
-				const start = await read({ offset: 0, length: last });
-				return start.size <= last ? start : read({ offset: start.size - last, length: last });
+				const clamped = Math.min(last, MAX_FILE_BYTES);
+				// Ask for the tail directly; an older host or backend that ignores `last` answers from offset 0 (which is
+				// already the whole stream when `size <= clamped`), and only then do we make a second read from the tail.
+				const start = await read({ offset: 0, length: clamped, last: clamped });
+				return start.size <= clamped || start.offset > 0
+					? start
+					: read({ offset: start.size - clamped, length: clamped });
 			};
 			// Its sandbox may keep it all (a microVM's guest agent, on its disk), read while it runs, as files are: from there
 			// whenever it can, so one reader's offsets stay the sandbox's bytes. Undefined where it keeps none (an older

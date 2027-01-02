@@ -335,6 +335,7 @@
 						"template-image-build",
 						"exec-control",
 						"exec-output",
+						"exec-output-tail",
 						"processes",
 						"snapshot-keep",
 						"snapshot-making",
@@ -584,7 +585,7 @@
 		},
 		"sandbox.exec.kill": { "params": { "sandboxId": "sbx_1", "commandId": "cmd_1" }, "result": { "killed": true } },
 		"sandbox.exec.output": {
-			"params": { "sandboxId": "sbx_1", "commandId": "cmd_1", "stream": "stdout", "offset": 1, "length": 2 },
+			"params": { "sandboxId": "sbx_1", "commandId": "cmd_1", "stream": "stdout", "offset": 1, "length": 2, "last": 2 },
 			"result": { "data": "b3V0", "offset": 1, "size": 3, "ended": true, "truncated": true, "limit": 1048576 }
 		},
 		"sandbox.files.read": {
