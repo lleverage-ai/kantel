@@ -293,3 +293,22 @@ func TestSlowsItsLooksAtAQuietCommandKantelCantHold(t *testing.T) {
 	eq(t, "slowed to", r.Slept[len(r.Slept)-5], followQuietPoll)
 	eq(t, "while output comes", r.Slept[len(r.Slept)-1], followPoll)
 }
+
+func TestExecSaysWhyAnIsolateStoppedACommand(t *testing.T) {
+	for why, want := range map[string]string{
+		"memory": "kantel: the isolate stopped it: too much memory",
+		"cpu":    "kantel: the isolate stopped it: too much CPU time",
+		"wall":   "kantel: the isolate stopped it: too much time",
+	} {
+		t.Run(why, func(t *testing.T) {
+			r := run(t, []string{"exec", "sbx_test1", "--", "node", "run.js"}, opts{routes: routes{
+				commands: func(call) any {
+					return command(map[string]any{"state": "killed", "exitCode": 137, "terminated": why})
+				},
+			}})
+			eq(t, "exit", r.Code, 137)
+			contains(t, "stderr", r.Stderr, want)
+			notContains(t, "stderr", r.Stderr, "memory time")
+		})
+	}
+}

@@ -274,11 +274,14 @@ type microvmPush struct {
 	written, commands []string
 }
 
-// pushedToMicrovm pushes app/ (one small file) into a microVM whose routes overrides change.
+// archiveTreeNames is enough files to exceed transferConcurrency so microVM pushes take the archive path.
+var archiveTreeNames = []string{"a.ts", "b.ts", "c.ts", "d.ts", "e.ts", "f.ts", "g.ts"}
+
+// pushedToMicrovm pushes app/ (enough files to archive) into a microVM whose routes overrides change.
 func pushedToMicrovm(t *testing.T, overrides routes) microvmPush {
 	t.Helper()
 	base := t.TempDir()
-	files(t, filepath.Join(base, "app"), "a.ts")
+	files(t, filepath.Join(base, "app"), archiveTreeNames...)
 	var mu sync.Mutex
 	var w, lines []string
 	o := space(base)
@@ -309,6 +312,7 @@ func pushedToMicrovm(t *testing.T, overrides routes) microvmPush {
 		}
 	}
 	r := run(t, []string{"push", "sbx_test1", "app"}, o)
+	sort.Strings(w)
 	return microvmPush{r, w, lines}
 }
 
@@ -338,17 +342,131 @@ func TestAFolderIsPackedFirstOnlyWhereItsFilesAreLarge(t *testing.T) {
 }
 
 func TestPushGoesFileByFileWhenItCantReadTheSandboxOrWriteTheDestination(t *testing.T) {
+	want := make([]string, len(archiveTreeNames))
+	for i, name := range archiveTreeNames {
+		want[i] = "app/" + name
+	}
 	unreadable := pushedToMicrovm(t, routes{
 		"GET /v1/sandboxes/sbx_test1": func(call) any { return kantelError(403, "forbidden", "This key can't read sandboxes") },
 	})
 	eq(t, "unreadable exit", unreadable.Code, 0)
-	eqList(t, "unreadable written", unreadable.written, "app/a.ts")
+	eqList(t, "unreadable written", unreadable.written, want...)
 	eq(t, "unreadable commands", len(unreadable.commands), 0)
 	rootOwned := pushedToMicrovm(t, routes{
 		commands: func(call) any { return command(map[string]any{"exitCode": 1, "stderr": "mkdir: Permission denied"}) },
 	})
 	eq(t, "root-owned exit", rootOwned.Code, 0)
-	eqList(t, "root-owned written", rootOwned.written, "app/a.ts")
+	eqList(t, "root-owned written", rootOwned.written, want...)
+}
+
+func TestPushSendsAFewSmallFilesDirectly(t *testing.T) {
+	t.Run("absolute target skips GetSandbox and shell commands", func(t *testing.T) {
+		base := t.TempDir()
+		files(t, filepath.Join(base, "app"), "a.ts", "b.ts", "c.ts", "d.ts")
+		var mu sync.Mutex
+		var written []string
+		var gets, cmds int
+		o := space(base)
+		o.routes = routes{
+			"GET /v1/sandboxes/sbx_test1": func(call) any {
+				mu.Lock()
+				gets++
+				mu.Unlock()
+				return sandbox(map[string]any{"type": "microvm"})
+			},
+			"PUT /v1/sandboxes/sbx_test1/files": func(c call) any {
+				mu.Lock()
+				written = append(written, bodyOf(c).Path)
+				mu.Unlock()
+				return map[string]any{"path": bodyOf(c).Path, "size": 1}
+			},
+			commands: func(call) any {
+				mu.Lock()
+				cmds++
+				mu.Unlock()
+				return command(nil)
+			},
+		}
+		r := run(t, []string{"push", "sbx_test1", "app", "--to", "/srv/app"}, o)
+		eq(t, "exit", r.Code, 0)
+		eq(t, "GetSandbox calls", gets, 0)
+		eq(t, "command calls", cmds, 0)
+		contains(t, "stdout", r.Stdout, "Pushed 4 files")
+		contains(t, "stdout", r.Stdout, "to /srv/app.")
+		sort.Strings(written)
+		eqList(t, "written", written, "/srv/app/a.ts", "/srv/app/b.ts", "/srv/app/c.ts", "/srv/app/d.ts")
+	})
+
+	t.Run("relative target skips shell commands and keeps home path", func(t *testing.T) {
+		base := t.TempDir()
+		files(t, filepath.Join(base, "app"), "a.ts", "b.ts")
+		var mu sync.Mutex
+		var written []string
+		var cmds int
+		o := space(base)
+		o.routes = routes{
+			"GET /v1/sandboxes/sbx_test1": func(call) any { return sandbox(map[string]any{"type": "microvm"}) },
+			"PUT /v1/sandboxes/sbx_test1/files": func(c call) any {
+				mu.Lock()
+				written = append(written, bodyOf(c).Path)
+				mu.Unlock()
+				return map[string]any{"path": bodyOf(c).Path, "size": 1}
+			},
+			commands: func(call) any {
+				mu.Lock()
+				cmds++
+				mu.Unlock()
+				return command(nil)
+			},
+		}
+		r := run(t, []string{"push", "sbx_test1", "app"}, o)
+		eq(t, "exit", r.Code, 0)
+		eq(t, "command calls", cmds, 0)
+		contains(t, "stdout", r.Stdout, "to /home/user/app.")
+		sort.Strings(written)
+		eqList(t, "written", written, "app/a.ts", "app/b.ts")
+	})
+
+	t.Run("relative target allows forbidden GetSandbox", func(t *testing.T) {
+		base := t.TempDir()
+		files(t, filepath.Join(base, "app"), "a.ts")
+		var cmds int
+		o := space(base)
+		o.routes = routes{
+			"GET /v1/sandboxes/sbx_test1":       func(call) any { return kantelError(403, "forbidden", "This key can't read sandboxes") },
+			"PUT /v1/sandboxes/sbx_test1/files": func(c call) any { return map[string]any{"path": bodyOf(c).Path, "size": 1} },
+			commands: func(call) any {
+				cmds++
+				return command(nil)
+			},
+		}
+		r := run(t, []string{"push", "sbx_test1", "app"}, o)
+		eq(t, "exit", r.Code, 0)
+		eq(t, "command calls", cmds, 0)
+		contains(t, "stdout", r.Stdout, "to app.")
+	})
+
+	t.Run("total over 1 MiB still archives into a microVM", func(t *testing.T) {
+		base := t.TempDir()
+		dir := filepath.Join(base, "app")
+		_ = os.MkdirAll(dir, 0o755)
+		half := make([]byte, 600*1024)
+		_ = os.WriteFile(filepath.Join(dir, "a.bin"), half, 0o644)
+		_ = os.WriteFile(filepath.Join(dir, "b.bin"), half, 0o644)
+		var cmds int
+		o := space(base)
+		o.routes = routes{
+			"GET /v1/sandboxes/sbx_test1":       func(call) any { return sandbox(map[string]any{"type": "microvm"}) },
+			"PUT /v1/sandboxes/sbx_test1/files": func(c call) any { return map[string]any{"path": bodyOf(c).Path, "size": 1} },
+			commands: func(call) any {
+				cmds++
+				return command(nil)
+			},
+		}
+		r := run(t, []string{"push", "sbx_test1", "app", "--to", "/srv/app"}, o)
+		eq(t, "exit", r.Code, 0)
+		eq(t, "archive commands", cmds, 2)
+	})
 }
 
 var cleanUp = regexp.MustCompile(`^rm -f /tmp/\.kantel-push-([0-9a-f]{12})-\*; rm -rf /home/user/app/\.kantel-push-([0-9a-f]{12}); find -L /home/user/app -name \.kantel-in-([0-9a-f]{12}) `)
@@ -386,7 +504,7 @@ func TestPushFallsBackWhenTheArchiveWontExtract(t *testing.T) {
 func TestPushExtractsWhereTheFilesAPIWouldWrite(t *testing.T) {
 	for to, where := range map[string]string{"/srv/link/../app": "/srv/app", "work/../app/": "/home/user/app"} {
 		base := t.TempDir()
-		files(t, filepath.Join(base, "app"), "a.ts")
+		files(t, filepath.Join(base, "app"), archiveTreeNames...)
 		var mu sync.Mutex
 		var lines []string
 		o := space(base)

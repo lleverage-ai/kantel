@@ -426,11 +426,81 @@ func uploadTree(ctx context.Context, client *api.Client, sandboxID, root string,
 	return done, err
 }
 
-// uploadTreeTo copies files into target as the sandbox takes it best: one tar into a microVM, file by file into an
-// isolate. It answers where they went too: target made absolute from the sandbox's home (a microVM's /home/user, an
-// isolate's /workspace), or target as it is when the key may not read the sandbox to tell.
+// smallTree reports whether files fit in one parallel wave of single-call writes (at most transferConcurrency files,
+// each and in total within maxFile) rather than packing and extracting an archive, and whether any regular file is
+// present to send.
+func smallTree(root string, files []string) (small, hasFiles bool) {
+	if len(files) > transferConcurrency {
+		return false, len(files) > 0
+	}
+	var total int64
+	for _, file := range files {
+		info, err := os.Stat(filepath.Join(root, file))
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		hasFiles = true
+		if info.Size() > maxFile {
+			return false, true
+		}
+		total += info.Size()
+		if total > maxFile {
+			return false, true
+		}
+	}
+	return true, hasFiles
+}
+
+// uploadTreeTo copies files into target as the sandbox takes it best: file by file for a few small files or into an
+// isolate, one tar into a microVM for larger trees. It answers where they went too: target made absolute from the
+// sandbox's home (a microVM's /home/user, an isolate's /workspace), or target as it is when the key may not read the
+// sandbox to tell.
 func uploadTreeTo(c *cli.Context, client *api.Client, sandboxID, root string, files []string, target string, onFile func(string)) (copied, string, error) {
 	ctx := c.Ctx
+	small, hasFiles := smallTree(root, files)
+	if small && hasFiles {
+		if strings.HasPrefix(target, "/") {
+			done, err := uploadTree(ctx, client, sandboxID, root, files, target, onFile)
+			return done, target, err
+		}
+		// Resolve the sandbox's home alongside the file writes so relative targets keep their full path in the
+		// summary without adding a round trip.
+		type homeResult struct {
+			to  string
+			err error
+		}
+		lookupCtx, cancelLookup := context.WithCancel(ctx)
+		defer cancelLookup()
+		home := make(chan homeResult, 1)
+		go func() {
+			sandbox, err := client.GetSandbox(lookupCtx, sandboxID)
+			if err != nil {
+				var apiErr *api.Error
+				if errors.As(err, &apiErr) && apiErr.Code == "forbidden" {
+					home <- homeResult{to: target}
+					return
+				}
+				home <- homeResult{err: err}
+				return
+			}
+			dir := "/workspace"
+			if sandbox.Type == api.SandboxTypeMicrovm {
+				dir = "/home/user"
+			}
+			home <- homeResult{to: remoteJoin(dir, target)}
+		}()
+		done, err := uploadTree(ctx, client, sandboxID, root, files, target, onFile)
+		if err != nil {
+			cancelLookup()
+			<-home
+			return copied{}, "", err
+		}
+		res := <-home
+		if res.err != nil {
+			return copied{}, "", res.err
+		}
+		return done, res.to, nil
+	}
 	microvm := false
 	to := target
 	sandbox, err := client.GetSandbox(ctx, sandboxID)
@@ -450,7 +520,7 @@ func uploadTreeTo(c *cli.Context, client *api.Client, sandboxID, root string, fi
 			to = remoteJoin(home, target)
 		}
 	}
-	if microvm && archiveFits(ctx, client, sandboxID, target) {
+	if !small && microvm && archiveFits(ctx, client, sandboxID, target) {
 		done, err := uploadTreeArchive(ctx, client, sandboxID, root, files, target, onFile)
 		if err == nil {
 			return done, to, nil

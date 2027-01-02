@@ -246,7 +246,7 @@ func commandResult(c api.Command) toolResult {
 			"env and grants), then run it again.", lead, c.NeedsMicrovm.Reason, c.SandboxID))
 	}
 	if c.Terminated != nil {
-		lines = append(lines, "The isolate stopped it for using too much "+string(*c.Terminated)+" time.")
+		lines = append(lines, "The isolate stopped it for using "+terminatedReason(*c.Terminated)+".")
 	}
 	if c.Truncated {
 		lines = append(lines, fmt.Sprintf("It wrote more than the 1 MiB of a stream answered here: command_get with commandId %s, its stream "+
