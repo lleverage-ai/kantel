@@ -311,31 +311,22 @@ export function createSqlAuditStore(options: SqlAuditStoreOptions): AuditStore {
 	}
 	const self: AuditSink = { append: async (_ctx, events) => record(events) };
 
-	/** How many project access checks `viewableProjects` runs at once so large organisations don't flood the pool. */
-	const VIEWABLE_CHECKS_AT_ONCE = 16;
-
 	/** The projects (and `null` for rows without one) the caller may view, of those the organisation's rows name. */
 	async function viewableProjects(ctx: CallContext, guard: ProjectAccess): Promise<(ProjectId | null)[]> {
 		const rows = await driver.query<{ project_key: unknown }>(
 			"SELECT project_key FROM audit_projects WHERE organisation_id = ?",
 			[ctx.organisationId],
 		);
+		if (rows.length === 0) return [];
 		const candidates = rows.map(({ project_key: key }) =>
 			String(key) === NO_PROJECT ? null : String(key).slice(PROJECT_PREFIX.length),
 		);
-		const viewable: (ProjectId | null)[] = [];
-		for (let start = 0; start < candidates.length; start += VIEWABLE_CHECKS_AT_ONCE) {
-			const batch = candidates.slice(start, start + VIEWABLE_CHECKS_AT_ONCE);
-			const allowed = await Promise.all(
-				batch.map((projectId) =>
-					guard.allows(ctx, projectId === null ? { needed: "viewer" } : { projectId, needed: "viewer" }),
-				),
-			);
-			for (let index = 0; index < batch.length; index++) {
-				if (allowed[index]) viewable.push(batch[index]!);
-			}
-		}
-		return viewable;
+		const allowed = await guard.allowsEach(
+			ctx,
+			candidates.map((projectId) => projectId ?? undefined),
+			"viewer",
+		);
+		return candidates.filter((_projectId, at) => allowed[at] === true);
 	}
 
 	return {

@@ -231,6 +231,7 @@ export async function createStack(options: StackOptions): Promise<Stack> {
 	const auditAccess: ProjectAccess = {
 		require: (ctx, check) => lateAccess().require(ctx, check),
 		allows: (ctx, check) => lateAccess().allows(ctx, check),
+		allowsEach: (ctx, on, needed) => lateAccess().allowsEach(ctx, on, needed),
 		resource: (ctx, check) => lateAccess().resource(ctx, check),
 		allowsResource: (ctx, check) => lateAccess().allowsResource(ctx, check),
 	};

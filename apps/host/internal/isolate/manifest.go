@@ -1,6 +1,7 @@
 package isolate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -28,48 +29,49 @@ type Entry struct {
 // Manifest is a sandbox's files: path (relative to /workspace) → entry.
 type Manifest map[string]Entry
 
-// manifest is the sandbox's manifest, kept in memory once read (keep). Callers must not mutate it; writers clone it and
-// replace s.man only once the new manifest is on disk. Under mu.
-func (s *sandbox) manifest() (Manifest, error) {
+// loadManifest returns the sandbox's manifest and, when available, its canonical compact JSON encoding. Callers must
+// not mutate either; writers clone the manifest and replace s.man only once the new manifest is on disk. Under mu.
+func (s *sandbox) loadManifest() (Manifest, json.RawMessage, error) {
 	if s.man != nil {
-		return s.man, nil
+		return s.man, s.manRaw, nil
 	}
-	man, err := readManifest(filepath.Join(s.dir, "manifest.json"))
+	man, raw, err := readManifestWithRaw(filepath.Join(s.dir, "manifest.json"))
 	if err != nil {
-		return nil, fmt.Errorf("the files of sandbox %s can't be read: %w", s.meta.ID, err)
+		return nil, nil, fmt.Errorf("the files of sandbox %s can't be read: %w", s.meta.ID, err)
 	}
-	s.keep(man)
-	return man, nil
+	s.keepWithRaw(man, raw)
+	return man, raw, nil
 }
 
-// manifestRaw is the sandbox's manifest and its compact JSON encoding, both kept in memory once produced (keep).
+// manifest is the sandbox's manifest, kept in memory once read (keepWithRaw). Callers must not mutate it; writers
+// clone it and replace s.man only once the new manifest is on disk. Under mu.
+func (s *sandbox) manifest() (Manifest, error) {
+	man, _, err := s.loadManifest()
+	return man, err
+}
+
+// manifestRaw is the sandbox's manifest and its compact JSON encoding, both kept in memory once produced (keepWithRaw).
 // Callers must not mutate either. Under mu.
 func (s *sandbox) manifestRaw() (Manifest, json.RawMessage, error) {
-	man, err := s.manifest()
+	man, raw, err := s.loadManifest()
 	if err != nil {
 		return nil, nil, err
 	}
-	if s.manRaw == nil {
-		raw, err := json.Marshal(man)
+	if raw == nil {
+		raw, err = json.Marshal(man)
 		if err != nil {
 			return nil, nil, err
 		}
 		if s.man != nil {
 			s.manRaw = raw
 		}
-		return man, raw, nil
 	}
-	return man, s.manRaw, nil
+	return man, raw, nil
 }
 
 // dropManifest clears both the decoded manifest and its cached JSON encoding. Under mu.
 func (s *sandbox) dropManifest() {
 	s.man, s.manRaw = nil, nil
-}
-
-// keep keeps the manifest on the disk in memory, unless the sandbox is stopped (see keepWithRaw). Under mu.
-func (s *sandbox) keep(man Manifest) {
-	s.keepWithRaw(man, nil)
 }
 
 // keepWithRaw keeps the manifest on the disk and its compact JSON encoding in memory, unless the sandbox is stopped:
@@ -102,18 +104,30 @@ func writeManifestFile(path string, man Manifest) (json.RawMessage, error) {
 // readManifest reads a manifest. One that isn't there is an error (fs.ErrNotExist), as one that can't be read: whatever has
 // a record had its manifest written before that, and a workspace with no files has one that says so.
 func readManifest(path string) (Manifest, error) {
+	man, _, err := readManifestWithRaw(path)
+	return man, err
+}
+
+// readManifestWithRaw reads a manifest and answers with its bytes too, when they are as writeManifestFile writes them, so
+// that the next /exec needn't encode it again. Only this host writes the file, so all there is to tell apart is one from
+// an older host, which indented them.
+func readManifestWithRaw(path string) (Manifest, json.RawMessage, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if m == nil {
-		m = Manifest{}
+		return Manifest{}, nil, nil
 	}
-	return m, nil
+	// A new line within a name is escaped, so one as it is can only be indentation.
+	if bytes.IndexByte(raw, '\n') >= 0 {
+		return m, nil, nil
+	}
+	return m, raw, nil
 }
 
 // readManifestOf is a sandbox's manifest to read, with its account, and while an upgrade holds it still its names by

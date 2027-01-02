@@ -10,6 +10,8 @@ import {
 	OPERATOR_POOLS,
 	type StoredEvent,
 	type StoredSandbox,
+	type StoredTemplate,
+	type StoredTemplateVersion,
 	type StoredWebhook,
 } from "../src/store.ts";
 import { openAccounts } from "./accounts-fixture.ts";
@@ -37,6 +39,9 @@ type AnyRecord = { readonly id: string };
 /** Each kind held, and a record of it with an account's ID. */
 const HELD = {
 	environments: (accountId, id) => ({ id, accountId, name: id }),
+	templates: (accountId, id) => ({ id, accountId, name: id }),
+	templateSnapshots: (accountId, id) => ({ id, accountId, state: "queued" }),
+	bundles: (accountId, id) => ({ id, accountId }),
 	bucketSources: (accountId, id) => ({ id, accountId }),
 	webhooks: (accountId, id) => ({ id, accountId }),
 	deliveries: (accountId, id) => ({ id, accountId, createdAt: 1 }),
@@ -120,6 +125,28 @@ describe.each(STORES)("an account that closes, $name", ({ open, timeout }) => {
 			const note = { id: "pch_1", accountId: "acc_1", createdAt: 1 };
 			await expect(store.environments.insert(environment, note)).rejects.toMatchObject(REFUSED);
 			expect([...(await store.environments.list()), ...(await store.policyChanges.list())]).toEqual([]);
+		},
+	);
+
+	it(
+		"is given no template then, nor a version of one, but is told which bytes of one are still to go",
+		timed,
+		async () => {
+			const store = await openAccounts(await open(), "acc_1");
+			const insert = (id: string) =>
+				store.templateWrites.insert(
+					{ id, accountId: "acc_1", name: id, version: 1 } as StoredTemplate,
+					{ id: `${id}@1`, templateId: id, version: 1 } as StoredTemplateVersion,
+				);
+			expect(await insert("tpl_1")).toBe(true);
+			expect(await insert("tpl_1")).toBe(false);
+			await close(store, "acc_1");
+			await expect(insert("tpl_late")).rejects.toMatchObject(REFUSED);
+			expect((await store.templates.list()).map(({ id }) => id)).toEqual(["tpl_1"]);
+			expect((await store.templateVersions.list()).map(({ id }) => id)).toEqual(["tpl_1@1"]);
+			// A build that ends after the close, its entry cleared meanwhile, is recorded so that its bytes are deleted.
+			const late = { ...HELD.templateSnapshots("acc_1", "tsn_late"), state: "deleting" };
+			expect(await collectionOf(store, "templateSnapshots").insert(late)).toBe(true);
 		},
 	);
 

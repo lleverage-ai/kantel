@@ -198,12 +198,16 @@ export function createIdempotency(options: IdempotencyOptions): Idempotency {
 			// Only while the claim is still this call's: one that lapsed (this gateway stalled) for so long that it expired may
 			// have another call's in its place, which this one neither deletes nor overwrites.
 			const holding = (current: StoredIdempotency) => current.claim === claim && current.body === undefined;
-			const renewal = keepRenewed(async () => {
-				const renewed = await store.idempotency.update(id, (current) =>
-					holding(current) ? { ...current, claimExpiresAt: now() + IDEMPOTENCY_CLAIM_MS } : undefined,
-				);
-				return renewed !== undefined;
-			}, IDEMPOTENCY_RENEW_MS);
+			const renewal = keepRenewed(
+				async () => {
+					const renewed = await store.idempotency.update(id, (current) =>
+						holding(current) ? { ...current, claimExpiresAt: now() + IDEMPOTENCY_CLAIM_MS } : undefined,
+					);
+					return renewed !== undefined;
+				},
+				IDEMPOTENCY_RENEW_MS,
+				{ what: "renewing an idempotency claim", about: operation },
+			);
 			let answer: T;
 			try {
 				answer = await renewal.over(work);

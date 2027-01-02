@@ -3034,6 +3034,83 @@ describe("hot compute store reads on Postgres (PGlite)", { timeout: pgliteDataba
 			const diskCountPlan = await explainLast();
 			expect(diskCountPlan).toContain("compute_api_records_sticky_disks_by_account");
 			if (!postgres) expect(diskCountPlan).not.toContain("SCAN compute_api_records");
+
+			// `sandboxBases` seeks the primary key `(kind, id)` and omits large fields like `env` and `templateBoot`.
+			await store.sandboxes.put({
+				id: "sbx_base_1",
+				accountId: "acc_1",
+				ownerUserId: "usr_1",
+				name: "base-1",
+				type: "microvm",
+				state: "running",
+				hostId: "host_1",
+				visibility: "private",
+				createdAt: 1,
+				createdBy: { kind: "user", id: "usr_1" },
+				env: { SECRET_PLACEHOLDER: "x".repeat(4096) },
+				hostLabels: {},
+				runs: [],
+				samples: [],
+				ports: [],
+				capabilities: { ports: true },
+				base: "host-images-20261104.812",
+				baseAt: 1234,
+			} as unknown as StoredSandbox);
+			queries.splice(0);
+			expect(await store.sandboxBases(["sbx_base_1", "sbx_missing"])).toEqual([
+				{
+					id: "sbx_base_1",
+					hostId: "host_1",
+					state: "running",
+					base: "host-images-20261104.812",
+					baseAt: 1234,
+				},
+			]);
+			expect(queries).toHaveLength(1);
+			if (!postgres) {
+				const basesPlan = await explainLast();
+				expect(basesPlan).toContain("sqlite_autoindex_compute_api_records_1");
+				expect(basesPlan).not.toContain("SCAN compute_api_records");
+			}
+
+			// `holdsSandboxes` seeks positive states in `compute_api_records_sandboxes_by_host_state` instead of scanning
+			// deleted sandbox history with `NOT IN`.
+			for (let i = 0; i < 60; i += 1) {
+				await store.sandboxes.put({
+					id: `sbx_drained_${i}`,
+					accountId: "acc_1",
+					ownerUserId: "usr_1",
+					name: `drained-${i}`,
+					type: "microvm",
+					state: "deleted",
+					hostId: "host_drained",
+					visibility: "private",
+					createdAt: i,
+					createdBy: { kind: "user", id: "usr_1" },
+					env: {},
+					hostLabels: {},
+					runs: [],
+					samples: [],
+					ports: [],
+					capabilities: { ports: true },
+				} as unknown as StoredSandbox);
+			}
+			if (postgres) await database.driver.query("ANALYZE compute_api_records");
+			const heldStates = LISTED.filter((state) => state !== "moving") as StoredSandbox["state"][];
+			queries.splice(0);
+			expect(await store.sandboxes.hasAny({ hostId: "host_drained" }, { anyOf: { state: heldStates } })).toBe(false);
+			const heldPlan = await explainLast();
+			expect(heldPlan).toContain("compute_api_records_sandboxes_by_host_state");
+			if (postgres) {
+				expect(heldPlan).not.toContain("Filter:");
+			} else {
+				expect(heldPlan).toContain(
+					"SEARCH compute_api_records USING COVERING INDEX compute_api_records_sandboxes_by_host_state (kind=? AND <expr>=? AND <expr>=?)",
+				);
+			}
+			expect(await store.sandboxes.hasAny({ hostId: "host_1" }, { anyOf: { state: heldStates } })).toBe(true);
+			expect(await store.sandboxes.hasAny({ hostId: "host_1" }, { anyOf: { state: [] } })).toBe(false);
+			expect(await store.sandboxes.count({ hostId: "host_1" }, { anyOf: { state: [] } })).toBe(0);
 		}
 	});
 });

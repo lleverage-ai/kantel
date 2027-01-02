@@ -36,15 +36,16 @@ if (url !== undefined && url !== "") kinds.push(postgresDatabase(url));
 const caller: CallContext = { actor: { kind: "human", userId: "auditor" }, organisationId: ORGANISATION };
 
 /** Viewer on the even projects and organisation-wide; nothing else. */
-const access: ProjectAccess = {
-	async allows(_ctx, check) {
-		return check.projectId === undefined || Number(check.projectId.slice(1)) % 2 === 0;
+const mayView = (projectId: ProjectId | undefined) => projectId === undefined || Number(projectId.slice(1)) % 2 === 0;
+const access = {
+	async allowsEach(_ctx: CallContext, on: readonly (ProjectId | undefined)[]) {
+		return on.map(mayView);
 	},
-	async require(ctx, check) {
-		if (!(await this.allows(ctx, check))) throw new Error("forbidden");
-		return check.projectId === undefined ? {} : { projectId: check.projectId as ProjectId };
+	async require(_ctx: CallContext, { projectId }: { readonly projectId?: ProjectId }) {
+		if (!mayView(projectId)) throw new Error("forbidden");
+		return projectId === undefined ? {} : { projectId };
 	},
-} as ProjectAccess;
+} as unknown as ProjectAccess;
 
 function event(index: number): AuditEventInput {
 	const session = index % SESSIONS;

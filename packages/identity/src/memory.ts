@@ -910,6 +910,15 @@ export function createMemoryIdentity(options: MemoryIdentityOptions = {}): Ident
 			return resolveRole(actor, organisationId, projectId);
 		},
 
+		async rolesOf(ctx, actor, organisationId, on) {
+			await requireSystem(ctx, "identity.rolesOf", {
+				...(audit === undefined ? {} : { audit }),
+				clock,
+				organisationId,
+			});
+			return on.map((projectId) => resolveRole(actor, organisationId, projectId));
+		},
+
 		async keyPermits(ctx, actor, organisationId, permission) {
 			await requireSystem(ctx, "identity.keyPermits", {
 				...(audit === undefined ? {} : { audit }),

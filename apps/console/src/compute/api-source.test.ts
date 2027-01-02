@@ -2661,7 +2661,7 @@ describe("hosts", () => {
 		expect(shown).toHaveLength(1);
 	});
 
-	it("shows a list's first page at once and the rest together, past twenty of them, and a history's as they are asked for", async () => {
+	it("shows a list's pages in bounded incremental batches past twenty of them, and a history's as they are asked for", async () => {
 		const { api, fetchApi } = setup();
 		const plain = await open(fetchApi);
 		const accountId = await personalAccount(plain);
@@ -2686,7 +2686,7 @@ describe("hosts", () => {
 		const source = await open(paged);
 		const shown: number[] = [];
 		expect(await source.sandboxes.list(accountId, (soFar) => shown.push(soFar.length))).toHaveLength(25);
-		expect(shown).toEqual([1]);
+		expect(shown).toEqual([1, 2, 4, 8, 16]);
 
 		read = 0;
 		let page = await source.sandboxes.history(made.id);
@@ -2699,7 +2699,7 @@ describe("hosts", () => {
 		expect(pages).toBe(25);
 	});
 
-	it("keeps the first page's sandboxes as they were first shown, and reads no page nobody wants", async () => {
+	it("keeps already-shown sandboxes as the same objects across incremental batches, and reads no page nobody wants", async () => {
 		const { api, fetchApi } = setup();
 		const plain = await open(fetchApi);
 		const accountId = await personalAccount(plain);
@@ -2723,7 +2723,7 @@ describe("hosts", () => {
 		const source = await open(paged);
 		const shown: (readonly unknown[])[] = [];
 		const listed = await source.sandboxes.list(accountId, (soFar) => shown.push(soFar));
-		expect(shown.map((soFar) => soFar.length)).toEqual([1]);
+		expect(shown.map((soFar) => soFar.length)).toEqual([1, 2, 4]);
 		for (const soFar of shown) for (const [at, box] of soFar.entries()) expect(box).toBe(listed[at]);
 
 		read = 0;
@@ -2766,8 +2766,8 @@ describe("hosts", () => {
 		});
 		const shown: Awaited<ReturnType<ComputeSource["sandboxes"]["list"]>>[] = [];
 		const pending = source.sandboxes.list(accountId, (soFar) => shown.push(soFar));
-		await expect.poll(() => shown.map((soFar) => soFar.length)).toEqual([1, 3]);
-		expect(shown[1]?.[2]?.environments).toEqual([{ id: envId, name: envId }]);
+		await expect.poll(() => shown.map((soFar) => soFar.length)).toEqual([1, 2, 3]);
+		expect(shown[2]?.[2]?.environments).toEqual([{ id: envId, name: envId }]);
 		releaseEnvs();
 		const listed = await pending;
 		expect(listed).toHaveLength(3);

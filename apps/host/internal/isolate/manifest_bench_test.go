@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -273,6 +274,71 @@ func BenchmarkLargeWorkspaceMutations(b *testing.B) {
 			}
 		}
 	})
+}
+
+// BenchmarkWriteFileIfAbsentRefused measures a refused create-only write (`IfAbsent: true`) of unique payloads to an
+// existing path (N-F4): before pre-checking under `s.exec.Lock()`, each refusal hashed, wrote and fsynced an
+// unreferenced blob.
+func BenchmarkWriteFileIfAbsentRefused(b *testing.B) {
+	for _, size := range []int{64 << 10, 1 << 20} {
+		b.Run(fmt.Sprintf("%dB", size), func(b *testing.B) {
+			m := benchManager(b, 50)
+			body := bytes.Repeat([]byte("a"), size)
+			step := 0
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				step++
+				copy(body, fmt.Sprintf("%016d", step))
+				err := m.WriteFile(b.Context(), proto.FileParams{
+					SandboxID: "iso_1",
+					Path:      "/workspace/src/file_0000.txt",
+					IfAbsent:  true,
+				}, body)
+				var refusal *proto.Error
+				if !errors.As(err, &refusal) || refusal.Code != proto.ErrExists {
+					b.Fatalf("expected ErrExists, got %v", err)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkColdManifestRaw measures loading a cold 5,000-file manifest from disk for the first `/exec` after a restart
+// or resume (N-F5): both compact JSON written by `writeManifestFile` and indented JSON from an older host.
+func BenchmarkColdManifestRaw(b *testing.B) {
+	const totalFiles = 5000
+	for _, format := range []string{"compact", "indented"} {
+		b.Run(format+"_5000", func(b *testing.B) {
+			m := benchManager(b, totalFiles)
+			s := m.sandboxes["iso_1"]
+			man, err := s.manifest()
+			if err != nil {
+				b.Fatal(err)
+			}
+			manPath := filepath.Join(s.dir, "manifest.json")
+			if format == "compact" {
+				if _, err := writeManifestFile(manPath, man); err != nil {
+					b.Fatal(err)
+				}
+			} else {
+				if err := writeJSONFile(manPath, man); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				s.mu.Lock()
+				s.dropManifest()
+				_, _, err := s.manifestRaw()
+				s.mu.Unlock()
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }
 
 type roundTrip func(*http.Request) (*http.Response, error)

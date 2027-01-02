@@ -6,6 +6,7 @@ import { type SqlDriver, type SqlValue, sqlNumber } from "@kantel/sql";
 import type { StoredEvent } from "./events.ts";
 import { type Landed, sqlSaying } from "./events-sql.ts";
 import {
+	type BaseSandbox,
 	HOST_ALLOCATED_SANDBOX_STATES,
 	type HostAllocatedSandbox,
 	type HostConnectionSandbox,
@@ -59,6 +60,13 @@ const READ_SANDBOX_FIELDS = [
 	"recreating",
 	"servedBefore",
 ] as const satisfies readonly (keyof ReadSandbox)[];
+const SANDBOX_BASE_FIELDS = [
+	"id",
+	"hostId",
+	"state",
+	"base",
+	"baseAt",
+] as const satisfies readonly (keyof BaseSandbox)[];
 const SET_UP_SANDBOX_FIELDS = [
 	"id",
 	"state",
@@ -284,6 +292,23 @@ export function sqlSandboxes(driver: SqlDriver): SandboxesStore {
 				}),
 			);
 			return parts.flat().map((row) => withoutNulls(parse<ReadSandbox>(row)));
+		},
+		async sandboxBases(ids) {
+			const parts = await Promise.all(
+				chunksOf([...new Set(ids)]).map((part) => {
+					const named = `kind = 'sandboxes' AND id IN (${part.map(() => "?").join(", ")})`;
+					return driver.query(
+						postgres
+							? `WITH matched AS MATERIALIZED (
+								SELECT compute_api_jsonb(data) AS doc FROM compute_api_records WHERE ${named}
+							)
+							SELECT ${fieldsObject(true, SANDBOX_BASE_FIELDS)} AS data FROM matched`
+							: `SELECT ${fieldsObject(false, SANDBOX_BASE_FIELDS)} AS data FROM compute_api_records WHERE ${named}`,
+						part,
+					);
+				}),
+			);
+			return parts.flat().map((row) => withoutNulls(parse<BaseSandbox>(row)));
 		},
 		async sandboxesSetUp(ids) {
 			const rows = await driver.query(sandboxesSetUpSql, [JSON.stringify(ids)]);

@@ -121,20 +121,10 @@ export function createMemoryAuditStore(options: MemoryAuditStoreOptions = {}): A
 			);
 			// Without a project or session filter, keep only the rows the caller may see, before the page is cut.
 			if (access !== undefined && !scoped) {
-				const viewable = new Map<ProjectId | undefined, Promise<boolean>>();
-				const visible: AuditEvent[] = [];
-				for (const row of matching) {
-					let allowed = viewable.get(row.projectId);
-					if (allowed === undefined) {
-						allowed = access.allows(
-							ctx,
-							row.projectId === undefined ? { needed: "viewer" } : { projectId: row.projectId, needed: "viewer" },
-						);
-						viewable.set(row.projectId, allowed);
-					}
-					if (await allowed) visible.push(row);
-				}
-				matching = visible;
+				const named = [...new Set(matching.map((row) => row.projectId))];
+				const allowed = named.length === 0 ? [] : await access.allowsEach(ctx, named, "viewer");
+				const viewable = new Set(named.filter((_projectId, at) => allowed[at] === true));
+				matching = matching.filter((row) => viewable.has(row.projectId));
 			}
 			if (newestFirst) matching.reverse();
 			const items = matching.slice(0, limit).map((row) => structuredClone(row));

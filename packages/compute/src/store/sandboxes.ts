@@ -537,6 +537,9 @@ export type SeenSandbox = Omit<
 	"resources" | "type" | "losing" | "deleteOwed" | "recreating" | "servedBefore"
 >;
 
+/** What `recordBases` needs of each reported sandbox (`ComputeStore.sandboxBases`). */
+export type BaseSandbox = Pick<StoredSandbox, "id" | "hostId" | "state" | "base" | "baseAt">;
+
 /** What of a sandbox with set-up still to do says when that may be taken up (`ComputeStore.sandboxesSetUp`). */
 export type SetUpSandbox = Pick<
 	StoredSandbox,
@@ -606,6 +609,8 @@ export interface SandboxesStore {
 	): Promise<{ readonly items: SandboxRuns[]; readonly next?: SandboxRunsCursor }>;
 	/** The sandboxes with these IDs, deleted ones too, in no order. SQL stores read only `ReadSandbox`'s fields. */
 	sandboxesRead(ids: readonly string[]): Promise<ReadSandbox[]>;
+	/** The base image fields of the sandboxes with these IDs, in no order. SQL stores read only `BaseSandbox`'s fields. */
+	sandboxBases(ids: readonly string[]): Promise<BaseSandbox[]>;
 	/**
 	 * Those of the sandboxes with these IDs that have environment set-up still to do, in no order. SQL stores find them
 	 * without parsing the others, and read only `SetUpSandbox`'s fields.
@@ -710,6 +715,15 @@ const readSandboxOf = (sandbox: StoredSandbox): ReadSandbox => ({
 	...(sandbox.servedBefore === undefined ? {} : { servedBefore: structuredClone(sandbox.servedBefore) }),
 });
 
+/** Projects a `StoredSandbox` down to its `BaseSandbox` fields, matching the SQL projection. */
+const baseSandboxOf = (sandbox: StoredSandbox): BaseSandbox => ({
+	id: sandbox.id,
+	...(sandbox.hostId === undefined ? {} : { hostId: sandbox.hostId }),
+	state: sandbox.state,
+	...(sandbox.base === undefined ? {} : { base: sandbox.base }),
+	...(sandbox.baseAt === undefined ? {} : { baseAt: sandbox.baseAt }),
+});
+
 /** Projects a `StoredSandbox` down to its `SetUpSandbox` fields, matching the SQL projection. */
 const setUpSandboxOf = (sandbox: StoredSandbox): SetUpSandbox => ({
 	id: sandbox.id,
@@ -773,6 +787,12 @@ export function memorySandboxes(
 			return [...new Set(ids)].flatMap((id) => {
 				const sandbox = sandboxes.records.get(id);
 				return sandbox === undefined ? [] : [readSandboxOf(sandbox)];
+			});
+		},
+		async sandboxBases(ids) {
+			return [...new Set(ids)].flatMap((id) => {
+				const sandbox = sandboxes.records.get(id);
+				return sandbox === undefined ? [] : [baseSandboxOf(sandbox)];
 			});
 		},
 		async sandboxesSetUp(ids) {

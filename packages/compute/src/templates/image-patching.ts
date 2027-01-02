@@ -15,7 +15,8 @@ import { loggedAs } from "@kantel/contracts/failure-log";
 import { type Principal, requireScope } from "../auth.ts";
 import type { ComputeService } from "../service-types.ts";
 import { reportsOwn, takenHere } from "../snapshots/snapshot-refs.ts";
-import type { ComputeStore, StoredSandbox } from "../store.ts";
+import { chunksOf } from "../store/sql.ts";
+import type { BaseSandbox, ComputeStore } from "../store.ts";
 import { messageOf } from "../util.ts";
 import type { BaseImageIndex, BaseImageVersion } from "./base-images.ts";
 import { type BaseImages, baseImageOf, baseStatus } from "./base-status.ts";
@@ -178,23 +179,42 @@ export function createImagePatching(options: ImagePatchingOptions): ImagePatchin
 			const valid = (base: unknown): base is string => typeof base === "string" && REPORTED_BASE.test(base);
 			// A report replaces what the record has when the record has no base, or when the host says it put the sandbox on
 			// this base after the time the record has (a boot whose answer was lost); one from before never does.
-			const newer = (current: StoredSandbox, base: string, at: number | undefined) =>
+			const newer = (current: Pick<BaseSandbox, "base" | "baseAt">, base: string, at: number | undefined) =>
 				current.base === undefined || (at !== undefined && current.base !== base && at > (current.baseAt ?? 0));
+			const reportedSandboxes = new Map<string, { readonly base: string; readonly at: number | undefined }>();
 			for (const { sandboxId, base, baseAt } of reports.sandboxes ?? []) {
 				if (typeof sandboxId !== "string" || !valid(base)) continue;
 				const at = typeof baseAt === "number" && Number.isFinite(baseAt) && baseAt > 0 ? baseAt : undefined;
-				const sandbox = await store.sandboxes.get(sandboxId);
-				if (sandbox === undefined || sandbox.hostId !== hostId || !newer(sandbox, base, at)) continue;
-				// Decided again on the record as it is when written (the SQL store's conditional update reruns it): a boot that
-				// recorded a later base meanwhile wins.
-				await store.sandboxes.update(sandboxId, (current) =>
-					current.hostId === hostId &&
-					newer(current, base, at) &&
-					current.state !== "deleted" &&
-					current.state !== "deleting"
-						? { ...current, base, baseAt: at ?? 0 }
-						: undefined,
-				);
+				const previous = reportedSandboxes.get(sandboxId);
+				if (previous === undefined || (at !== undefined && previous.base !== base && at > (previous.at ?? 0))) {
+					reportedSandboxes.set(sandboxId, { base, at });
+				}
+			}
+			// Sandboxes read in bounded chunks with only the base fields, skipping full payloads when nothing changed.
+			for (const chunk of chunksOf([...reportedSandboxes.keys()])) {
+				for (const sandbox of await store.sandboxBases(chunk)) {
+					const report = reportedSandboxes.get(sandbox.id);
+					if (
+						report === undefined ||
+						sandbox.hostId !== hostId ||
+						sandbox.state === "deleted" ||
+						sandbox.state === "deleting" ||
+						!newer(sandbox, report.base, report.at)
+					) {
+						continue;
+					}
+					const { base, at } = report;
+					// Decided again on the record as it is when written (the SQL store's conditional update reruns it): a boot
+					// that recorded a later base meanwhile wins.
+					await store.sandboxes.update(sandbox.id, (current) =>
+						current.hostId === hostId &&
+						newer(current, base, at) &&
+						current.state !== "deleted" &&
+						current.state !== "deleting"
+							? { ...current, base, baseAt: at ?? 0 }
+							: undefined,
+					);
+				}
 			}
 			// Snapshots by their ref, looked up in indexed chunks rather than scanning the whole snapshots kind on reconnect.
 			const reported = new Map<string, string>();
@@ -203,10 +223,8 @@ export function createImagePatching(options: ImagePatchingOptions): ImagePatchin
 				reported.set(ref, base);
 			}
 			if (reported.size === 0) return;
-			const baseRefs = [...reported.keys()];
 			// Keep each `IN (...)` lookup within Cloudflare SQLite/D1's 100 bind-parameter limit.
-			for (let from = 0; from < baseRefs.length; from += 80) {
-				const chunk = baseRefs.slice(from, from + 80);
+			for (const chunk of chunksOf([...reported.keys()])) {
 				for (const snapshot of await store.snapshots.list(undefined, { ref: chunk })) {
 					const base = takenHere(hostId, snapshot) ? reported.get(snapshot.ref) : undefined;
 					if (base === undefined || snapshot.base !== undefined) continue;

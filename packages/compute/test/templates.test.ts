@@ -18,6 +18,7 @@ import {
 } from "../src/store.ts";
 import { createStubBackend, STUB_HOST_ID } from "../src/stub-backend.ts";
 import { templateCacheKey } from "../src/templates/templates.ts";
+import { openAccounts } from "./accounts-fixture.ts";
 import { INDEX } from "./base-index-fixture.ts";
 import {
 	cleanups,
@@ -837,7 +838,7 @@ for (const each of STORES) {
 
 	describe(`template writes in ${each.name}`, timeout, () => {
 		it("refuse a second template of a name in an account, in the write, but not in another account", async () => {
-			const store = await open();
+			const store = await openAccounts(await open(), "acc_1", "acc_2");
 			const web = storedTemplate("tpl_a", "acc_1", "web");
 			expect(await store.templateWrites.insert(web, firstVersion(web))).toBe(true);
 			const twin = storedTemplate("tpl_b", "acc_1", "web");
@@ -862,7 +863,7 @@ for (const each of STORES) {
 		});
 
 		it("record a version with the template that reaches it", async () => {
-			const store = await open();
+			const store = await openAccounts(await open(), "acc_1", "acc_2");
 			const web = storedTemplate("tpl_a", "acc_1", "web");
 			await store.templateWrites.insert(web, firstVersion(web));
 			const spec = { ...web.spec, setup: "echo two" };
@@ -941,6 +942,7 @@ for (const kind of [pgliteDatabase, nodeSqliteDatabase]) {
 					return rows;
 				}) as SqlDriver["query"],
 			}));
+			await openAccounts(store, "acc_1");
 			const web = storedTemplate("tpl_a", "acc_1", "web");
 			await store.templateWrites.insert(web, firstVersion(web));
 			// As the service edits: one clock and one actor, so both make the very same version 2 from the same spec, which
