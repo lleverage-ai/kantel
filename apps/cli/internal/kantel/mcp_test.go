@@ -1064,6 +1064,19 @@ func TestMCPSaysACommandNeedsAMicrovm(t *testing.T) {
 	contains(t, "handed on", handedOn.Content[0].Text, "runs it again there as cmd_2")
 }
 
+func TestMCPSaysWhyAnIsolateStoppedACommand(t *testing.T) {
+	for why, want := range map[api.CommandTermination]string{
+		api.CommandTerminationMemory: "The isolate stopped it for using too much memory.",
+		api.CommandTerminationCPU:    "The isolate stopped it for using too much CPU time.",
+		api.CommandTerminationWall:   "The isolate stopped it for using too much time.",
+	} {
+		res := commandResult(api.Command{ID: "cmd_1", SandboxID: "sbx_mcp1", State: api.CommandStateKilled,
+			Terminated: api.Ptr(why)})
+		contains(t, string(why), res.Content[0].Text, want)
+		notContains(t, string(why), res.Content[0].Text, "memory time")
+	}
+}
+
 func TestMCPLeavesCostOut(t *testing.T) {
 	rs := mcpRoutes(&atomic.Int64{})
 	rs["GET /v1/sandboxes/sbx_mcp1"] = func(call) any { return mcpSandbox(map[string]any{"labels": map[string]any{"cost": "kept"}}) }

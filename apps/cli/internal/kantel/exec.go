@@ -57,11 +57,25 @@ func printOutput(c *cli.Context, command *api.Command) {
 	noteIsolate(c, command, true)
 }
 
+// terminatedReason says what limit an isolate stopped a command for.
+func terminatedReason(why api.CommandTermination) string {
+	switch why {
+	case api.CommandTerminationMemory:
+		return "too much memory"
+	case api.CommandTerminationCPU:
+		return "too much CPU time"
+	case api.CommandTerminationWall:
+		return "too much time"
+	default:
+		return "too much " + string(why)
+	}
+}
+
 // noteIsolate says what an isolate did to a command: stopped it for its time or memory, or found it needs a microVM,
 // and (when upgradeHint) what to do about that.
 func noteIsolate(c *cli.Context, command *api.Command, upgradeHint bool) {
 	if command.Terminated != nil {
-		c.Note("kantel: the isolate stopped it: too much " + string(*command.Terminated) + " time")
+		c.Note("kantel: the isolate stopped it: " + terminatedReason(*command.Terminated))
 	}
 	if upgradeHint && command.NeedsMicrovm != nil && command.RerunAs == nil {
 		c.Note("kantel: " + command.NeedsMicrovm.Command + " needs a microVM. kantel upgrade " + command.SandboxID +
